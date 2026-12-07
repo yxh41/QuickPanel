@@ -1,8 +1,30 @@
 #import "QPAction.h"
 #import <UIKit/UIKit.h>
-#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <unistd.h>
+
+// 🔴🔴 手电筒**不 import <AVFoundation/AVFoundation.h>**，也不链 AVFoundation。
+//    原因（CI 实测）：一旦 import 头文件，clang 的 auto-link 就会把 AVFoundation 整条
+//    依赖链拉进来，其中 `CoreAudioTypes.framework` 在 theos 的 iPhoneOS16.5.sdk 里
+//    没有可用 stub ⇒ 编译全过、**链接期**报
+//      `ld: Could not find or use auto-linked framework 'CoreAudioTypes'`
+//      `clang++: error: linker command failed`
+//    这种错看着像代码问题，其实是构建配置。
+//    SpringBoard 进程本来就把 AVFoundation 加载好了，所以运行时按名字找类就够。
+typedef NS_ENUM(NSInteger, QPTorchMode) {
+    QPTorchModeOff = 0,
+    QPTorchModeOn = 1,
+    QPTorchModeAuto = 2,
+};
+
+@interface QPAVCaptureDevice : NSObject
++ (instancetype)defaultDeviceWithMediaType:(NSString *)mediaType;
+@property (nonatomic, readonly) BOOL hasTorch;
+@property (nonatomic, readonly, getter=isTorchAvailable) BOOL torchAvailable;
+@property (nonatomic, assign) QPTorchMode torchMode;
+- (BOOL)lockForConfiguration:(NSError **)error;
+- (void)unlockForConfiguration;
+@end
 
 // 私有类的形状**照原包抄**（从它的 __objc_methname 里读到的明文 selector：
 // openApplicationWithBundleID: / lockDeviceAnimated: / sharedInstanceIfExists）。
@@ -70,9 +92,13 @@
     }
 
     if ([action isEqualToString:@"flashlight"]) {
-        AVCaptureDevice *dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-        if (!dev || ![dev hasTorch] || ![dev isTorchAvailable]) {
-            QPLog(@"[action] flashlight 失败：设备没有可用闪光灯");
+        // 运行时找类：类不存在 / 没有闪光灯都要留一句日志，不能静默失败。
+        Class devCls = NSClassFromString(@"AVCaptureDevice");
+        if (!devCls) { QPLog(@"[action] flashlight 失败：AVCaptureDevice 不存在"); return NO; }
+        QPAVCaptureDevice *dev = [devCls defaultDeviceWithMediaType:@"vide"];   // AVMediaTypeVideo
+        if (!dev) { QPLog(@"[action] flashlight 失败：取不到摄像头设备"); return NO; }
+        if (!dev.hasTorch || !dev.isTorchAvailable) {
+            QPLog(@"[action] flashlight 失败：hasTorch=%d available=%d", (int)dev.hasTorch, (int)dev.isTorchAvailable);
             return NO;
         }
         NSError *err = nil;
@@ -80,8 +106,8 @@
             QPLog(@"[action] flashlight 失败：lockForConfiguration %@", err.localizedDescription);
             return NO;
         }
-        BOOL on = (dev.torchMode != AVCaptureTorchModeOn);
-        dev.torchMode = on ? AVCaptureTorchModeOn : AVCaptureTorchModeOff;
+        BOOL on = (dev.torchMode != QPTorchModeOn);
+        dev.torchMode = on ? QPTorchModeOn : QPTorchModeOff;
         [dev unlockForConfiguration];
         QPLog(@"[action] flashlight ⇒ %@", on ? @"开" : @"关");
         return YES;
