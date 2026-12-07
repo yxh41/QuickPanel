@@ -13,6 +13,7 @@
 
 #import "QPConfig.h"
 #import "QPPanel.h"
+#import "QPActraProvider.h"
 
 #pragma mark - 观测小工具
 
@@ -140,6 +141,9 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
         QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f statusBar=%d buttons=%lu selfTest=%d",
               (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
               (int)cfg.triggerStatusBar, (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
+
+        // 注册到 Actra（未安装时只留一行日志，不影响本插件独立工作）。
+        [QPActraProvider start];
 
         // 首次安装自检：装完 respring 就能看到面板长什么样、链路通不通。
         // 跑过一次就落标记，之后不再打扰。
