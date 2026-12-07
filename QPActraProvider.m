@@ -96,7 +96,11 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
         return NO;
     }
     NSError *err = nil;
-    BOOL ok = [(ActraPluginManager *)mgr registerProvider:[QPActraProvider shared] error:&err];
+    // 🔴 显式转成 id<ActraActionProvider>：我们故意**不**在 @interface 上写协议声明
+    //    （那会发出 _OBJC_PROTOCOL_$_ActraActionProvider 数据引用，链接期要解析）。
+    //    协议一致性是运行期用 class_addProtocol 补的，这里只是让类型检查过得去。
+    BOOL ok = [(ActraPluginManager *)mgr registerProvider:(id<ActraActionProvider>)[QPActraProvider shared]
+                                                    error:&err];
     if (ok) {
         QPLog(@"[actra] 注册 %@ 成功", kQPActraPluginID);
     } else {
