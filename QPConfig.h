@@ -9,12 +9,18 @@ NS_ASSUME_NONNULL_BEGIN
 #define QP_LOG_F QP_DIR "/qp.log"
 #define QP_SHOWN QP_DIR "/.shown_once"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /// 只追加、不截断：一次性现场永远不许被自己的日志毁掉（每次启动只多一行会话头）。
 /// 第一句就把 pid/时间打出来，否则「两份日志」和「一次运行」分不清。
 void QPLog(NSString * _Nullable fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
 /// 写一行「本次进程开始」标记。%ctor 里调一次。
 void QPLogSessionBegin(void);
+#ifdef __cplusplus
+}
+#endif
 
 #pragma mark - 一个按钮
 
