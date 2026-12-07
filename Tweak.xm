@@ -67,11 +67,23 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
 %end
 
-#pragma mark - 触发器：状态栏下拉
+#pragma mark - 触发器：状态栏下拉（默认**不接管**）
+//
+// 🔴 默认放行。Home 条那一路接管掉之后，状态栏下拉就是控制中心**唯一的入口**，
+//    再抢就没得用了。要接管得在 config.plist 里显式写 triggerStatusBar = true。
 
 %hook SBControlCenterController
 
 - (void)_handleStatusBarPullDownGesture:(id)gesture {
+    if (![QPConfig shared].triggerStatusBar) {
+        static int seen = 0;
+        if (seen < 5) {
+            seen++;
+            QPLog(@"[statusbar] 走过第 %d 次 ⇒ 未接管，交给系统（控制中心）", seen);
+        }
+        %orig;
+        return;
+    }
     if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
         if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"statusbar")) {
             QPLog(@"[statusbar] 命中 ⇒ 展开面板");
@@ -125,9 +137,9 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();
-        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f buttons=%lu selfTest=%d",
+        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f statusBar=%d buttons=%lu selfTest=%d",
               (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
-              (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
+              (int)cfg.triggerStatusBar, (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
 
         // 首次安装自检：装完 respring 就能看到面板长什么样、链路通不通。
         // 跑过一次就落标记，之后不再打扰。

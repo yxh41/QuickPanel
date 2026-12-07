@@ -41,6 +41,9 @@ void QPLogSessionBegin(void);
 @property (nonatomic, readonly) NSInteger columns;          // 网格列数
 @property (nonatomic, readonly) double maxHeightPercent;    // 面板最大高度（屏高比例）
 @property (nonatomic, readonly) double triggerDistance;     // 下拉触发距离（pt）
+// 🔴 默认 NO。两条下拉都被接管 ⇒ 控制中心没有入口了。
+//    Home 条那一路接管掉就够（那是原插件的主动作），状态栏那一路必须留给系统。
+@property (nonatomic, readonly) BOOL triggerStatusBar;
 @property (nonatomic, readonly) BOOL selfTestOnce;          // 装完第一次启动自动展示一次
 @property (nonatomic, readonly) NSArray<QPButton *> *buttons;
 + (instancetype)shared;

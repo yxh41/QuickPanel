@@ -63,6 +63,7 @@ void QPLogSessionBegin(void) {
     NSInteger _columns;
     double _maxHeightPercent;
     double _triggerDistance;
+    BOOL _triggerStatusBar;
     BOOL _selfTestOnce;
     NSArray<QPButton *> *_buttons;
 }
@@ -92,6 +93,7 @@ void QPLogSessionBegin(void) {
     _columns = 4;
     _maxHeightPercent = 0.45;
     _triggerDistance = 70.0;
+    _triggerStatusBar = NO;     // 默认不接管状态栏下拉 —— 那是控制中心唯一的入口
     _selfTestOnce = YES;
     _buttons = [self defaultButtons];
 
@@ -117,6 +119,12 @@ void QPLogSessionBegin(void) {
     if ([d[@"selfTestOnce"] isKindOfClass:[NSNumber class]]) {
         _selfTestOnce = [d[@"selfTestOnce"] boolValue];
     }
+    if ([d[@"triggerStatusBar"] isKindOfClass:[NSNumber class]]) {
+        // 🔴 键缺失默认 NO 才算兑现「控制中心还能用」这句话：
+        //    `boolForKey` 那种默认 NO 的写法在这里恰好是对的，
+        //    但反过来写（默认 YES）就会静默吃掉控制中心，所以这里显式判键存在。
+        _triggerStatusBar = [d[@"triggerStatusBar"] boolValue];
+    }
 
     NSArray *raw = d[@"buttons"];
     if ([raw isKindOfClass:[NSArray class]] && raw.count > 0) {
@@ -134,14 +142,15 @@ void QPLogSessionBegin(void) {
         }
         if (list.count) _buttons = list;
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f buttons=%lu selfTest=%d",
-          (long)_columns, _maxHeightPercent, _triggerDistance,
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f statusBar=%d buttons=%lu selfTest=%d",
+          (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerStatusBar,
           (unsigned long)_buttons.count, (int)_selfTestOnce);
 }
 
 - (NSInteger)columns { return _columns; }
 - (double)maxHeightPercent { return _maxHeightPercent; }
 - (double)triggerDistance { return _triggerDistance; }
+- (BOOL)triggerStatusBar { return _triggerStatusBar; }
 - (BOOL)selfTestOnce { return _selfTestOnce; }
 - (NSArray<QPButton *> *)buttons { return _buttons; }
 

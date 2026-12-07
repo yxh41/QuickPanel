@@ -12,7 +12,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 |---|---|
 | 面板 UI（薄材质玻璃 + 圆角网格 + 升起动画） | ✅ |
 | 触发：底部 Home 条下拉 | ✅（`SBGrabberTongue -_handlePullGesture:`，方向/距离不对则原样放行） |
-| 触发：状态栏下拉 | ✅（`SBControlCenterController -_handleStatusBarPullDownGesture:`） |
+| 触发：状态栏下拉 | ⚙️ 默认**不接管**（保持控制中心可用），配置里 `triggerStatusBar=true` 才抢 |
 | 动作：打开 App / URL / 锁屏 / 手电筒 / 重启桌面（带确认） | ✅ |
 | 配置：列数、最大高度比例、触发距离、按钮表 | ✅ 读 `/var/mobile/Library/QuickPanel/config.plist`，无文件走内置默认 |
 | 首次安装自检 | ✅ 装完 respring 自动展开 3 秒（只跑一次，落 `.shown_once` 标记） |
@@ -32,6 +32,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
     <key>columns</key>            <integer>4</integer>      <!-- 2..8 -->
     <key>maxHeightPercent</key>   <real>0.45</real>         <!-- 0.2..0.9 -->
     <key>triggerDistance</key>    <real>70</real>           <!-- 下拉多少 pt 才触发 -->
+    <key>triggerStatusBar</key>   <false/>                   <!-- 默认 false：留着控制中心的入口 -->
     <key>selfTestOnce</key>       <true/>
     <key>buttons</key>
     <array>
