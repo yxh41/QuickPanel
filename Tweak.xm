@@ -56,6 +56,17 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 %hook SBGrabberTongue
 
 - (void)_handlePullGesture:(id)gesture {
+    if (![QPConfig shared].triggerHomeBar) {
+        // 内建触发器关掉时**只留观测**：这时触发权在 Actra 手上，
+        // 我们既不开面板也不拦，但要知道系统还在走这条路。
+        static int seen = 0;
+        if (seen < 5) {
+            seen++;
+            QPLog(@"[grabber] 走过第 %d 次 ⇒ 内建触发器已关（交给 Actra），原样放行", seen);
+        }
+        %orig;
+        return;
+    }
     if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
         if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"grabber")) {
             QPLog(@"[grabber] 命中 ⇒ 展开面板（不调原实现，避免控制中心同时弹）");
@@ -138,9 +149,10 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();
-        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f statusBar=%d buttons=%lu selfTest=%d",
+        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d buttons=%lu selfTest=%d",
               (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
-              (int)cfg.triggerStatusBar, (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
+              (int)cfg.triggerHomeBar, (int)cfg.triggerStatusBar,
+              (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
 
         // 注册到 Actra（未安装时只留一行日志，不影响本插件独立工作）。
         [QPActraProvider start];

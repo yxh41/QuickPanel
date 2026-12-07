@@ -44,6 +44,9 @@ void QPLogSessionBegin(void);
 // 🔴 默认 NO。两条下拉都被接管 ⇒ 控制中心没有入口了。
 //    Home 条那一路接管掉就够（那是原插件的主动作），状态栏那一路必须留给系统。
 @property (nonatomic, readonly) BOOL triggerStatusBar;
+// 🔴 默认 YES。想「完全由 Actra 的手势触发」就把这个关掉：
+//    内建 Home 条下拉不再接管（只留观测日志），触发权交给 Actra。
+@property (nonatomic, readonly) BOOL triggerHomeBar;
 @property (nonatomic, readonly) BOOL selfTestOnce;          // 装完第一次启动自动展示一次
 @property (nonatomic, readonly) NSArray<QPButton *> *buttons;
 + (instancetype)shared;

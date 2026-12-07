@@ -41,6 +41,8 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 
 要点：
 
+- **可以只让 Actra 触发**：把 `config.plist` 里的 `triggerHomeBar` 设成 `false`，
+  内建 Home 条下拉就不再接管（只留观测日志），触发完全交给 Actra 里绑的手势。
 - **`respring` 类按钮不注册**。Actra 触发没有二次确认界面，把重启桌面挂到手势上＝一个误触就黑屏。
 - 按钮动作 id 用**序号**而不是标题（标题可以随时改），按钮顺序变了 id 就跟着变 ——
   这时 Actra 里旧绑定会返回「不可用」，不会静默指到别的按钮。
@@ -71,6 +73,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
     <key>maxHeightPercent</key>   <real>0.45</real>         <!-- 0.2..0.9 -->
     <key>triggerDistance</key>    <real>70</real>           <!-- 下拉多少 pt 才触发 -->
     <key>triggerStatusBar</key>   <false/>                   <!-- 默认 false：留着控制中心的入口 -->
+    <key>triggerHomeBar</key>     <true/>                    <!-- false = 内建下拉不再触发，全交给 Actra -->
     <key>selfTestOnce</key>       <true/>
     <key>buttons</key>
     <array>

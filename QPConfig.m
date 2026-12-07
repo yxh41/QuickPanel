@@ -64,6 +64,7 @@ void QPLogSessionBegin(void) {
     double _maxHeightPercent;
     double _triggerDistance;
     BOOL _triggerStatusBar;
+    BOOL _triggerHomeBar;
     BOOL _selfTestOnce;
     NSArray<QPButton *> *_buttons;
 }
@@ -94,6 +95,7 @@ void QPLogSessionBegin(void) {
     _maxHeightPercent = 0.45;
     _triggerDistance = 70.0;
     _triggerStatusBar = NO;     // 默认不接管状态栏下拉 —— 那是控制中心唯一的入口
+    _triggerHomeBar = YES;      // 内建 Home 条下拉默认接管；想全交给 Actra 就设 NO
     _selfTestOnce = YES;
     _buttons = [self defaultButtons];
 
@@ -125,6 +127,9 @@ void QPLogSessionBegin(void) {
         //    但反过来写（默认 YES）就会静默吃掉控制中心，所以这里显式判键存在。
         _triggerStatusBar = [d[@"triggerStatusBar"] boolValue];
     }
+    if ([d[@"triggerHomeBar"] isKindOfClass:[NSNumber class]]) {
+        _triggerHomeBar = [d[@"triggerHomeBar"] boolValue];
+    }
 
     NSArray *raw = d[@"buttons"];
     if ([raw isKindOfClass:[NSArray class]] && raw.count > 0) {
@@ -142,15 +147,16 @@ void QPLogSessionBegin(void) {
         }
         if (list.count) _buttons = list;
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f statusBar=%d buttons=%lu selfTest=%d",
-          (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerStatusBar,
-          (unsigned long)_buttons.count, (int)_selfTestOnce);
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d buttons=%lu selfTest=%d",
+          (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
+          (int)_triggerStatusBar, (unsigned long)_buttons.count, (int)_selfTestOnce);
 }
 
 - (NSInteger)columns { return _columns; }
 - (double)maxHeightPercent { return _maxHeightPercent; }
 - (double)triggerDistance { return _triggerDistance; }
 - (BOOL)triggerStatusBar { return _triggerStatusBar; }
+- (BOOL)triggerHomeBar { return _triggerHomeBar; }
 - (BOOL)selfTestOnce { return _selfTestOnce; }
 - (NSArray<QPButton *> *)buttons { return _buttons; }
 
