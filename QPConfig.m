@@ -1,0 +1,147 @@
+#import "QPConfig.h"
+#import <UIKit/UIKit.h>
+#import <pthread.h>
+#import <stdio.h>
+#import <sys/stat.h>
+
+#pragma mark - 日志
+
+// 🔴 只追加 + 每进程一行会话头。
+//    一次性现场最怕的就是「诊断件自己把证据截掉」：装完重启，第一写就把上次的日志清空，
+//    现象与「没复现」完全同形。所以这里永远用 "a"，超限也不删，只由用户手动清。
+void QPLog(NSString *fmt, ...) {
+    if (!fmt) return;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    pthread_mutex_lock(&lock);
+    FILE *fp = fopen(QP_LOG_F, "a");
+    if (fp) {
+        fputs(msg.UTF8String ?: "", fp);
+        fputc('\n', fp);
+        fclose(fp);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void QPLogSessionBegin(void) {
+    mkdir(QP_DIR, 0755);
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    QPLog(@"===== QuickPanel session begin pid=%d %04d-%02d-%02d %02d:%02d:%02d =====",
+          getpid(), tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+          tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+}
+
+#pragma mark - QPButton
+
+@implementation QPButton
++ (instancetype)buttonWithTitle:(NSString *)title
+                         symbol:(NSString *)symbol
+                         action:(NSString *)action
+                          value:(NSString *)value {
+    QPButton *b = [[QPButton alloc] init];
+    b.title = title ?: @"";
+    b.symbol = symbol ?: @"";
+    b.action = action ?: @"";
+    b.value = value ?: @"";
+    return b;
+}
+- (NSString *)description {
+    return [NSString stringWithFormat:@"<QPButton %@ %@:%@>", _title, _action, _value];
+}
+@end
+
+#pragma mark - QPConfig
+
+@implementation QPConfig {
+    NSInteger _columns;
+    double _maxHeightPercent;
+    double _triggerDistance;
+    BOOL _selfTestOnce;
+    NSArray<QPButton *> *_buttons;
+}
+
++ (instancetype)shared {
+    static QPConfig *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s = [[QPConfig alloc] init];
+        [s reload];
+    });
+    return s;
+}
+
+- (NSArray<QPButton *> *)defaultButtons {
+    return @[
+        [QPButton buttonWithTitle:@"手电筒" symbol:@"flashlight.on.fill" action:@"flashlight" value:@""],
+        [QPButton buttonWithTitle:@"锁屏"   symbol:@"lock.fill"           action:@"lock"       value:@""],
+        [QPButton buttonWithTitle:@"设置"   symbol:@"gear"                action:@"url"        value:@"App-Prefs:root"],
+        [QPButton buttonWithTitle:@"相机"   symbol:@"camera.fill"        action:@"app"        value:@"com.apple.camera"],
+        [QPButton buttonWithTitle:@"计算器" symbol:@"square.grid.2x2"    action:@"app"        value:@"com.apple.calculator"],
+        [QPButton buttonWithTitle:@"重启桌面" symbol:@"arrow.clockwise"  action:@"respring"   value:@""],
+    ];
+}
+
+- (void)reload {
+    _columns = 4;
+    _maxHeightPercent = 0.45;
+    _triggerDistance = 70.0;
+    _selfTestOnce = YES;
+    _buttons = [self defaultButtons];
+
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@(QP_CONF)];
+    if (![d isKindOfClass:[NSDictionary class]]) {
+        // 没有配置文件是**正常状态**（首次安装），不是错误：用内置默认值。
+        QPLog(@"[config] 无配置文件，使用内置默认 %lu 个按钮", (unsigned long)_buttons.count);
+        return;
+    }
+
+    if ([d[@"columns"] isKindOfClass:[NSNumber class]]) {
+        NSInteger v = [d[@"columns"] integerValue];
+        if (v >= 2 && v <= 8) _columns = v;
+    }
+    if ([d[@"maxHeightPercent"] isKindOfClass:[NSNumber class]]) {
+        double v = [d[@"maxHeightPercent"] doubleValue];
+        if (v >= 0.2 && v <= 0.9) _maxHeightPercent = v;
+    }
+    if ([d[@"triggerDistance"] isKindOfClass:[NSNumber class]]) {
+        double v = [d[@"triggerDistance"] doubleValue];
+        if (v >= 20 && v <= 400) _triggerDistance = v;
+    }
+    if ([d[@"selfTestOnce"] isKindOfClass:[NSNumber class]]) {
+        _selfTestOnce = [d[@"selfTestOnce"] boolValue];
+    }
+
+    NSArray *raw = d[@"buttons"];
+    if ([raw isKindOfClass:[NSArray class]] && raw.count > 0) {
+        NSMutableArray<QPButton *> *list = [NSMutableArray array];
+        for (id item in raw) {
+            // 🔴 逐项校验、剔坏留好：一个坏条目不许毁掉整份配置。
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *bd = (NSDictionary *)item;
+            NSString *action = bd[@"action"];
+            if (![action isKindOfClass:[NSString class]] || action.length == 0) continue;
+            NSString *title  = [bd[@"title"] isKindOfClass:[NSString class]] ? bd[@"title"] : @"";
+            NSString *symbol = [bd[@"symbol"] isKindOfClass:[NSString class]] ? bd[@"symbol"] : @"";
+            NSString *value  = [bd[@"value"] isKindOfClass:[NSString class]] ? bd[@"value"] : @"";
+            [list addObject:[QPButton buttonWithTitle:title symbol:symbol action:action value:value]];
+        }
+        if (list.count) _buttons = list;
+    }
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f buttons=%lu selfTest=%d",
+          (long)_columns, _maxHeightPercent, _triggerDistance,
+          (unsigned long)_buttons.count, (int)_selfTestOnce);
+}
+
+- (NSInteger)columns { return _columns; }
+- (double)maxHeightPercent { return _maxHeightPercent; }
+- (double)triggerDistance { return _triggerDistance; }
+- (BOOL)selfTestOnce { return _selfTestOnce; }
+- (NSArray<QPButton *> *)buttons { return _buttons; }
+
+@end

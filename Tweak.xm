@@ -1,0 +1,149 @@
+// QuickPanel · SpringBoard 侧
+//
+// 设计原则（从原包 HelloQS 的手势链里学到的）：
+//   ① 只挂「系统本来就会走」的入口，命中后**自己判方向**，方向对了才换成我们面板；
+//      不对就 %orig 原样放行 —— 不整条替换系统手势。
+//   ② 装上 / 调用分两行日志：hook 装上不等于有人走这条路。
+//   ③ 面板窗口只有一个（QPQuickPanel），触发器只调它。
+
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <unistd.h>
+
+#import "QPConfig.h"
+#import "QPPanel.h"
+
+#pragma mark - 观测小工具
+
+static void QPLogClassPresence(void) {
+    NSArray<NSString *> *names = @[
+        @"SBGrabberTongue",
+        @"SBControlCenterController",
+        @"SBHomeGrabberRevealGesturesManager",
+        @"SBReachabilityManager",
+        @"SBFluidSwitcherGestureManager",
+    ];
+    for (NSString *n in names) {
+        Class c = NSClassFromString(n);
+        QPLog(@"[class] %-42s %@", n.UTF8String, c ? @"存在" : @"缺失");
+    }
+}
+
+// 手势会按 Began/Changed/Ended 多次回调。用一次性动作时必须只认 Ended，
+// 否则表现为「划一下就反复开关」。日志也要节流：只打 Ended + 头几次。
+static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSString *tag) {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        static int nonPan = 0;
+        if (nonPan++ < 3) QPLog(@"[%@] 实参不是 pan（%s）", tag, class_getName([g class]));
+        return NO;
+    }
+    UIPanGestureRecognizer *p = (UIPanGestureRecognizer *)g;
+    UIGestureRecognizerState st = p.state;
+    if (st != UIGestureRecognizerStateEnded) return NO;
+
+    CGPoint t = [p translationInView:p.view];
+    QPLog(@"[%@] Ended translation=(%.0f, %.0f) 阈值=%.0f", tag, t.x, t.y, minDist);
+
+    if (t.y < minDist) return NO;                 // 必须向下，且走够距离
+    if (fabs(t.x) > fabs(t.y)) return NO;         // 太斜：那是横滑，不是下拉
+    return YES;
+}
+
+#pragma mark - 触发器：底部 Home 条下拉
+
+%hook SBGrabberTongue
+
+- (void)_handlePullGesture:(id)gesture {
+    if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
+        if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"grabber")) {
+            QPLog(@"[grabber] 命中 ⇒ 展开面板（不调原实现，避免控制中心同时弹）");
+            if ([[QPQuickPanel shared] show]) return;
+            QPLog(@"[grabber] 面板没能展开，原样放行给系统");
+        }
+    }
+    %orig;
+}
+
+%end
+
+#pragma mark - 触发器：状态栏下拉
+
+%hook SBControlCenterController
+
+- (void)_handleStatusBarPullDownGesture:(id)gesture {
+    if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
+        if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"statusbar")) {
+            QPLog(@"[statusbar] 命中 ⇒ 展开面板");
+            if ([[QPQuickPanel shared] show]) return;
+            QPLog(@"[statusbar] 面板没能展开，原样放行给系统");
+        }
+    }
+    %orig;
+}
+
+%end
+
+#pragma mark - 只读观测：确认系统实际走的是哪条门
+//
+// 这两个只打日志、不拦：装完后如果上面两个触发器一次都没命中，
+// 但这里有命中，就说明「下拉」走的是另一条路 —— 那是有判别力的证据，
+// 比盲目再加五个 hook 有用。
+
+%hook SBHomeGrabberRevealGesturesManager
+
+- (void)_edgePanChanged:(id)gesture {
+    static int n = 0;
+    if (n < 8) {
+        n++;
+        QPLog(@"[observe] HomeGrabberReveal _edgePanChanged: 第 %d 次（只观测，不拦）", n);
+    }
+    %orig;
+}
+
+%end
+
+%hook SBReachabilityManager
+
+- (void)_activateReachability:(id)sender {
+    static int n = 0;
+    if (n < 8) {
+        n++;
+        QPLog(@"[observe] Reachability _activateReachability: 第 %d 次（只观测，不拦）", n);
+    }
+    %orig;
+}
+
+%end
+
+#pragma mark - 装载
+
+%ctor {
+    @autoreleasepool {
+        QPLogSessionBegin();
+        QPLog(@"QuickPanel 0.0.1 ctor: %s", __DATE__);
+
+        QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
+        QPLogClassPresence();
+        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f buttons=%lu selfTest=%d",
+              (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
+              (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
+
+        // 首次安装自检：装完 respring 就能看到面板长什么样、链路通不通。
+        // 跑过一次就落标记，之后不再打扰。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (![QPConfig shared].selfTestOnce) return;
+            if (access(QP_SHOWN, F_OK) == 0) return;
+            [[NSFileManager defaultManager] createFileAtPath:@(QP_SHOWN) contents:[NSData data] attributes:nil];
+            QPLog(@"[selftest] 首次启动自检：展开面板 3 秒（只跑这一次）");
+            if ([[QPQuickPanel shared] show]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [[QPQuickPanel shared] hide];
+                    QPLog(@"[selftest] 自检结束");
+                });
+            }
+        });
+    }
+}

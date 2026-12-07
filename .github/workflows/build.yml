@@ -1,0 +1,75 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # macos-14 已被 GitHub 退役（2026-11-02 起），一律用 macos-15。
+    runs-on: macos-15
+    env:
+      THEOS: ${{ github.workspace }}/theos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: brew install dpkg ldid
+
+      - name: Setup roothide Theos + iPhoneOS16.5 SDK
+        run: |
+          set -e
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
+          rm -rf "$THEOS/sdks"
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
+          git -C "$THEOS/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          ls "$THEOS/sdks"
+
+      - name: Build package (roothide, arm64e)
+        run: make package FINALPACKAGE=1
+
+      - name: Show deb payload
+        run: |
+          for d in packages/*.deb; do
+            echo "=== $d ==="
+            dpkg-deb -c "$d" || true
+            dpkg-deb -f "$d" || true
+          done
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickpanel-deb
+          path: packages/*.deb
+          if-no-files-found: error
+
+      # 把 deb 推到 ci-deb 分支，便于匿名下载（raw 走不通时用 API 取 artifact）。
+      - name: Publish deb to ci-deb branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          DEB=$(ls "$GITHUB_WORKSPACE"/packages/*.deb | head -1)
+          NAME=$(basename "$DEB")
+          SHORT=$(git rev-parse --short HEAD)
+          echo "发布：$NAME (commit $SHORT)"
+          rm -rf /tmp/pub && mkdir -p /tmp/pub
+          cp "$DEB" /tmp/pub/
+          cd /tmp/pub
+          git init -q -b ci-deb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          {
+            echo "本分支由 CI 自动发布，请勿手改。"
+            echo "commit: $SHORT"
+            echo "deb   : $NAME"
+          } > 说明.txt
+          git add -A
+          git commit -q -m "ci-deb: $SHORT $NAME"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-deb

@@ -1,2 +1,5 @@
-_obj/
+.theos/
 packages/
+*.deb
+_obj/
+*.log
