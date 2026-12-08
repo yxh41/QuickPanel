@@ -1,5 +1,7 @@
 #import "QPPanel.h"
 #import "QPAction.h"
+#import "QPStore.h"
+#import "QPSettings.h"
 
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
@@ -123,6 +125,7 @@ static UIWindowScene *QPActiveWindowScene(void) {
 @property (nonatomic, readonly) BOOL isPresenting;
 - (void)refreshWithConfig:(QPConfig *)config;
 - (void)presentAnimated;
+- (void)presentSettings;
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 @end
 
@@ -169,6 +172,17 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [_collection registerClass:[QPCell class] forCellWithReuseIdentifier:@"QPCell"];
     [_card addSubview:_collection];
 
+    // 设置页入口：长按卡片 0.6s。
+    // 🔴 不往网格里加"设置按钮" —— 格子是用户自己配的，塞一个进去会打乱他的布局，
+    //    而且那个位置还要参与 Actra 的 button.N 序号。长按是零侵入的入口。
+    UILongPressGestureRecognizer *lp =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleCardLongPress:)];
+    lp.minimumPressDuration = 0.6;
+    lp.numberOfTouchesRequired = 1;
+    // 长按成立后必须取消这次 touch，否则松手还会把格子点一下 ⇒ 动作和设置页同时来。
+    lp.cancelsTouchesInView = YES;
+    [_card addGestureRecognizer:lp];
+
     _config = [QPConfig shared];
 }
 
@@ -210,6 +224,37 @@ static UIWindowScene *QPActiveWindowScene(void) {
 - (void)handleDimTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;   // 手势会多状态回调，只认 Ended
     if (self.onDismiss) self.onDismiss();
+}
+
+- (void)handleCardLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;   // 同上：每个状态都会回调
+    UIImpactFeedbackGenerator *fb =
+        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [fb impactOccurred];
+    [self presentSettings];
+}
+
+- (void)presentSettings {
+    // 🔴 打开前先把内存拷贝对齐磁盘：config.plist 可能被 Filza / ssh 改过，
+    //    拿着旧拷贝去写就会把外面的改动静默覆盖掉。
+    [[QPStore shared] reload];
+
+    QPSettingsViewController *vc = [[QPSettingsViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    // 自定义 window 里 pageSheet 的高度算不准，用 fullScreen 最稳。
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+
+    __weak typeof(self) weakSelf = self;
+    vc.onFinish = ^{
+        QPPanelController *s = weakSelf;
+        if (!s) return;
+        QPLog(@"[settings] 设置页已关闭 ⇒ 刷新面板并用新档位重放弹出动画");
+        [s refreshWithConfig:[QPConfig shared]];
+        [s presentAnimated];   // 改完动画档位立刻能看到手感，不用反复退出去重新拉
+    };
+
+    QPLog(@"[settings] 打开设置页 buttons=%lu", (unsigned long)[QPStore shared].buttons.count);
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (BOOL)isPresenting { return _presenting; }

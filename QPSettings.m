@@ -1,0 +1,642 @@
+#import "QPSettings.h"
+#import "QPStore.h"
+#import "QPConfig.h"
+#import <math.h>
+
+#pragma mark - 取值：全部过一遍类型
+
+// 🔴 文档来自用户手写的 plist，任何键的类型都可能不是你想的那个。
+//    直接 `[doc[@"popStyle"] isEqualToString:]` 在它是 NSNumber 时会
+//    `unrecognized selector` 直接把 SpringBoard 带走 —— 一个错字的配置不该值一次崩溃。
+static NSString *QPStr(NSDictionary *d, NSString *key, NSString *fallback) {
+    id v = d[key];
+    return [v isKindOfClass:[NSString class]] ? (NSString *)v : fallback;
+}
+static double QPDbl(NSDictionary *d, NSString *key, double fallback) {
+    id v = d[key];
+    return [v isKindOfClass:[NSNumber class]] ? [(NSNumber *)v doubleValue] : fallback;
+}
+static BOOL QPBool(NSDictionary *d, NSString *key, BOOL fallback) {
+    id v = d[key];
+    return [v isKindOfClass:[NSNumber class]] ? [(NSNumber *)v boolValue] : fallback;
+}
+
+#pragma mark - 静态表
+
+static NSArray<NSString *> *QPPopStyleIDs(void) {
+    return @[ @"soft", @"bouncy", @"elastic", @"none" ];
+}
+
+static NSString *QPPopStyleTitle(NSString *sid) {
+    NSString *n = @"回弹（默认）";
+    if ([sid isEqualToString:@"soft"])         n = @"稳（几乎不回弹）";
+    else if ([sid isEqualToString:@"elastic"]) n = @"弹性（回弹两下）";
+    else if ([sid isEqualToString:@"none"])    n = @"无动画";
+    return [NSString stringWithFormat:@"%@ · %@", sid, n];
+}
+
+static NSArray<NSString *> *QPActionIDs(void) {
+    return @[ @"app", @"url", @"lock", @"flashlight", @"respring" ];
+}
+
+static NSString *QPActionTitle(NSString *aid) {
+    if ([aid isEqualToString:@"app"])        return @"打开 App（值 = bundleId）";
+    if ([aid isEqualToString:@"url"])        return @"打开 URL（值 = 链接）";
+    if ([aid isEqualToString:@"lock"])       return @"锁屏";
+    if ([aid isEqualToString:@"flashlight"]) return @"手电筒";
+    if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
+    return aid.length ? aid : @"(未设置)";
+}
+
+static BOOL QPActionNeedsValue(NSString *aid) {
+    return [aid isEqualToString:@"app"] || [aid isEqualToString:@"url"];
+}
+
+static NSArray<NSDictionary *> *QPButtonTemplates(void) {
+    return @[
+        @{ @"title": @"锁屏",     @"symbol": @"lock.fill",         @"action": @"lock",       @"value": @"" },
+        @{ @"title": @"手电筒",   @"symbol": @"flashlight.on.fill", @"action": @"flashlight", @"value": @"" },
+        @{ @"title": @"相机",     @"symbol": @"camera.fill",       @"action": @"app",        @"value": @"com.apple.camera" },
+        @{ @"title": @"计算器",   @"symbol": @"square.grid.2x2",   @"action": @"app",        @"value": @"com.apple.calculator" },
+        @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
+        @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
+        @{ @"title": @"自定义 App", @"symbol": @"app.fill",        @"action": @"app",        @"value": @"" },
+        @{ @"title": @"自定义 URL", @"symbol": @"link",            @"action": @"url",        @"value": @"" },
+    ];
+}
+
+/// 只在 iOS 16 上确认存在的名字。写错的名字不会崩（`systemImageNamed:` 返回 nil），
+/// 但会在面板上显示成首字母兜底，所以不往里塞没验证过的。
+static NSArray<NSString *> *QPIconNames(void) {
+    return @[ @"flashlight.on.fill", @"lock.fill", @"lock.open.fill", @"gear", @"camera.fill",
+              @"square.grid.2x2", @"arrow.clockwise", @"wifi", @"bluetooth", @"airplane",
+              @"moon.fill", @"sun.max.fill", @"clock", @"alarm", @"timer", @"calculator",
+              @"calendar", @"envelope.fill", @"phone.fill", @"message.fill", @"music.note",
+              @"play.fill", @"house.fill", @"magnifyingglass", @"plus.circle.fill", @"bolt.fill",
+              @"power", @"qrcode", @"app.fill", @"cart.fill", @"map.fill", @"book.fill",
+              @"gamecontroller.fill", @"photo.fill", @"video.fill", @"mic.fill",
+              @"speaker.wave.2.fill", @"location.fill", @"shield.fill", @"icloud.fill",
+              @"doc.fill", @"trash.fill", @"link", @"bell.fill", @"person.fill" ];
+}
+
+#pragma mark - 通用单选列表
+
+@class QPButtonEditorViewController;
+
+@interface QPChoiceViewController : UITableViewController
+@property (nonatomic, copy) void (^onPick)(NSInteger index);
+@property (nonatomic) NSInteger selectedIndex;
+@property (nonatomic, copy) NSArray<NSString *> *items;
+- (instancetype)initWithTitle:(NSString *)title items:(NSArray<NSString *> *)items selected:(NSInteger)selected;
+@end
+
+@implementation QPChoiceViewController
+
+- (instancetype)initWithTitle:(NSString *)title items:(NSArray<NSString *> *)items selected:(NSInteger)selected {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        self.title = title;
+        _items = [items copy];
+        _selectedIndex = selected;
+    }
+    return self;
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.items.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.textLabel.text = self.items[(NSUInteger)ip.row];
+    c.textLabel.numberOfLines = 0;
+    c.accessoryType = (ip.row == self.selectedIndex) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    self.selectedIndex = ip.row;
+    [tv reloadData];
+    if (self.onPick) self.onPick(ip.row);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
+#pragma mark - 图标选择
+
+@interface QPIconViewController : UITableViewController
+@property (nonatomic, copy) void (^onPick)(NSString *symbol);
+@property (nonatomic, copy) NSString *current;
+- (instancetype)initWithSelected:(NSString *)symbol;
+@end
+
+@implementation QPIconViewController
+
+- (instancetype)initWithSelected:(NSString *)symbol {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        self.title = @"选图标";
+        _current = symbol ?: @"";
+    }
+    return self;
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)QPIconNames().count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSString *name = QPIconNames()[(NSUInteger)ip.row];
+    c.textLabel.text = name;
+    c.imageView.image = [UIImage systemImageNamed:name];
+    c.accessoryType = [name isEqualToString:self.current] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    self.current = QPIconNames()[(NSUInteger)ip.row];
+    [tv reloadData];
+    if (self.onPick) self.onPick(self.current);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
+#pragma mark - 按钮编辑
+
+@interface QPButtonEditorViewController : UITableViewController
+@property (nonatomic) NSUInteger index;
+- (instancetype)initWithIndex:(NSUInteger)index;
+@end
+
+@implementation QPButtonEditorViewController
+
+- (instancetype)initWithIndex:(NSUInteger)index {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        _index = index;
+        self.title = @"编辑按钮";
+    }
+    return self;
+}
+
+- (NSMutableDictionary *)button {
+    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+    if (self.index >= btns.count) return nil;
+    return btns[self.index];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 4 : 3;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"按钮" : @"操作";
+}
+
+- (void)commitAndRefresh {
+    if (![[QPStore shared] commit]) {
+        // 写盘失败要当场说，不能静默 —— 否则用户以为存上了，重启后全没了。
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"保存失败"
+                                                                   message:@"config.plist 写不进去，详见 qp.log"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+    }
+    [self.tableView reloadData];
+}
+
+- (UITableViewCell *)disclosureCellWithTitle:(NSString *)title detail:(NSString *)detail {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.text = title;
+    c.detailTextLabel.text = detail;
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+
+- (UITableViewCell *)textFieldCellWithTitle:(NSString *)title
+                                        key:(NSString *)key
+                                placeholder:(NSString *)placeholder
+                                    enabled:(BOOL)enabled {
+    NSMutableDictionary *b = [self button];
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.text = title;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    c.detailTextLabel.text = enabled ? nil : @"该动作不需要值";
+
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 190, 32)];
+    tf.text = QPStr(b, key, @"");
+    tf.placeholder = placeholder;
+    tf.textAlignment = NSTextAlignmentRight;
+    tf.font = [UIFont systemFontOfSize:15];
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.returnKeyType = UIReturnKeyDone;
+    tf.enabled = enabled;
+    tf.accessibilityIdentifier = key;      // 一个 key 一个字面量，回调里按它写回
+    [tf addTarget:self action:@selector(textFieldDone:) forControlEvents:UIControlEventEditingDidEndOnExit];
+    [tf addTarget:self action:@selector(textFieldDone:) forControlEvents:UIControlEventEditingDidEnd];
+    c.accessoryView = tf;
+    return c;
+}
+
+- (void)textFieldDone:(UITextField *)tf {
+    NSString *key = tf.accessibilityIdentifier;
+    NSMutableDictionary *b = [self button];
+    if (!key || !b) return;
+    b[key] = tf.text ?: @"";
+    [self commitAndRefresh];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    NSMutableDictionary *b = [self button];
+    if (!b) return [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+
+    if (ip.section == 0) {
+        NSString *action = QPStr(b, @"action", @"");
+        switch (ip.row) {
+            case 0:
+                return [self textFieldCellWithTitle:@"标题" key:@"title" placeholder:@"显示的名字" enabled:YES];
+            case 1:
+                return [self disclosureCellWithTitle:@"图标" detail:QPStr(b, @"symbol", @"(未设置)")];
+            case 2:
+                return [self disclosureCellWithTitle:@"动作" detail:QPActionTitle(action)];
+            default:
+                return [self textFieldCellWithTitle:@"值" key:@"value"
+                                        placeholder:QPActionNeedsValue(action) ? @"bundleId 或 URL" : @""
+                                            enabled:QPActionNeedsValue(action)];
+        }
+    }
+
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    if (ip.row == 0) {
+        c.textLabel.text = @"上移";
+        c.textLabel.enabled = (self.index > 0);
+    } else if (ip.row == 1) {
+        c.textLabel.text = @"下移";
+        c.textLabel.enabled = (self.index + 1 < [QPStore shared].buttons.count);
+    } else {
+        c.textLabel.text = @"删除这个按钮";
+        c.textLabel.textColor = [UIColor systemRedColor];
+    }
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSMutableDictionary *b = [self button];
+
+    if (ip.section == 0) {
+        if (!b) return;
+        if (ip.row == 1) {   // 图标
+            QPIconViewController *vc = [[QPIconViewController alloc] initWithSelected:QPStr(b, @"symbol", @"")];
+            __weak typeof(self) ws = self;
+            vc.onPick = ^(NSString *symbol) {
+                QPButtonEditorViewController *s = ws;
+                if (!s) return;
+                s.button[@"symbol"] = symbol;
+                [s commitAndRefresh];
+            };
+            [self.navigationController pushViewController:vc animated:YES];
+        } else if (ip.row == 2) {   // 动作类型
+            NSMutableArray<NSString *> *titles = [NSMutableArray array];
+            for (NSString *aid in QPActionIDs()) [titles addObject:QPActionTitle(aid)];
+            NSInteger cur = (NSInteger)[QPActionIDs() indexOfObject:QPStr(b, @"action", @"")];
+            if (cur == NSNotFound) cur = 0;
+            QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"动作类型"
+                                                                                items:titles
+                                                                             selected:cur];
+            __weak typeof(self) ws = self;
+            vc.onPick = ^(NSInteger idx) {
+                QPButtonEditorViewController *s = ws;
+                if (!s) return;
+                NSString *aid = QPActionIDs()[(NSUInteger)idx];
+                s.button[@"action"] = aid;
+                if (!QPActionNeedsValue(aid)) s.button[@"value"] = @"";
+                [s commitAndRefresh];
+            };
+            [self.navigationController pushViewController:vc animated:YES];
+        }
+        return;
+    }
+
+    // 操作区
+    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+    if (ip.row == 0) {
+        if (self.index == 0 || self.index >= btns.count) return;
+        [btns exchangeObjectAtIndex:self.index withObjectAtIndex:self.index - 1];
+        self.index -= 1;
+        [self commitAndRefresh];
+    } else if (ip.row == 1) {
+        if (self.index + 1 >= btns.count) return;
+        [btns exchangeObjectAtIndex:self.index withObjectAtIndex:self.index + 1];
+        self.index += 1;
+        [self commitAndRefresh];
+    } else {
+        __weak typeof(self) ws = self;
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"删除按钮"
+                                                                  message:QPStr(b, @"title", @"这个按钮")
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [a addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+            QPButtonEditorViewController *s = ws;
+            if (!s) return;
+            NSMutableArray<NSMutableDictionary *> *list = [QPStore shared].buttons;
+            if (s.index < list.count) [list removeObjectAtIndex:s.index];
+            [[QPStore shared] commit];
+            [s.navigationController popViewControllerAnimated:YES];
+        }]];
+        [self presentViewController:a animated:YES completion:nil];
+    }
+}
+
+@end
+
+#pragma mark - 设置主页
+
+typedef NS_ENUM(NSInteger, QPSettingsSection) {
+    QPSectionLook = 0,
+    QPSectionPop,
+    QPSectionTrigger,
+    QPSectionButtons,
+};
+
+@implementation QPSettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"快捷面板";
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(handleDone:)];
+    self.tableView.rowHeight = 50;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];   // 从编辑页回来时按钮表可能变了
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // 被 dismiss（而不是被 push 盖住）时才算「设置页结束」。
+    if (self.isBeingDismissed && self.onFinish) {
+        void (^f)(void) = self.onFinish;
+        self.onFinish = nil;         // 只跑一次，避免重复约定
+        f();
+    }
+}
+
+- (void)handleDone:(id)sender {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    switch (section) {
+        case QPSectionLook:    return 3;
+        case QPSectionPop:     return 5;   // 4 档 + 时长
+        case QPSectionTrigger: return 2;
+        default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case QPSectionLook:    return @"外观";
+        case QPSectionPop:     return @"弹出动画";
+        case QPSectionTrigger: return @"触发";
+        default:               return @"按钮";
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    switch (section) {
+        case QPSectionPop:
+            return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
+                   @"时长低于 0.30s 会把回弹压掉，程序会自动抬到 0.30s。";
+        case QPSectionTrigger:
+            return @"Home 条下拉关掉后，触发完全交给 Actra 里绑的手势。状态栏下拉默认不接管，"
+                   @"否则控制中心就没有入口了。";
+        case QPSectionButtons:
+            return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效（关掉本页会用新档位重放一次弹出动画）。";
+        default:
+            return nil;
+    }
+}
+
+- (UITableViewCell *)subtitleCellWithTitle:(NSString *)title detail:(NSString *)detail {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.text = title;
+    c.detailTextLabel.text = detail;
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    return c;
+}
+
+- (UIStepper *)stepperMin:(double)lo max:(double)hi step:(double)step value:(double)value action:(SEL)action {
+    UIStepper *sp = [[UIStepper alloc] init];
+    sp.minimumValue = lo;
+    sp.maximumValue = hi;
+    sp.stepValue = step;
+    sp.value = value;
+    [sp addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    return sp;
+}
+
+- (UISwitch *)switchOn:(BOOL)on action:(SEL)action {
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = on;
+    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    return sw;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    NSMutableDictionary *doc = [QPStore shared].doc;
+
+    switch (ip.section) {
+        case QPSectionLook: {
+            UITableViewCell *c = nil;
+            if (ip.row == 0) {
+                NSInteger cols = (NSInteger)QPDbl(doc, @"columns", 4);
+                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"列数：%ld", (long)cols]
+                                         detail:@"2 ~ 8"];
+                c.accessoryView = [self stepperMin:2 max:8 step:1 value:cols action:@selector(columnsChanged:)];
+            } else if (ip.row == 1) {
+                double pct = QPDbl(doc, @"maxHeightPercent", 0.45) * 100.0;
+                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"最大高度：%.0f%%", pct]
+                                         detail:@"占屏幕高度 20% ~ 90%"];
+                c.accessoryView = [self stepperMin:20 max:90 step:5 value:pct action:@selector(maxHeightChanged:)];
+            } else {
+                double dist = QPDbl(doc, @"triggerDistance", 70);
+                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"下拉触发距离：%.0f pt", dist]
+                                         detail:@"内建触发器用；20 ~ 400"];
+                c.accessoryView = [self stepperMin:20 max:400 step:10 value:dist action:@selector(triggerDistanceChanged:)];
+            }
+            return c;
+        }
+
+        case QPSectionPop: {
+            if (ip.row < 4) {
+                UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                NSString *sid = QPStr(doc, @"popStyle", @"bouncy");
+                NSString *name = QPPopStyleIDs()[(NSUInteger)ip.row];
+                c.textLabel.text = QPPopStyleTitle(name);
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                c.accessoryType = [sid isEqualToString:name] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+                return c;
+            }
+            double dur = QPDbl(doc, @"popDuration", 0.40);
+            UITableViewCell *c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"时长：%.2f s", dur]
+                                                     detail:@"拖动调，松手即生效"];
+            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 165, 34)];
+            sl.minimumValue = 0.10;
+            sl.maximumValue = 1.00;
+            sl.value = (float)dur;
+            [sl addTarget:self action:@selector(popDurationChanged:) forControlEvents:UIControlEventValueChanged];
+            c.accessoryView = sl;
+            return c;
+        }
+
+        case QPSectionTrigger: {
+            UITableViewCell *c = [self subtitleCellWithTitle:(ip.row == 0 ? @"Home 条下拉" : @"状态栏下拉")
+                                                     detail:(ip.row == 0 ? @"关掉 = 触发权交给 Actra"
+                                                                         : @"默认关闭：留着控制中心的入口")];
+            BOOL on = (ip.row == 0) ? QPBool(doc, @"triggerHomeBar", YES)
+                                    : QPBool(doc, @"triggerStatusBar", NO);
+            c.accessoryView = [self switchOn:on
+                                       action:(ip.row == 0 ? @selector(homeBarChanged:) : @selector(statusBarChanged:))];
+            return c;
+        }
+
+        default: {
+            NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            if (ip.row < (NSInteger)btns.count) {
+                NSMutableDictionary *b = btns[(NSUInteger)ip.row];
+                c.textLabel.text = QPStr(b, @"title", @"(无标题)");
+                NSString *action = QPStr(b, @"action", @"");
+                NSString *value = QPStr(b, @"value", @"");
+                c.detailTextLabel.text = value.length
+                    ? [NSString stringWithFormat:@"%@ ·  %@", action, value]
+                    : (action.length ? action : @"(未设置动作)");
+                c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+            } else {
+                c.textLabel.text = @"＋ 添加按钮";
+                c.textLabel.textColor = self.view.tintColor;
+                c.detailTextLabel.text = nil;
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+            }
+            return c;
+        }
+    }
+}
+
+- (void)reloadSection:(NSInteger)section {
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:(NSUInteger)section]
+                  withRowAnimation:UITableViewRowAnimationNone];
+}
+
+#pragma mark 值的回调
+
+- (void)columnsChanged:(UIStepper *)sp {
+    [QPStore shared].doc[@"columns"] = @((NSInteger)sp.value);
+    [[QPStore shared] commit];
+    [self reloadSection:QPSectionLook];
+}
+
+- (void)maxHeightChanged:(UIStepper *)sp {
+    [QPStore shared].doc[@"maxHeightPercent"] = @(round(sp.value) / 100.0);
+    [[QPStore shared] commit];
+    [self reloadSection:QPSectionLook];
+}
+
+- (void)triggerDistanceChanged:(UIStepper *)sp {
+    [QPStore shared].doc[@"triggerDistance"] = @(round(sp.value));
+    [[QPStore shared] commit];
+    [self reloadSection:QPSectionLook];
+}
+
+- (void)popDurationChanged:(UISlider *)sl {
+    double v = round(sl.value * 100.0) / 100.0;
+    [QPStore shared].doc[@"popDuration"] = @(v);
+    // 🔴 这里**不能** reloadData / reloadSection：那会重建正在被拖的 UISlider，
+    //    手指还按着，控件已经被销毁 —— 表现是「拖到一半弹回去」。
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:QPSectionPop];
+    UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
+    c.textLabel.text = [NSString stringWithFormat:@"时长：%.2f s", v];
+    [[QPStore shared] commit];
+}
+
+- (void)homeBarChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"triggerHomeBar"] = @(sw.on);
+    [[QPStore shared] commit];
+}
+
+- (void)statusBarChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"triggerStatusBar"] = @(sw.on);
+    [[QPStore shared] commit];
+}
+
+#pragma mark 选择
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+
+    if (ip.section == QPSectionPop) {
+        if (ip.row >= 4) return;
+        [QPStore shared].doc[@"popStyle"] = QPPopStyleIDs()[(NSUInteger)ip.row];
+        [[QPStore shared] commit];
+        [self reloadSection:QPSectionPop];
+        return;
+    }
+
+    if (ip.section != QPSectionButtons) return;
+
+    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+    if (ip.row < (NSInteger)btns.count) {
+        QPButtonEditorViewController *vc = [[QPButtonEditorViewController alloc] initWithIndex:(NSUInteger)ip.row];
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+
+    // 「添加」：给一组模板，避免让用户从空白字典开始填
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSDictionary *t in QPButtonTemplates()) {
+        [titles addObject:[NSString stringWithFormat:@"%@  （%@）", t[@"title"], t[@"action"]]];
+    }
+    QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"添加按钮"
+                                                                        items:titles
+                                                                     selected:-1];
+    __weak typeof(self) ws = self;
+    vc.onPick = ^(NSInteger idx) {
+        QPSettingsViewController *s = ws;
+        if (!s) return;
+        NSArray<NSDictionary *> *tpl = QPButtonTemplates();
+        if (idx < 0 || idx >= (NSInteger)tpl.count) return;
+        [[QPStore shared].buttons addObject:[NSMutableDictionary dictionaryWithDictionary:tpl[(NSUInteger)idx]]];
+        [[QPStore shared] commit];
+        [s.tableView reloadData];
+    };
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+@end
