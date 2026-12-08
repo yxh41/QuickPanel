@@ -2,6 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
+/// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
+#define QP_VERSION "0.0.5"
+
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
 #define QP_DIR   "/var/mobile/Library/QuickPanel"
@@ -48,6 +52,10 @@ void QPLogSessionBegin(void);
 //    内建 Home 条下拉不再接管（只留观测日志），触发权交给 Actra。
 @property (nonatomic, readonly) BOOL triggerHomeBar;
 @property (nonatomic, readonly) BOOL selfTestOnce;          // 装完第一次启动自动展示一次
+// 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）。
+// 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。
+@property (nonatomic, readonly, copy) NSString *popStyle;
+@property (nonatomic, readonly) double popDuration;          // 秒；弹性档会强制不低于 0.30
 @property (nonatomic, readonly) NSArray<QPButton *> *buttons;
 + (instancetype)shared;
 - (void)reload;

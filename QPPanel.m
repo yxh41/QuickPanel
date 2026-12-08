@@ -5,6 +5,41 @@ static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
 static const CGFloat QPInset      = 14.0;
 
+#pragma mark - 弹出动画档位
+
+// 「q 弹」不是靠加大时长做出来的，是靠 **阻尼比 < 1 的过冲**：
+// UIView 的 spring 动画 damping 越小过冲越大 —— 0.90 几乎不弹，0.66 弹一下，0.44 明显回弹两下。
+// 再叠加一个「起点缩小 + 从下方上移」，放大视觉上的张力。
+typedef struct {
+    CGFloat damping;     // 阻尼比：1.0 = 不过冲
+    CGFloat velocity;    // 初始速度（1.0 ≈ 一拍到位）
+    CGFloat scaleFrom;   // 起点缩放
+    CGFloat shiftFrom;   // 起点下移 pt
+    double  duration;    // 秒；<=0 表示不做动画
+} QPPopSpec;
+
+static QPPopSpec QPPopSpecMake(NSString *style, double duration) {
+    QPPopSpec s = { 0.66, 1.0, 0.92, 66.0, duration };            // bouncy（默认）
+    if ([style isEqualToString:@"none"]) {
+        s.damping = 1.0; s.velocity = 0; s.scaleFrom = 1.0; s.shiftFrom = 0; s.duration = 0;
+    } else if ([style isEqualToString:@"soft"]) {
+        s.damping = 0.90; s.velocity = 0.4;                        // 稳，几乎不回弹
+    } else if ([style isEqualToString:@"elastic"]) {
+        s.damping = 0.44; s.velocity = 1.8; s.scaleFrom = 0.84; s.shiftFrom = 56.0;
+    }
+    // 🔴 时长太短会把回弹「压掉」：0.15s 的弹性动画看起来和 soft 没区别。
+    //    弹性/回弹档强制给到 0.30s 以上，否则这个开关等于没效果。
+    if (s.duration > 0 && s.duration < 0.30) s.duration = 0.30;
+    return s;
+}
+
+/// UIView 的 transform 绕 anchorPoint（这里是中心）作用：
+/// 先缩放再平移 ⇒ 位移量不会被缩放系数吃掉（反过来 66pt 会被缩成 66*0.86）。
+static CGAffineTransform QPPopStartTransform(QPPopSpec s) {
+    return CGAffineTransformConcat(CGAffineTransformMakeScale(s.scaleFrom, s.scaleFrom),
+                                   CGAffineTransformMakeTranslation(0, s.shiftFrom));
+}
+
 static UIWindowScene *QPActiveWindowScene(void) {
     UIApplication *app = [UIApplication sharedApplication];
     UIWindowScene *fallback = nil;
@@ -181,16 +216,34 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 - (void)presentAnimated {
     _presenting = YES;
+
+    QPPopSpec spec = QPPopSpecMake(_config.popStyle, _config.popDuration);
+
     _dim.alpha = 0;
     _card.alpha = 1;
-    _card.transform = CGAffineTransformMakeTranslation(0, 80);
-    [UIView animateWithDuration:0.34
+    _card.transform = QPPopStartTransform(spec);
+
+    if (spec.duration <= 0) {          // none：直接到位，别留一帧「还在下面」的残影
+        _dim.alpha = 1;
+        _card.transform = CGAffineTransformIdentity;
+        return;
+    }
+
+    // 遮罩单独走一条 easeOut：跟着弹簧一起过冲的话，背景会先比卡片更亮再回落，看着像闪了一下。
+    [UIView animateWithDuration:0.22
                           delay:0
-         usingSpringWithDamping:0.86
-          initialSpringVelocity:0.5
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction |
+                                UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_dim.alpha = 1;
+    } completion:nil];
+
+    [UIView animateWithDuration:spec.duration
+                          delay:0
+         usingSpringWithDamping:spec.damping
+          initialSpringVelocity:spec.velocity
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
         self->_card.transform = CGAffineTransformIdentity;
     } completion:nil];
 }
@@ -309,6 +362,10 @@ static UIWindowScene *QPActiveWindowScene(void) {
     if (_open) return YES;
     if (![self ensureWindow]) return NO;
 
+    // 🔴 每次展开都重读磁盘：改完 config.plist（列数 / 动画档位 / 按钮）下次一拉就生效，
+    //    不用 respring。只读单例不 reload 的话，改了配置却看不到变化 —— 而且日志里
+    //    还是旧值，会被误判成「配置没被读」。
+    [[QPConfig shared] reload];
     [_panel refreshWithConfig:[QPConfig shared]];
 
     UIWindowScene *scene = QPActiveWindowScene();
@@ -318,8 +375,9 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [_window makeKeyAndVisible];
     [_panel presentAnimated];
     _open = YES;
-    QPLog(@"[panel] 已展开 buttons=%lu prevKey=%@",
+    QPLog(@"[panel] 已展开 buttons=%lu pop=%@/%.2fs prevKey=%@",
           (unsigned long)[QPConfig shared].buttons.count,
+          [QPConfig shared].popStyle, [QPConfig shared].popDuration,
           _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"(nil)");
     return YES;
 }

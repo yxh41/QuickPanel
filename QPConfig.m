@@ -66,6 +66,8 @@ void QPLogSessionBegin(void) {
     BOOL _triggerStatusBar;
     BOOL _triggerHomeBar;
     BOOL _selfTestOnce;
+    NSString *_popStyle;
+    double _popDuration;
     NSArray<QPButton *> *_buttons;
 }
 
@@ -97,6 +99,8 @@ void QPLogSessionBegin(void) {
     _triggerStatusBar = NO;     // 默认不接管状态栏下拉 —— 那是控制中心唯一的入口
     _triggerHomeBar = YES;      // 内建 Home 条下拉默认接管；想全交给 Actra 就设 NO
     _selfTestOnce = YES;
+    _popStyle = @"bouncy";      // 默认带一点回弹：v0.0.4 的 0.86 阻尼几乎看不出弹
+    _popDuration = 0.40;
     _buttons = [self defaultButtons];
 
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@(QP_CONF)];
@@ -130,6 +134,22 @@ void QPLogSessionBegin(void) {
     if ([d[@"triggerHomeBar"] isKindOfClass:[NSNumber class]]) {
         _triggerHomeBar = [d[@"triggerHomeBar"] boolValue];
     }
+    if ([d[@"popStyle"] isKindOfClass:[NSString class]]) {
+        // 只认这四个：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
+        NSString *v = [(NSString *)d[@"popStyle"] lowercaseString];
+        if ([v isEqualToString:@"soft"] || [v isEqualToString:@"bouncy"] ||
+            [v isEqualToString:@"elastic"] || [v isEqualToString:@"none"]) {
+            _popStyle = v;
+        } else {
+            QPLog(@"[config] popStyle=%@ 不认识（soft/bouncy/elastic/none）⇒ 用默认 %@",
+                  v, _popStyle);
+        }
+    }
+    if ([d[@"popDuration"] isKindOfClass:[NSNumber class]]) {
+        double v = [d[@"popDuration"] doubleValue];
+        if (v >= 0.10 && v <= 1.00) _popDuration = v;
+        else QPLog(@"[config] popDuration=%.2f 超出 0.10~1.00 ⇒ 用默认 %.2f", v, _popDuration);
+    }
 
     NSArray *raw = d[@"buttons"];
     if ([raw isKindOfClass:[NSArray class]] && raw.count > 0) {
@@ -147,9 +167,10 @@ void QPLogSessionBegin(void) {
         }
         if (list.count) _buttons = list;
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d buttons=%lu selfTest=%d",
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs buttons=%lu selfTest=%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
-          (int)_triggerStatusBar, (unsigned long)_buttons.count, (int)_selfTestOnce);
+          (int)_triggerStatusBar, _popStyle, _popDuration,
+          (unsigned long)_buttons.count, (int)_selfTestOnce);
 }
 
 - (NSInteger)columns { return _columns; }
@@ -158,6 +179,8 @@ void QPLogSessionBegin(void) {
 - (BOOL)triggerStatusBar { return _triggerStatusBar; }
 - (BOOL)triggerHomeBar { return _triggerHomeBar; }
 - (BOOL)selfTestOnce { return _selfTestOnce; }
+- (NSString *)popStyle { return _popStyle; }
+- (double)popDuration { return _popDuration; }
 - (NSArray<QPButton *> *)buttons { return _buttons; }
 
 @end

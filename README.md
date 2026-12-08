@@ -6,7 +6,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.1（第一个可装版本）
+## 现状 · v0.0.5
 
 | 能力 | 状态 |
 |---|---|
@@ -14,7 +14,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 | 触发：底部 Home 条下拉 | ✅（`SBGrabberTongue -_handlePullGesture:`，方向/距离不对则原样放行） |
 | 触发：状态栏下拉 | ⚙️ 默认**不接管**（保持控制中心可用），配置里 `triggerStatusBar=true` 才抢 |
 | 动作：打开 App / URL / 锁屏 / 手电筒 / 重启桌面（带确认） | ✅ |
-| 配置：列数、最大高度比例、触发距离、按钮表 | ✅ 读 `/var/mobile/Library/QuickPanel/config.plist`，无文件走内置默认 |
+| 配置：列数、最大高度比例、触发距离、按钮表、弹出动画档位 | ✅ 读 `/var/mobile/Library/QuickPanel/config.plist`，无文件走内置默认；**改完下次一拉就生效，不用 respring** |
 | 首次安装自检 | ✅ 装完 respring 自动展开 3 秒（只跑一次，落 `.shown_once` 标记） |
 | **Actra 集成**（把手势平台的动作指向本插件） | ✅ 插件 id `com.yxh41.quickpanel`，见下 |
 | 设置页（PSListController / 图标选择 / 拖拽排序） | ⬜ 下一步 |
@@ -29,6 +29,23 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 
 > SDK 只提供「注册动作」这一个方向，没有「让外部执行 Actra 动作」的 API，
 > 所以不存在反向接线。Actra 未安装时本插件照常独立工作（只留一行日志）。
+
+### 分工边界：哪些设置能进 Actra、哪些不能
+
+`ActraPlugin.h` 里能表达的东西**只有一份动作清单**（`actions[]` 每项 = `id` / `title` /
+`symbolName` / `description`），执行时虽然会带一个 `parameters` 字典，但**头文件里没有
+「声明参数 schema」的接口** —— 也就是说我无法在定义里声明「这里有个下拉框，列出 6 个按钮名」。
+
+| 想调什么 | 放哪 | 能不能进 Actra |
+|---|---|---|
+| 用哪个手势/按键触发 | Actra | ✅ 本来就是它的事 |
+| 触发的是「开/关」还是「第 N 个按钮」 | Actra（选动作） | ✅ 一个动作一条绑定 |
+| 「一条动作 + 选出第 N 个按钮」 | — | ❌ 要参数 schema，SDK 没这个面 |
+| 弹出手感（阻尼/时长/缩放） | QuickPanel `popStyle` | ❌ Actra 不渲染 UI，只派发动作 |
+| 圆角/材质/列数/最大高度 | QuickPanel `config.plist` | ❌ 同上 |
+
+一句话：**Actra 管「什么时候触发」，QuickPanel 管「弹出来长什么样、弹成什么手感」**。
+这不是能力妥协 —— 动效参数本来就没有「挂在手势上」的道理，换任何手势平台都一样。
 
 注册的插件：`id = com.yxh41.quickpanel`，`title = 快捷面板`
 
@@ -75,6 +92,8 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
     <key>triggerStatusBar</key>   <false/>                   <!-- 默认 false：留着控制中心的入口 -->
     <key>triggerHomeBar</key>     <true/>                    <!-- false = 内建下拉不再触发，全交给 Actra -->
     <key>selfTestOnce</key>       <true/>
+    <key>popStyle</key>           <string>bouncy</string>    <!-- soft / bouncy / elastic / none -->
+    <key>popDuration</key>        <real>0.40</real>          <!-- 0.10..1.00；弹性档自动抬到 ≥0.30 -->
     <key>buttons</key>
     <array>
         <dict>
@@ -89,6 +108,22 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 ```
 
 `action` 取值：`app`（value=bundleId）、`url`（value=URL）、`lock`、`flashlight`、`respring`。
+
+### 弹出动画档位（`popStyle`）
+
+「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：
+
+| `popStyle` | 阻尼 | 初速 | 起点 | 手感 |
+|---|---|---|---|---|
+| `soft` | 0.90 | 0.4 | 原大小，下方 66pt | 稳，几乎不回弹 |
+| `bouncy`（默认） | 0.66 | 1.0 | 0.92 倍，下方 66pt | 弹一下 |
+| `elastic` | 0.44 | 1.8 | 0.84 倍，下方 56pt | 明显回弹两下 |
+| `none` | — | — | — | 直接出现 |
+
+- `popDuration` 小于 0.30 会把回弹压掉（0.15s 的 elastic 看起来和 soft 一样），
+  所以程序里对回弹/弹性档**强制抬到 0.30s 以上** —— 宁可时长不听你的，也不让这个开关变成假的。
+- 遮罩单独走 0.22s easeOut，不跟弹簧一起过冲（一起弹会「背景先比卡片亮再回落」，像闪了一下）。
+- 档位写错（如 `popStyle = bouncyy`）就退回默认并在 `qp.log` 留一行，**不会**让面板弹不出来。
 
 ## 诊断日志
 

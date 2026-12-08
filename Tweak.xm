@@ -145,13 +145,14 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 %ctor {
     @autoreleasepool {
         QPLogSessionBegin();
-        QPLog(@"QuickPanel 0.0.1 ctor: %s", __DATE__);
+        QPLog(@"QuickPanel %s ctor: %s", QP_VERSION, __DATE__);
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();
-        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d buttons=%lu selfTest=%d",
+        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs buttons=%lu selfTest=%d",
               (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
               (int)cfg.triggerHomeBar, (int)cfg.triggerStatusBar,
+              cfg.popStyle, cfg.popDuration,
               (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
 
         // 注册到 Actra（未安装时只留一行日志，不影响本插件独立工作）。
