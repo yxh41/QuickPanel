@@ -392,14 +392,16 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [self.tableView reloadData];   // 从编辑页回来时按钮表可能变了
 }
 
-- (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];
-    // 被 dismiss（而不是被 push 盖住）时才算「设置页结束」。
-    if (self.isBeingDismissed && self.onFinish) {
-        void (^f)(void) = self.onFinish;
-        self.onFinish = nil;         // 只跑一次，避免重复约定
-        f();
-    }
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    // 🔴 必须等**消失完成**才回调：在 viewWillDisappear 里触发的话，
+    //    面板的「重放弹出动画」会整段发生在设置页还盖着的时候 —— 用户什么都看不到，
+    //    而这个重放存在的唯一目的就是让他看到新档位的手感。
+    BOOL dismissed = self.isBeingDismissed || self.navigationController.isBeingDismissed;
+    if (!dismissed || !self.onFinish) return;
+    void (^f)(void) = self.onFinish;
+    self.onFinish = nil;         // 只跑一次，避免重复约定
+    f();
 }
 
 - (void)handleDone:(id)sender {
