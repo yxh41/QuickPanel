@@ -35,6 +35,18 @@ static NSString *QPPopStyleTitle(NSString *sid) {
     return [NSString stringWithFormat:@"%@ · %@", sid, n];
 }
 
+static NSArray<NSString *> *QPAnchorIDs(void) {
+    return @[ @"auto", @"bottom", @"top", @"left", @"right" ];
+}
+
+static NSString *QPAnchorTitle(NSString *aid) {
+    if ([aid isEqualToString:@"bottom"]) return @"底部（横排）";
+    if ([aid isEqualToString:@"top"])    return @"顶部（横排）";
+    if ([aid isEqualToString:@"left"])   return @"左侧（竖排）";
+    if ([aid isEqualToString:@"right"])  return @"右侧（竖排）";
+    return @"自动 · 跟着触发来源";
+}
+
 static NSArray<NSString *> *QPActionIDs(void) {
     return @[ @"app", @"url", @"lock", @"flashlight", @"respring" ];
 }
@@ -412,7 +424,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case QPSectionLook:    return 3;
+        case QPSectionLook:    return 5;   // 列数/最大高度/触发距离/面板位置/侧边列数
         case QPSectionPop:     return 5;   // 4 档 + 时长
         case QPSectionTrigger: return 2;
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
@@ -430,6 +442,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     switch (section) {
+        case QPSectionLook:
+            return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。";
         case QPSectionPop:
             return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
                    @"时长低于 0.30s 会把回弹压掉，程序会自动抬到 0.30s。";
@@ -485,11 +499,21 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"最大高度：%.0f%%", pct]
                                          detail:@"占屏幕高度 20% ~ 90%"];
                 c.accessoryView = [self stepperMin:20 max:90 step:5 value:pct action:@selector(maxHeightChanged:)];
-            } else {
+            } else if (ip.row == 2) {
                 double dist = QPDbl(doc, @"triggerDistance", 70);
                 c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"下拉触发距离：%.0f pt", dist]
                                          detail:@"内建触发器用；20 ~ 400"];
                 c.accessoryView = [self stepperMin:20 max:400 step:10 value:dist action:@selector(triggerDistanceChanged:)];
+            } else if (ip.row == 3) {
+                c = [self subtitleCellWithTitle:@"面板位置"
+                                         detail:QPAnchorTitle(QPStr(doc, @"anchorMode", @"auto"))];
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            } else {
+                NSInteger side = (NSInteger)QPDbl(doc, @"sideColumns", 2);
+                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"侧边列数：%ld", (long)side]
+                                         detail:@"左侧/右侧竖排时用；2 ~ 4"];
+                c.accessoryView = [self stepperMin:2 max:4 step:1 value:side action:@selector(sideColumnsChanged:)];
             }
             return c;
         }
@@ -577,6 +601,12 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [self reloadSection:QPSectionLook];
 }
 
+- (void)sideColumnsChanged:(UIStepper *)sp {
+    [QPStore shared].doc[@"sideColumns"] = @((NSInteger)sp.value);
+    [[QPStore shared] commit];
+    [self reloadSection:QPSectionLook];
+}
+
 - (void)popDurationChanged:(UISlider *)sl {
     double v = round(sl.value * 100.0) / 100.0;
     [QPStore shared].doc[@"popDuration"] = @(v);
@@ -602,6 +632,28 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+
+    if (ip.section == QPSectionLook) {
+        if (ip.row != 3) return;
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        for (NSString *aid in QPAnchorIDs()) [titles addObject:QPAnchorTitle(aid)];
+        NSString *cur = QPStr([QPStore shared].doc, @"anchorMode", @"auto");
+        NSInteger idx = (NSInteger)[QPAnchorIDs() indexOfObject:cur];
+        if (idx == NSNotFound) idx = 0;
+        QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"面板位置"
+                                                                            items:titles
+                                                                         selected:idx];
+        __weak typeof(self) ws = self;
+        vc.onPick = ^(NSInteger pick) {
+            QPSettingsViewController *st = ws;
+            if (!st) return;
+            [QPStore shared].doc[@"anchorMode"] = QPAnchorIDs()[(NSUInteger)pick];
+            [[QPStore shared] commit];
+            [st reloadSection:QPSectionLook];
+        };
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
 
     if (ip.section == QPSectionPop) {
         if (ip.row >= 4) return;

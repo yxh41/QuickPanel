@@ -51,6 +51,8 @@ static id QPMutableDeepCopy(id o) {
     if (!doc[@"triggerDistance"])  doc[@"triggerDistance"] = @(c.triggerDistance);
     if (!doc[@"popStyle"])         doc[@"popStyle"] = c.popStyle;
     if (!doc[@"popDuration"])      doc[@"popDuration"] = @(c.popDuration);
+    if (!doc[@"anchorMode"])       doc[@"anchorMode"] = c.anchorMode;
+    if (!doc[@"sideColumns"])      doc[@"sideColumns"] = @(c.sideColumns);
     if (!doc[@"triggerHomeBar"])   doc[@"triggerHomeBar"] = @(c.triggerHomeBar);
     if (!doc[@"triggerStatusBar"]) doc[@"triggerStatusBar"] = @(c.triggerStatusBar);
 

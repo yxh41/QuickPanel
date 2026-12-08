@@ -6,7 +6,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.8
+## 现状 · v0.0.9
 
 | 能力 | 状态 |
 |---|---|
@@ -17,7 +17,8 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 | 配置：列数、最大高度比例、触发距离、按钮表、弹出动画档位 | ✅ 读 `/var/mobile/Library/QuickPanel/config.plist`，无文件走内置默认；**改完下次一拉就生效，不用 respring** |
 | 首次安装自检 | ✅ 装完 respring 自动展开 3 秒（只跑一次，落 `.shown_once` 标记） |
 | **Actra 集成**（把手势平台的动作指向本插件） | ✅ 插件 id `com.yxh41.quickpanel`，见下 |
-| **面板内设置页**（长按面板 0.6s 进入；外观/动画/触发/按钮全可改） | ✅ 写盘后立刻生效，不用 respring |
+| **面板内设置页**（长按面板 0.6s 进入；外观/动画/位置/触发/按钮全可改） | ✅ 写盘后立刻生效，不用 respring |
+| **面板位置跟随触发来源**（顶/底横排、左/右竖排） | ✅ 见下「位置与排布」 |
 | 快捷指令（WorkflowKit）动作 | ⬜ 下一步 |
 | 子菜单、横屏独立配置、上滑范围可视化调节 | ⬜ 下一步 |
 
@@ -50,6 +51,30 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
   不合法就用默认值 —— 一个错字的配置不该值一次 SpringBoard 崩溃。
 
 
+
+## 位置与排布（v0.0.9）
+
+面板从哪一侧长出来，**同时决定排布方向**：
+
+| 锚点 | 从哪出来 | 排布 | 列数来源 |
+|---|---|---|---|
+| `top` | 状态栏那一侧（贴顶部） | 横排 | `columns` |
+| `bottom` | Home 条那一侧（贴底部） | 横排 | `columns` |
+| `left` | 左侧（音量键在这一侧） | **竖排**（窄卡片） | `sideColumns`（2~4） |
+| `right` | 右侧 | **竖排**（窄卡片） | `sideColumns` |
+
+弹入/收起方向跟着锚点走（顶部从上落下、左右从侧边滑入），不是永远从下往上。
+
+**位置是怎么定的（优先级从高到低）**：
+
+1. 调用方显式指定：内建 Home 条下拉 ⇒ `bottom`，状态栏下拉 ⇒ `top`；
+   Actra 里可以选 `panel.show.top/bottom/left/right`。
+2. 配置 `anchorMode`（`auto` / `bottom` / `top` / `left` / `right`）—— `auto` 时不干预。
+3. `auto` 的最终归属：`bottom`。
+
+> 🔴 **不去猜 `triggerIdentifier`。** "这个手势是从哪来的"只有你在 Actra 里知道，
+> 编一套关键词启发式（含 "volume" 就当左侧之类）迟早猜错，而猜错的表现是面板从错误的方向飞出来。
+> 让你在 Actra 里选一次动作，比在代码里猜一百次准。
 
 ## Actra 集成（由手势平台触发本插件）
 
@@ -84,6 +109,10 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 | `panel.toggle` | 快捷面板 · 开/关 | 展开或收起 |
 | `panel.show` | 快捷面板 · 展开 | 只展开 |
 | `panel.hide` | 快捷面板 · 收起 | 只收起 |
+| `panel.show.top` | 快捷面板 · 从顶部展开 | 横排，适合绑状态栏下拉 |
+| `panel.show.bottom` | 快捷面板 · 从底部展开 | 横排，适合绑 Home 条/底部手势 |
+| `panel.show.left` | 快捷面板 · 从左侧展开 | **竖排**，适合绑音量键/左侧边缘 |
+| `panel.show.right` | 快捷面板 · 从右侧展开 | **竖排**，适合绑右侧边缘 |
 | `button.<n>` | 面板第 n 个按钮的名字 | 执行该按钮绑定的动作（<n> 为 1 起的序号） |
 
 要点：
@@ -141,6 +170,8 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
     <key>selfTestOnce</key>       <true/>
     <key>popStyle</key>           <string>bouncy</string>    <!-- soft / bouncy / elastic / none -->
     <key>popDuration</key>        <real>0.40</real>          <!-- 0.10..1.00；弹性档自动抬到 ≥0.30 -->
+    <key>anchorMode</key>         <string>auto</string>      <!-- auto/bottom/top/left/right -->
+    <key>sideColumns</key>        <integer>2</integer>       <!-- 2..4；左右竖排时用 -->
     <key>buttons</key>
     <array>
         <dict>

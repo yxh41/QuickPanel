@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.8"
+#define QP_VERSION "0.0.9"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -56,6 +56,11 @@ void QPLogSessionBegin(void);
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。
 @property (nonatomic, readonly, copy) NSString *popStyle;
 @property (nonatomic, readonly) double popDuration;          // 秒；弹性档会强制不低于 0.30
+// 面板位置：auto（跟着触发来源，默认）/ bottom / top / left / right。
+// auto 时：内建 Home 条 ⇒ bottom，状态栏 ⇒ top，Actra 的 panel.show ⇒ bottom。
+@property (nonatomic, readonly, copy) NSString *anchorMode;
+// 竖排（left/right）时的列数 2~4。横排用 columns。
+@property (nonatomic, readonly) NSInteger sideColumns;
 @property (nonatomic, readonly) NSArray<QPButton *> *buttons;
 + (instancetype)shared;
 - (void)reload;

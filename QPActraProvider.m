@@ -118,7 +118,7 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
     NSMutableArray<NSDictionary *> *actions = [NSMutableArray array];
     _actionButtons = [NSMutableDictionary dictionary];
 
-    // 面板本身的三件通用动作：不依赖按钮配置，永远可用。
+    // 面板本身的通用动作：不依赖按钮配置，永远可用。
     [actions addObject:@{@"id": @"panel.toggle",
                          @"title": @"快捷面板 · 开/关",
                          @"description": @"展开或收起快捷面板",
@@ -126,6 +126,25 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
     [actions addObject:@{@"id": @"panel.show",
                          @"title": @"快捷面板 · 展开",
                          @"symbolName": @"chevron.up.square.fill"}];
+    // 位置由**动作**决定，不由我们去猜 triggerIdentifier：
+    // 「这个手势是从哪来的」只有用户在 Actra 里知道，编一套关键词启发式迟早猜错，
+    // 而猜错的表现是面板从错误的方向飞出来。让他选一次，比我们猜一百次准。
+    [actions addObject:@{@"id": @"panel.show.top",
+                         @"title": @"快捷面板 · 从顶部展开",
+                         @"description": @"横排，适合绑状态栏下拉",
+                         @"symbolName": @"arrow.down.to.line"}];
+    [actions addObject:@{@"id": @"panel.show.bottom",
+                         @"title": @"快捷面板 · 从底部展开",
+                         @"description": @"横排，适合绑 Home 条/底部手势",
+                         @"symbolName": @"arrow.up.to.line"}];
+    [actions addObject:@{@"id": @"panel.show.left",
+                         @"title": @"快捷面板 · 从左侧展开",
+                         @"description": @"竖排，适合绑音量键/左侧边缘",
+                         @"symbolName": @"arrow.right.to.line"}];
+    [actions addObject:@{@"id": @"panel.show.right",
+                         @"title": @"快捷面板 · 从右侧展开",
+                         @"description": @"竖排，适合绑右侧边缘",
+                         @"symbolName": @"arrow.left.to.line"}];
     [actions addObject:@{@"id": @"panel.hide",
                          @"title": @"快捷面板 · 收起",
                          @"symbolName": @"chevron.down.square.fill"}];
@@ -153,7 +172,7 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
         _actionButtons[aid] = b;
     }
 
-    QPLog(@"[actra] 定义已生成：%lu 个动作（3 通用 + %lu 按钮）",
+    QPLog(@"[actra] 定义已生成：%lu 个动作（7 通用 + %lu 按钮）",
           (unsigned long)actions.count, (unsigned long)_actionButtons.count);
 
     return @{
@@ -196,6 +215,22 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
 
     if ([actionIdentifier isEqualToString:@"panel.toggle"]) {
         BOOL ok = [[QPQuickPanel shared] toggle];
+        finish(ok ? ActraPluginResultSuccess : ActraPluginResultUnavailable,
+               ok ? nil : @"面板窗口没能创建，详见 qp.log");
+        return;
+    }
+    if ([actionIdentifier hasPrefix:@"panel.show."]) {
+        NSString *tail = [actionIdentifier substringFromIndex:([@"panel.show." length])];
+        QPAnchor a = QPAnchorAuto;
+        if ([tail isEqualToString:@"top"])         a = QPAnchorTop;
+        else if ([tail isEqualToString:@"bottom"])  a = QPAnchorBottom;
+        else if ([tail isEqualToString:@"left"])    a = QPAnchorLeft;
+        else if ([tail isEqualToString:@"right"])   a = QPAnchorRight;
+        if (a == QPAnchorAuto) {
+            finish(ActraPluginResultFailed, [NSString stringWithFormat:@"未知位置 %@", tail]);
+            return;
+        }
+        BOOL ok = [[QPQuickPanel shared] showFrom:a];
         finish(ok ? ActraPluginResultSuccess : ActraPluginResultUnavailable,
                ok ? nil : @"面板窗口没能创建，详见 qp.log");
         return;

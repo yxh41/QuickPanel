@@ -68,6 +68,8 @@ void QPLogSessionBegin(void) {
     BOOL _selfTestOnce;
     NSString *_popStyle;
     double _popDuration;
+    NSString *_anchorMode;
+    NSInteger _sideColumns;
     NSArray<QPButton *> *_buttons;
 }
 
@@ -101,6 +103,8 @@ void QPLogSessionBegin(void) {
     _selfTestOnce = YES;
     _popStyle = @"bouncy";      // 默认带一点回弹：v0.0.4 的 0.86 阻尼几乎看不出弹
     _popDuration = 0.40;
+    _anchorMode = @"auto";      // 跟着触发来源走
+    _sideColumns = 2;           // 竖排默认 2 列（窄卡片）
     _buttons = [self defaultButtons];
 
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@(QP_CONF)];
@@ -145,6 +149,19 @@ void QPLogSessionBegin(void) {
                   v, _popStyle);
         }
     }
+    if ([d[@"anchorMode"] isKindOfClass:[NSString class]]) {
+        NSString *v = [(NSString *)d[@"anchorMode"] lowercaseString];
+        if ([v isEqualToString:@"auto"] || [v isEqualToString:@"bottom"] || [v isEqualToString:@"top"] ||
+            [v isEqualToString:@"left"] || [v isEqualToString:@"right"]) {
+            _anchorMode = v;
+        } else {
+            QPLog(@"[config] anchorMode=%@ 不认识（auto/bottom/top/left/right）⇒ 用默认 %@", v, _anchorMode);
+        }
+    }
+    if ([d[@"sideColumns"] isKindOfClass:[NSNumber class]]) {
+        NSInteger v = [d[@"sideColumns"] integerValue];
+        if (v >= 2 && v <= 4) _sideColumns = v;
+    }
     if ([d[@"popDuration"] isKindOfClass:[NSNumber class]]) {
         double v = [d[@"popDuration"] doubleValue];
         if (v >= 0.10 && v <= 1.00) _popDuration = v;
@@ -167,9 +184,9 @@ void QPLogSessionBegin(void) {
         }
         if (list.count) _buttons = list;
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs buttons=%lu selfTest=%d",
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
-          (int)_triggerStatusBar, _popStyle, _popDuration,
+          (int)_triggerStatusBar, _popStyle, _popDuration, _anchorMode, (long)_sideColumns,
           (unsigned long)_buttons.count, (int)_selfTestOnce);
 }
 
@@ -181,6 +198,8 @@ void QPLogSessionBegin(void) {
 - (BOOL)selfTestOnce { return _selfTestOnce; }
 - (NSString *)popStyle { return _popStyle; }
 - (double)popDuration { return _popDuration; }
+- (NSString *)anchorMode { return _anchorMode; }
+- (NSInteger)sideColumns { return _sideColumns; }
 - (NSArray<QPButton *> *)buttons { return _buttons; }
 
 @end

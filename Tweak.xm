@@ -69,8 +69,9 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
     }
     if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
         if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"grabber")) {
-            QPLog(@"[grabber] 命中 ⇒ 展开面板（不调原实现，避免控制中心同时弹）");
-            if ([[QPQuickPanel shared] show]) return;
+            QPLog(@"[grabber] 命中 ⇒ 从底部展开面板（不调原实现，避免控制中心同时弹）");
+            // 来源决定位置：Home 条在底部 ⇒ 面板从底部横着长出来。
+            if ([[QPQuickPanel shared] showFrom:QPAnchorBottom]) return;
             QPLog(@"[grabber] 面板没能展开，原样放行给系统");
         }
     }
@@ -98,8 +99,9 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
     }
     if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
         if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"statusbar")) {
-            QPLog(@"[statusbar] 命中 ⇒ 展开面板");
-            if ([[QPQuickPanel shared] show]) return;
+            QPLog(@"[statusbar] 命中 ⇒ 从顶部展开面板");
+            // 来源决定位置：状态栏在顶部 ⇒ 面板从顶部横着长出来（跟底部那路不再撞同一块区域）。
+            if ([[QPQuickPanel shared] showFrom:QPAnchorTop]) return;
             QPLog(@"[statusbar] 面板没能展开，原样放行给系统");
         }
     }
