@@ -341,8 +341,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
     QPButton *b = self.config.buttons[(NSUInteger)indexPath.item];
 
     if (![QPAction needsConfirmForButton:b]) {
-        [QPAction performButton:b];
-        if (self.onDismiss) self.onDismiss();
+        // 🔴 先收起、再执行（见 QPAction 里的注释）：同步 IPC 放在收起动画之后，
+        //    否则「开 App 慢」会变成「面板卡住 + 启动被打断」两件事叠在一起。
+        __weak typeof(self) weakSelf = self;
+        [QPAction performButtonDeferred:b afterDismiss:^{
+            QPPanelController *s = weakSelf;
+            if (s && s.onDismiss) s.onDismiss();
+        }];
         return;
     }
 

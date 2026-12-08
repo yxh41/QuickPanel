@@ -6,7 +6,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.6
+## 现状 · v0.0.8
 
 | 能力 | 状态 |
 |---|---|
@@ -106,6 +106,23 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 3. `[actra] 注册失败 code=… 字段=…` ⇒ 定义哪一项不合法（字段路径直接指到 `actions[2].parameters[0]` 这种粒度）；
 4. `[actra] 定义已生成：N 个动作` ⇒ 定义合法且已提交；N 与预期不符就查配置里的按钮数；
 5. 触发后应有 `[actra] 执行 button.N（invocation=…）`，紧接着是 `[action] …` 那行。
+
+## 动作执行的顺序与失败反馈（v0.0.8）
+
+**先收起面板，再执行动作。** 不是审美问题，是三个症状的共同根因：
+
+| 症状 | 原因 |
+|---|---|
+| 打开相机/计算器很慢 | `openApplicationWithBundleID:` 是**同步跨进程调用**（几百毫秒），原来在主线程、且在收起面板**之前**执行 ⇒ 面板卡住 + App 启动动画被"还原 key window"打断，两件事叠在一起 |
+| 点了没反应（锁屏） | 用了 `sharedInstanceIfExists`：管理器**还没创建过**时返回 nil ⇒ 静默 return NO |
+
+具体改动：
+
+- 不需要确认的动作走 `performButtonDeferred:afterDismiss:`：先启动收起动画（0.2s），50ms 后执行。
+- 打开 App 分两条路：**先 `dlsym` 拿 `SBSLaunchApplicationWithIdentifier`**（直接走 SpringBoard 自己的启动流程，少一次跨进程往返），失败再回落 `LSApplicationWorkspace`。函数指针用 `dlsym` 而不是链接 `SpringBoardServices`——跟不链 `AVFoundation` 是同一个理由（SDK 未必有 stub）。
+- 打开 App 丢**后台队列**：主线程一秒都不该为它卡住。
+- 锁屏取单例：`sharedInstanceIfExists` → 为 nil 再试 `sharedInstance`（后者会按需创建管理器）。
+- **动作失败一律震一下**（`UINotificationFeedbackTypeError`，两短一长）。用户明确不要探针日志，那"没成功"这件事就得让他直接感觉到，而不是去翻日志。
 
 ## 配置文件
 
