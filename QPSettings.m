@@ -194,37 +194,84 @@ static NSArray<NSString *> *QPIconNames(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"选快捷指令";
-    self.items = [QPShortcutCatalog installedShortcuts];
+    // 读库是同步的：库再大也就几十 KB 的有效行，不值得为它加异步和占位。
+    self.items = [QPShortcutCatalog installedShortcuts] ?: @[];
 
     if (!self.items.count) {
         // 🔴 读不到就说读不到，别静默给个空表让用户以为自己没有快捷指令。
-        UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(20, 12, self.view.bounds.size.width - 40, 70)];
-        tip.text = @"读不到快捷指令库。请确认快捷指令 App 已安装，或直接在「值」里手填名称。";
+        //    这里给的是一个「容器 + 自适应宽度的 label」，直接拿 label 当 footer
+        //    会按 label 自己的 frame 定高度，换机型/换字号文字被截一半。
+        UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 92)];
+        UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
+        tip.text = @"读不到快捷指令库。可以用下面第一行手动填名称；"
+                    @"如果填了也跑不起来，说明这条快捷指令没装在这台设备上。";
         tip.numberOfLines = 0;
-        tip.font = [UIFont systemFontOfSize:14];
+        tip.font = [UIFont systemFontOfSize:13];
         tip.textColor = [UIColor secondaryLabelColor];
-        self.tableView.tableFooterView = tip;
+        tip.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [footer addSubview:tip];
+        self.tableView.tableFooterView = footer;
     } else {
         self.tableView.tableFooterView = nil;
     }
 }
 
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)self.items.count;
+    return section == 0 ? 1 : (NSInteger)self.items.count;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    return section == 1 && self.items.count ? @"已安装" : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    QPShortcutItem *it = self.items[(NSUInteger)ip.row];
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.textLabel.text = it.name;
-    c.detailTextLabel.text = it.identifier.length ? it.identifier : @"(没有 identifier，只能按名字跑)";
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     c.detailTextLabel.font = [UIFont systemFontOfSize:11];
+
+    if (ip.section == 0) {
+        c.textLabel.text = @"手动输入名称…";
+        c.detailTextLabel.text = @"库读不到、或名字不在列表里时用它";
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return c;
+    }
+
+    QPShortcutItem *it = self.items[(NSUInteger)ip.row];
+    c.textLabel.text = it.name;
+    c.detailTextLabel.text = it.identifier.length ? it.identifier : @"(没有 identifier，只能按名字跑)";
     return c;
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+
+    if (ip.section == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"快捷指令名称"
+                                                                  message:@"填「快捷指令」App 里显示的完整名字"
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+        [a addTextFieldWithConfigurationHandler:nil];
+        [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) ws = self;
+        __weak UIAlertController *wa = a;   // 别在 alert 自己的 action 里强引用 alert（自持有环）
+        [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            QPShortcutPickerViewController *s = ws;
+            if (!s) return;
+            UITextField *tf = wa.textFields.firstObject;
+            NSString *raw = tf.text ?: @"";
+            NSString *name = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (!name.length) return;
+            QPShortcutItem *it = [[QPShortcutItem alloc] init];
+            it.name = name;
+            it.identifier = @"";
+            if (s.onPick) s.onPick(it);
+            [s.navigationController popViewControllerAnimated:YES];
+        }]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+
     QPShortcutItem *it = self.items[(NSUInteger)ip.row];
     if (self.onPick) self.onPick(it);
     [self.navigationController popViewControllerAnimated:YES];
@@ -417,7 +464,10 @@ static NSArray<NSString *> *QPIconNames(void) {
                 QPButtonEditorViewController *s = ws;
                 if (!s) return;
                 s.button[@"value"] = item.name ?: @"";
-                s.button[@"shortcutID"] = item.identifier ?: @"";
+                // 没有 ID 就**删键**，不留空串：空串也是非 nil，后面判 `shortcutID.length`
+                // 虽然挡得住，但盘里多一个 "" 让人以为「选了但没记下」。
+                if (item.identifier.length) s.button[@"shortcutID"] = item.identifier;
+                else [s.button removeObjectForKey:@"shortcutID"];
                 [s commitAndRefresh];
             };
             [self.navigationController pushViewController:vc animated:YES];

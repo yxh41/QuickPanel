@@ -11,9 +11,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 运行期只读枚举快捷指令。
 ///
 /// 设计边界：
-/// - 不链 WorkflowKit：SDK 没有可用 stub，静态 import/链接会重演 AVFoundation/CoreAudioTypes 那个坑。
+/// - 只读 Shortcuts 的 SQLite 库，不创建/持有 WorkflowKit 私有对象：
+///   v0.0.16 在 SpringBoard 里调 WFDatabase 会 EXC_BAD_ACCESS（对象已释放）。
+/// - 不链 sqlite3 / WorkflowKit：函数用 dlsym 取，SDK 不参与链接期解析。
 /// - 不写日志：读不到就是读不到，界面直接显示“读不到”，不靠翻 qp.log。
-/// - 只做枚举和「ID → 当前名字」解析；执行仍走公开 URL scheme，避免猜私有执行 API 的签名。
+/// - 只做枚举和「ID → 当前名字」解析；执行仍走公开 URL scheme。
 @interface QPShortcutCatalog : NSObject
 + (NSArray<QPShortcutItem *> *)installedShortcuts;
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback;
