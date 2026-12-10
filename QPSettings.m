@@ -715,7 +715,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         NSString *detail = QPActionNeedsValue(action) && value.length
                          ? [NSString stringWithFormat:@"%@ · %@", QPActionTitle(action), value]
                          : QPActionTitle(action);
-        return [self disclosureCellWithTitle:QPStr(it, @"title", @"(未命名)") detail:detail];
+        return [self disclosureCellWithTitle:QPStr(it, @"title", @"(无标题)") detail:detail];
     }
 
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
