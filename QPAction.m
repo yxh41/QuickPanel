@@ -27,18 +27,28 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 - (void)unlockForConfiguration;
 @end
 
-// 私有类的形状**照原包抄**（从它的 __objc_methname 里读到的明文 selector：
-// openApplicationWithBundleID: / lockDeviceAnimated: / sharedInstanceIfExists）。
+// 私有类的形状按 theos 官方头文件 + 真机验证过的社区实现声明。
 // 只声明、不链接对应 framework：这些类在 SpringBoard 里本来就在，靠 objc runtime 找。
 @interface QPLSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
 @end
 
+// 🔴 锁屏方法的归属（核对过 theos 官方头文件 + Perseus / PassBy / Clauditis / FaceDown 的实现）：
+//   - `SpringBoard -_simulateLockButtonPress` —— theos/headers/SpringBoard/SpringBoard.h:22。
+//     模拟电源键，走系统完整的锁屏状态机，和真按电源键是同一条路。
+//   - `SBLockScreenManager -lockUIFromSource:withOptions:` —— theos/headers/SpringBoard/SBLockScreenManager.h:9。
+//     备路。ipadOSKiosk / ioscpy 里 source 都传 1。
+//   - 🔴 `lockDeviceAnimated:` 属于 **SBSLockScreenService**（SpringBoardServices 的 XPC 服务协议），
+//     不属于 SBLockScreenManager。旧版挂错类 ⇒ respondsToSelector 恒 NO ⇒ 只震动不锁屏。
+@interface QPSpringBoardApp : NSObject
+- (void)_simulateLockButtonPress;
+@end
+
 @interface QPSBLockScreenManager : NSObject
 + (instancetype)sharedInstance;          // 会按需创建管理器
-+ (instancetype)sharedInstanceIfExists;  // **没创建过就返回 nil**
-- (BOOL)lockDeviceAnimated:(BOOL)animated;
+@property (nonatomic, readonly) BOOL isUILocked;
+- (void)lockUIFromSource:(NSUInteger)source withOptions:(NSDictionary *)options;
 @end
 
 #pragma mark - 失败反馈
@@ -133,40 +143,47 @@ static BOOL QPOpenApp(NSString *bundleID) {
     }
 
     if ([action isEqualToString:@"lock"]) {
-        Class cls = NSClassFromString(@"SBLockScreenManager");
-        if (!cls) {
-            QPLog(@"[action] lock 失败：SBLockScreenManager 不存在");
+        // 主路：模拟电源键。跟真按电源键走同一条系统路径，不存在「锁了一半」的中间态。
+        // 本 tweak 的 plist 只注入 com.apple.springboard，所以 sharedApplication 就是 SpringBoard。
+        BOOL sent = NO;
+        UIApplication *app = [UIApplication sharedApplication];
+        SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
+        if ([app respondsToSelector:press]) {
+            ((void (*)(id, SEL))objc_msgSend)(app, press);
+            sent = YES;
+        }
+
+        // 备路：系统自己的 UI 锁屏入口（source=1 是社区 tweak 里通用的取值）。
+        if (!sent) {
+            Class cls = NSClassFromString(@"SBLockScreenManager");
+            id mgr = nil;
+            if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+                mgr = [(id)cls sharedInstance];
+            }
+            SEL lockUI = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+            if (mgr && [mgr respondsToSelector:lockUI]) {
+                ((void (*)(id, SEL, NSUInteger, id))objc_msgSend)(mgr, lockUI, 1, nil);
+                sent = YES;
+            }
+        }
+
+        if (!sent) {
             QPFailFeedback();
             return NO;
         }
-        // 🔴🔴 两个「取单例」的 selector 行为**不一样**，这就是「锁屏没反应」的根因：
-        //    - `sharedInstanceIfExists`：管理器还没被创建过 ⇒ 返回 **nil**（开机后第一次点必然如此）
-        //    - `sharedInstance`：会按需把它创建出来
-        //    只写前者 ⇒ 拿到 nil ⇒ 静默 return NO ⇒ 用户看到的就是「点了没反应」，
-        //    而且返回值、日志、界面三层全是「什么都没发生」，最难查。
-        id m = nil;
-        if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstanceIfExists")]) {
-            m = [(id)cls sharedInstanceIfExists];
-        }
-        if (!m && [cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
-            m = [(id)cls sharedInstance];
-            if (m) QPLog(@"[action] lock ⇒ IfExists 返回 nil，改用 sharedInstance 拿到 %@", NSStringFromClass([m class]));
-        }
-        if (!m) {
-            QPLog(@"[action] lock 失败：两种方式都拿不到 SBLockScreenManager 实例");
-            QPFailFeedback();
-            return NO;
-        }
-        QPSBLockScreenManager *lm = (QPSBLockScreenManager *)m;
-        if (![lm respondsToSelector:NSSelectorFromString(@"lockDeviceAnimated:")]) {
-            QPLog(@"[action] lock 失败：该实例不认识 lockDeviceAnimated:（系统版本可能改了名）");
-            QPFailFeedback();
-            return NO;
-        }
-        BOOL ok = [lm lockDeviceAnimated:YES];
-        QPLog(@"[action] lock ⇒ %@", ok ? @"已锁" : @"被拒");
-        if (!ok) QPFailFeedback();
-        return ok;
+
+        // 闭环验证：读系统自己的 isUILocked —— 这是状态位，不是探针、不写日志。
+        // 延迟要够长：电源键路径先切状态机再播动画，立刻读会误判成失败。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            Class cls = NSClassFromString(@"SBLockScreenManager");
+            id mgr = [cls respondsToSelector:NSSelectorFromString(@"sharedInstance")] ? [(id)cls sharedInstance] : nil;
+            SEL locked = NSSelectorFromString(@"isUILocked");
+            if (mgr && [mgr respondsToSelector:locked] && !((QPSBLockScreenManager *)mgr).isUILocked) {
+                QPFailFeedback();
+            }
+        });
+        return YES;
     }
 
     if ([action isEqualToString:@"respring"]) {

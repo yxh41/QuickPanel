@@ -6,7 +6,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.9
+## 现状 · v0.0.10
 
 | 能力 | 状态 |
 |---|---|
@@ -152,6 +152,22 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 - 打开 App 丢**后台队列**：主线程一秒都不该为它卡住。
 - 锁屏取单例：`sharedInstanceIfExists` → 为 nil 再试 `sharedInstance`（后者会按需创建管理器）。
 - **动作失败一律震一下**（`UINotificationFeedbackTypeError`，两短一长）。用户明确不要探针日志，那"没成功"这件事就得让他直接感觉到，而不是去翻日志。
+
+## 锁屏是怎么修好的（v0.0.10）
+
+原来用的 `-[SBLockScreenManager lockDeviceAnimated:]` **挂错了类**：
+
+| 方法 | 真正的归属 | 结果 |
+|---|---|---|
+| `lockDeviceAnimated:` | `SBSLockScreenService`（SpringBoardServices 的 XPC 服务协议） | 在 `SBLockScreenManager` 上 `respondsToSelector` 恒 NO |
+| `lockUIFromSource:withOptions:` | `SBLockScreenManager`（theos 官方头文件） | 可用，但直接调容易和显示电源状态机脱节 |
+| **`_simulateLockButtonPress`** | **`SpringBoard`**（theos 官方头文件第 22 行） | **模拟电源键，走系统完整锁屏路径** |
+
+现成实现核对过：`Perseus`、`PassBy`、`Clauditis`、`FaceDown` 都用 `[[SpringBoard sharedApplication] _simulateLockButtonPress]`；`ipadOSKiosk`、`ioscpy` 用 `lockUIFromSource:1 withOptions:nil`。
+
+现在的实现：**主路模拟电源键 → 备路 `lockUIFromSource:1` → 两条都没有才震动**。0.6 秒后读系统自己的 `isUILocked`，没锁上才震——读的是状态位，不是探针日志。
+
+> 本 tweak 只注入 `com.apple.springboard`，所以主路的前提成立。
 
 ## 配置文件
 
