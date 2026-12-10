@@ -24,6 +24,12 @@ typedef NS_ENUM(NSInteger, QPAnchor) {
 /// 返回 NO 说明窗口都没建起来 —— 这种情况必须留日志，否则表现出来就是「点了没反应」。
 - (BOOL)show;
 
+/// 刚从顶部锚点弹出后的短时抑制窗口：状态栏下拉有两条 recognizer
+/// （statusBarPull / indirectStatusBarPull），只拦其中一条，控制中心照样从另一条弹出来。
+/// 🔴 闸门用「刚从 top 弹出」这个事实，不用 triggerStatusBar 配置开关：
+///    Actra 单干时那个开关是关的，拿配置当闸门会把 Actra 触发的那条路漏掉。
++ (BOOL)isSuppressingControlCenter;
+
 /// 从指定侧弹出。传 `QPAnchorAuto` 等于走配置里的默认位置。
 - (void)hide;
 - (BOOL)toggle;

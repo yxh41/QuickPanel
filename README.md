@@ -6,7 +6,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.10
+## 现状 · v0.0.11
 
 | 能力 | 状态 |
 |---|---|
@@ -152,6 +152,26 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 - 打开 App 丢**后台队列**：主线程一秒都不该为它卡住。
 - 锁屏取单例：`sharedInstanceIfExists` → 为 nil 再试 `sharedInstance`（后者会按需创建管理器）。
 - **动作失败一律震一下**（`UINotificationFeedbackTypeError`，两短一长）。用户明确不要探针日志，那"没成功"这件事就得让他直接感觉到，而不是去翻日志。
+
+## 状态栏下拉和控制中心撞车（v0.0.11）
+
+现象：开启状态栏下拉触发后，面板弹出的同时控制中心也被拉出来。
+
+根因：状态栏下拉有**两条 recognizer**（iOS 17 头文件里 `SBControlCenterController` 同时有
+`statusBarPullGestureRecognizer` 和 `indirectStatusBarPullGestureRecognizer`）。
+原来只拦 `_handleStatusBarPullDownGesture:` 一条，另一条照样把控制中心弹出来。
+
+修法（三层，不依赖手势名）：
+
+1. 面板从 **top 锚点**展开时置一个 1 秒抑制窗口（`QPQuickPanel +isSuppressingControlCenter`）。
+   闸门用「刚从 top 弹出」这个事实，**不用 `triggerStatusBar` 配置开关**——
+   Actra 单干时那个开关是关的，拿配置当闸门会把 Actra 触发的路漏掉。
+2. hook `SBControlCenterController` 的 `presentAnimated:` 和 `presentAnimated:completion:`
+   （控制中心展示的必经之路，ControlX 同款做法），抑制窗口内第一句直接 return。
+3. 兜底：若控制中心的 present 早于面板展开（两条 recognizer 并行），已经弹出来时主动
+   `dismissAnimated:YES`——只在它确实 `isPresented` 时动。
+
+抑制窗口带超时，不会因早退路径永久卡住。
 
 ## 锁屏是怎么修好的（v0.0.10）
 

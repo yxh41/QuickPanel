@@ -87,6 +87,20 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
 %hook SBControlCenterController
 
+// 🔴 状态栏下拉有两条 recognizer（statusBarPull / indirectStatusBarPull），
+//    只拦 _handleStatusBarPullDownGesture: 时另一条照样弹控制中心。
+//    这两把是控制中心「展示」的必经之路（ControlX 同款做法），用面板刚从顶部弹出的
+//    抑制窗口当闸门 —— 跟手势名无关，两条路都覆盖。
+- (void)presentAnimated:(BOOL)animated {
+    if ([QPQuickPanel isSuppressingControlCenter]) return;   // 闸门必须是第一句
+    %orig;
+}
+
+- (void)presentAnimated:(BOOL)animated completion:(id)completion {
+    if ([QPQuickPanel isSuppressingControlCenter]) return;
+    %orig;
+}
+
 - (void)_handleStatusBarPullDownGesture:(id)gesture {
     if (![QPConfig shared].triggerStatusBar) {
         static int seen = 0;

@@ -1,4 +1,5 @@
 #import "QPPanel.h"
+#import <objc/message.h>   // objc_msgSend 显式声明（C99 不允许隐式函数声明）
 #import "QPAction.h"
 #import "QPStore.h"
 #import "QPSettings.h"
@@ -437,6 +438,41 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 @end
 
+#pragma mark - 顶部弹出后短暂抑制控制中心
+
+// 状态栏下拉有两条 recognizer（statusBarPull / indirectStatusBarPull），
+// 只拦 _handleStatusBarPullDownGesture: 时另一条会把控制中心弹出来 ⇒ 面板和控制中心同时出现。
+// 用带超时的时间戳而不是 BOOL：任何早退路径都不会把闸门永久卡住。
+static CFAbsoluteTime gQPTopSuppressUntil = 0;
+static const CFAbsoluteTime QPTopSuppressWindow = 1.0;
+
+/// 兜底：控制中心的 present 可能早于面板展开（两条 recognizer 并行识别），
+/// 那时抑制窗口还没置位，拦不住。面板从顶部展开后若控制中心已经开着，主动关掉它。
+/// 🔴 只在它确实展示着时才动，且只短路「展示控制中心」这一条路。
+static void QPDismissControlCenterIfPresented(void) {
+    Class cls = NSClassFromString(@"SBControlCenterController");
+    if (!cls) return;
+    id cc = nil;
+    if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstanceIfExists")]) {
+        cc = [(id)cls sharedInstanceIfExists];
+    } else if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+        cc = [(id)cls sharedInstance];
+    }
+    if (!cc) return;
+    SEL isp = NSSelectorFromString(@"isPresented");
+    if ([cc respondsToSelector:isp] && !((BOOL (*)(id, SEL))objc_msgSend)(cc, isp)) return;
+    SEL dis = NSSelectorFromString(@"dismissAnimated:");
+    if ([cc respondsToSelector:dis]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, dis, YES);
+    }
+}
+
+@implementation QPQuickPanel (ControlCenterSuppress)
++ (BOOL)isSuppressingControlCenter {
+    return CFAbsoluteTimeGetCurrent() < gQPTopSuppressUntil;
+}
+@end
+
 #pragma mark - 窗口 + 开关
 
 @implementation QPQuickPanel {
@@ -498,6 +534,12 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [_window makeKeyAndVisible];
     [_panel presentAnimated];
     _open = YES;
+    // 只有 top 锚点才需要压控制中心：底部那条本来就由 Home 条接管，不碰控制中心。
+    if (resolved == QPAnchorTop) {
+        gQPTopSuppressUntil = CFAbsoluteTimeGetCurrent() + QPTopSuppressWindow;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ QPDismissControlCenterIfPresented(); });
+    }
     QPLog(@"[panel] 已展开 anchor=%@（请求=%@）cols=%ld buttons=%lu pop=%@/%.2fs prevKey=%@",
           QPAnchorName(resolved), QPAnchorName(anchor),
           (long)[_panel effectiveColumns],
