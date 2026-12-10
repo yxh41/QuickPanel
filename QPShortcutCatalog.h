@@ -25,6 +25,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 现场快照（只显示在设置页，不写日志文件）：进程 / libsqlite3 / 目录能否列 /
 /// 每个候选的 errno 与 sqlite rc / 认到的表与列 / 偏好域键名。
 + (NSString *)diagnosticsText;
+/// 从剪贴板读一批快捷指令名（每行一个）。
+/// 🔴 为什么要有这条：SpringBoard 沙箱不允许读 `/var/mobile/Library/Shortcuts`（EPERM），
+///    库这条路在该进程里走不通；剪贴板是系统允许跨 App 传数据的地方，所以用它当桥。
+///    identifier 在剪贴板里拿不到 ⇒ 只能按名字跑。
++ (NSArray<QPShortcutItem *> *)shortcutsFromPasteboard;
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback;
 @end
 

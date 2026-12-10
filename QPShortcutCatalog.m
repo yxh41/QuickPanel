@@ -5,6 +5,7 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <UIKit/UIPasteboard.h>
 
 // 🔴 这版**不碰 WorkflowKit**。
 //    原因：v0.0.16 在 SpringBoard 里 dlopen WorkflowKit 后调 WFDatabase，
@@ -467,6 +468,32 @@ static NSString *gQPShortcutStatus = nil;
         if ([it.identifier isEqualToString:identifier] && it.name.length) return it.name;
     }
     return fallback;
+}
+
++ (NSArray<QPShortcutItem *> *)shortcutsFromPasteboard {
+    NSString *text = [UIPasteboard generalPasteboard].string;
+    if (!text.length) return @[];
+
+    NSMutableArray<QPShortcutItem *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSArray<NSString *> *lines =
+        [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+
+    for (NSString *raw in lines) {
+        NSString *name = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!name.length) continue;
+        if ([seen containsObject:name]) continue;     // 重复行只留一条
+        [seen addObject:name];
+
+        QPShortcutItem *it = [[QPShortcutItem alloc] init];
+        it.name = name;
+        it.identifier = @"";                          // 剪贴板里只有名字，没有 ID
+        [out addObject:it];
+
+        // 防手滑粘进一整篇文章：300 条已经远超任何人的快捷指令数量。
+        if (out.count >= 300) break;
+    }
+    return out;
 }
 
 @end

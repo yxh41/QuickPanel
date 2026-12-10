@@ -184,16 +184,28 @@ static NSArray<NSString *> *QPIconNames(void) {
 
 #pragma mark - 快捷指令选择
 
-/// 读不到库时的「现场快照」页。只读文本、可选中复制 —— 不写日志文件，
-//  用户截图或复制一段就够定位，不用翻 qp.log。
-@interface QPShortcutDiagViewController : UIViewController
+/// 通用说明页：只读文本、**可选中复制**。诊断页和「怎么准备剪贴板」页都用它。
+/// 不写日志文件 —— 用户截一段或复制一段就够定位。
+@interface QPTextPageViewController : UIViewController
+- (instancetype)initWithPageTitle:(NSString *)title text:(NSString *)text;
 @end
 
-@implementation QPShortcutDiagViewController
+@implementation QPTextPageViewController {
+    NSString *_pageTitle;
+    NSString *_pageText;
+}
+
+- (instancetype)initWithPageTitle:(NSString *)title text:(NSString *)text {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _pageTitle = [title copy];
+        _pageText = [text copy];
+    }
+    return self;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"读取诊断";
+    self.title = _pageTitle;
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
     UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
@@ -203,15 +215,56 @@ static NSArray<NSString *> *QPIconNames(void) {
     tv.alwaysBounceVertical = YES;
     tv.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     tv.textContainerInset = UIEdgeInsetsMake(16, 16, 24, 16);
-    tv.text = [QPShortcutCatalog diagnosticsText];
+    tv.text = _pageText;
     [self.view addSubview:tv];
 }
 
 @end
 
+/// 「剪贴板里没有东西」时给的步骤。写清楚是 6 个动作，一次做完不用再管。
+static NSString *QPShortcutPasteHelpText(void) {
+    return @"剪贴板里现在没有快捷指令名。\n"
+           @"\n"
+           @"做一个「导出快捷指令」的快捷指令（只需一次）：\n"
+           @"1. 打开「快捷指令」App，新建一个快捷指令，名字随意。\n"
+           @"2. 加动作「获取我的所有快捷指令」（不加参数）。\n"
+           @"3. 加动作「重复」，重复的对象选上一步的结果。\n"
+           @"4. 在「重复」里面加「文本」，内容插入变量「重复项目」的「名称」。\n"
+           @"5. 在「重复」后面加「合并文本」，输入选重复的结果，分隔符选「新行」。\n"
+           @"6. 最后加「拷贝到剪贴板」，内容选上一步合并出来的文本。\n"
+           @"7. 跑一次这个快捷指令，然后回到这里点「从剪贴板导入名字…」。\n"
+           @"\n"
+           @"以后快捷指令有增减，再跑一次它就行。\n"
+           @"\n"
+           @"为什么面板不能直接列出来：面板跑在 SpringBoard 进程里，iOS 沙箱不允许它读\n"
+           @"/var/mobile/Library/Shortcuts（诊断页会显示 EPERM=1）。剪贴板是系统允许跨 App\n"
+           @"传数据的地方，所以走这条路。";
+}
+
+/// 剪贴板里已经有名字时给的说明（顶部提示用）。
+static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (QPShortcutItem *it in items) {
+        [names addObject:it.name];
+        if (names.count >= 3) break;
+    }
+    NSString *head = [names componentsJoinedByString:@"、"];
+    if (items.count > names.count) {
+        head = [head stringByAppendingFormat:@" …等 %lu 条", (unsigned long)items.count];
+    }
+    return head;
+}
+
 @interface QPShortcutPickerViewController : UITableViewController
 @property (nonatomic, copy) NSArray<QPShortcutItem *> *items;
 @property (nonatomic, copy) void (^onPick)(QPShortcutItem *item);
+/// 库（SQLite）是否读失败。**不用 items.count 代替它**：从剪贴板导入后 items 就不是空了，
+/// 但「库读不到」这个事实没变，诊断行不该跟着消失。
+@property (nonatomic) BOOL dbReadFailed;
+@property (nonatomic) BOOL fromPasteboard;
+/// 剪贴板内容的缓存。**不要在 cellForRow 里现读 UIPasteboard**：iOS 16 每次读都可能弹
+/// 「已粘贴」提示，列表滚动一遍就会弹好几次。只在 viewWillAppear 和点导入时各读一次。
+@property (nonatomic, copy) NSArray<QPShortcutItem *> *clipItems;
 @end
 
 @implementation QPShortcutPickerViewController
@@ -221,40 +274,54 @@ static NSArray<NSString *> *QPIconNames(void) {
     self.title = @"选快捷指令";
     // 读库是同步的：库再大也就几十 KB 的有效行，不值得为它加异步和占位。
     self.items = [QPShortcutCatalog installedShortcuts] ?: @[];
+    self.dbReadFailed = (self.items.count == 0);
+    [self refreshFooter];
+}
 
-    if (!self.items.count) {
-        // 🔴 读不到就说读不到，别静默给个空表让用户以为自己没有快捷指令。
-        //    而且要说清**哪一种**读不到（库没装 / 没读权限 / 表结构不认 / 表里没行）。
-        //    这里给的是一个「容器 + 自适应宽度的 label」，直接拿 label 当 footer
-        //    会按 label 自己的 frame 定高度，换机型/换字号文字被截一半。
-        NSString *why = [QPShortcutCatalog lastStatus];
-        UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 116)];
-        UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
-        tip.text = why.length
-            ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。\n可以用「手动输入名称」直接用；"
-                                         "要看是哪种原因，点「读取诊断」。", why]
-            : @"读不到快捷指令库。可以用「手动输入名称」直接用，或点「读取诊断」看原因。";
-        tip.numberOfLines = 0;
-        tip.font = [UIFont systemFontOfSize:13];
-        tip.textColor = [UIColor secondaryLabelColor];
-        tip.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        [footer addSubview:tip];
-        self.tableView.tableFooterView = footer;
-    } else {
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 在「快捷指令」App 跑完导出再回来时，这一行的行数要跟着更新。
+    self.clipItems = [QPShortcutCatalog shortcutsFromPasteboard] ?: @[];
+    [self.tableView reloadData];
+}
+
+- (void)refreshFooter {
+    if (self.items.count) {
         self.tableView.tableFooterView = nil;
+        return;
     }
+
+    // 🔴 读不到就说读不到，别静默给个空表让用户以为自己没有快捷指令。
+    //    而且要说清**哪一种**读不到（库没装 / 没读权限 / 表结构不认 / 表里没行）。
+    //    这里给的是一个「容器 + 自适应宽度的 label」，直接拿 label 当 footer
+    //    会按 label 自己的 frame 定高度，换机型/换字号文字被截一半。
+    NSString *why = [QPShortcutCatalog lastStatus];
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 132)];
+    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
+    tip.text = why.length
+        ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。\n"
+                                     "用「从剪贴板导入名字」可以直接用；要看是哪种原因，点「读取诊断」。", why]
+        : @"读不到快捷指令库。用「从剪贴板导入名字」可以直接用，或点「读取诊断」看原因。";
+    tip.numberOfLines = 0;
+    tip.font = [UIFont systemFontOfSize:13];
+    tip.textColor = [UIColor secondaryLabelColor];
+    tip.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [footer addSubview:tip];
+    self.tableView.tableFooterView = footer;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    // 🔴 第 0 组：永远有「手动输入名称」；读不到库时再多一行「读取诊断」。
-    //    读到了就不给诊断行 —— 那时它只会分散注意力。
-    return section == 0 ? (self.items.count ? 1 : 2) : (NSInteger)self.items.count;
+    if (section != 0) return (NSInteger)self.items.count;
+    // 第 0 组：剪贴板导入 + 手动输入（+ 读不到库时多一行诊断）
+    return self.dbReadFailed ? 3 : 2;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
-    return section == 1 && self.items.count ? @"已安装" : nil;
+    if (section == 0) return nil;
+    if (!self.items.count) return nil;
+    return self.fromPasteboard ? @"从剪贴板导入" : @"已安装";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -265,8 +332,15 @@ static NSArray<NSString *> *QPIconNames(void) {
 
     if (ip.section == 0) {
         if (ip.row == 0) {
+            NSArray<QPShortcutItem *> *clip = self.clipItems;
+            c.textLabel.text = @"从剪贴板导入名字…";
+            c.detailTextLabel.text = clip.count
+                ? [NSString stringWithFormat:@"剪贴板里有 %lu 行：%@",
+                   (unsigned long)clip.count, QPShortcutPreviewText(clip)]
+                : @"剪贴板里没有名字时会告诉你怎么准备";
+        } else if (ip.row == 1) {
             c.textLabel.text = @"手动输入名称…";
-            c.detailTextLabel.text = @"库读不到、或名字不在列表里时用它";
+            c.detailTextLabel.text = @"只加一条";
         } else {
             c.textLabel.text = @"读取诊断…";
             c.detailTextLabel.text = @"看是哪种原因读不到（可复制）";
@@ -277,17 +351,57 @@ static NSArray<NSString *> *QPIconNames(void) {
     QPShortcutItem *it = self.items[(NSUInteger)ip.row];
     c.accessoryType = UITableViewCellAccessoryNone;
     c.textLabel.text = it.name;
-    c.detailTextLabel.text = it.identifier.length ? it.identifier : @"(没有 identifier，只能按名字跑)";
+    c.detailTextLabel.text = it.identifier.length
+        ? it.identifier
+        : (self.fromPasteboard ? @"(剪贴板里没有 ID，按名字跑)" : @"(没有 identifier，只能按名字跑)");
     return c;
+}
+
+- (void)openShortcutsApp {
+    NSURL *u = [NSURL URLWithString:@"shortcuts://"];
+    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (void)applyPasteboard {
+    self.clipItems = [QPShortcutCatalog shortcutsFromPasteboard] ?: @[];   // 点的时候现读一次，拿最新的
+    NSArray<QPShortcutItem *> *list = self.clipItems;
+    if (!list.count) {
+        QPTextPageViewController *vc =
+            [[QPTextPageViewController alloc] initWithPageTitle:@"准备剪贴板"
+                                                           text:QPShortcutPasteHelpText()];
+        // 说明页给一个直达「快捷指令」的入口，省得用户自己在桌面找。
+        vc.navigationItem.rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"打开"
+                                            style:UIBarButtonItemStylePlain
+                                           target:self
+                                           action:@selector(openShortcutsApp)];
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+    self.items = list;
+    self.fromPasteboard = YES;
+    [self refreshFooter];                 // items 非空 ⇒ footer 自动清掉
+    [self.tableView reloadData];
+    if (self.items.count) {
+        [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]
+                              atScrollPosition:UITableViewScrollPositionTop
+                                      animated:YES];
+    }
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
     if (ip.section == 0) {
-        if (ip.row == 1) {
-            [self.navigationController pushViewController:[[QPShortcutDiagViewController alloc] init]
-                                                 animated:YES];
+        if (ip.row == 0) {
+            [self applyPasteboard];
+            return;
+        }
+        if (ip.row == 2) {
+            QPTextPageViewController *vc =
+                [[QPTextPageViewController alloc] initWithPageTitle:@"读取诊断"
+                                                               text:[QPShortcutCatalog diagnosticsText]];
+            [self.navigationController pushViewController:vc animated:YES];
             return;
         }
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"快捷指令名称"
