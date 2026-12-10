@@ -153,6 +153,25 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 - 锁屏取单例：`sharedInstanceIfExists` → 为 nil 再试 `sharedInstance`（后者会按需创建管理器）。
 - **动作失败一律震一下**（`UINotificationFeedbackTypeError`，两短一长）。用户明确不要探针日志，那"没成功"这件事就得让他直接感觉到，而不是去翻日志。
 
+## 状态栏下拉真入口（v0.0.13 修正）
+
+v0.0.11 修了「面板和控制中心同时出」，但**挂错了类**：状态栏下拉根本不走
+`SBControlCenterController -_handleStatusBarPullDownGesture:`，那条永远不命中 ⇒ 每次 `%orig` ⇒
+面板没出来、通知中心/控制中心照常弹。
+
+真入口（LineageQS 真机实现 + iOS17 运行时头文件双重确认）：
+
+```
+SBCoverSheetSlidingViewController -_handlePresentGesture:
+SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
+```
+
+时序也跟着改：**Began 就决定接管**（起点在顶边 80pt 内），Changed/Ended 全程不调 `%orig`
+——否则通知中心会跟着手指先展开，Ended 再判方向已经晚了。Ended 判方向对了才出面板，
+不对就本次也不给通知中心（用户已显式接管这条入口，可在设置页关掉恢复）。
+
+方向判定用 translation + velocity 双判，不复用 Home 条那套（坐标系不同会漏判）。
+
 ## 状态栏下拉和控制中心撞车（v0.0.11）
 
 现象：开启状态栏下拉触发后，面板弹出的同时控制中心也被拉出来。

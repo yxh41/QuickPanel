@@ -80,6 +80,66 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
 %end
 
+#pragma mark - 触发器：状态栏下拉的真入口（iOS 16 实测链）
+//
+// 🔴🔴 挂错类的教训：状态栏下拉**不走** SBControlCenterController 的那把方法，
+//    真入口是 SBCoverSheetSlidingViewController -_handlePresentGesture:
+//    （LineageQS 真机实现 + iOS17 头文件双重确认）。原来挂 SBControlCenterController
+//    那把永远不命中 ⇒ 每次都 %orig ⇒ 面板没出来、控制中心照常弹。
+//    这里 Began 只标记，Ended 才判方向并决定接管还是放行。
+
+// 本次下拉是否归我们。Began 决定接管后，Changed/Ended 都不调 %orig ——
+// 否则通知中心会跟着手指先展开，等 Ended 再判方向已经晚了（LineageQS 同款时序）。
+static BOOL QPTopPullOwned = NO;
+
+/// 返回 YES = 本次手势归我们，调用方所有状态都必须 return（不 %orig）。
+static BOOL QPHandleTopPresentGesture(UIGestureRecognizer *g) {
+    if (![QPConfig shared].triggerStatusBar) return NO;
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        // 起点必须在屏幕顶边（用 locationInView 的 y； recognizer 的 view 通常是全屏 cover sheet）
+        CGPoint p = [(UIPanGestureRecognizer *)g locationInView:g.view];
+        CGFloat edge = 80.0;   // 状态栏 + 刘海高度，够宽不会误伤主屏下滑
+        QPTopPullOwned = (p.y <= edge);
+        return QPTopPullOwned;
+    }
+
+    if (!QPTopPullOwned) return NO;   // 不归我们 ⇒ 原样放行
+
+    if (g.state == UIGestureRecognizerStateEnded) {
+        QPTopPullOwned = NO;
+        // 不复用 Home 条那套：这条链的 recognizer 坐标系可能镜像/间接，
+        // 用 translation 与 velocity 双判，任一满足向下即可，避免漏判导致面板又出不来。
+        UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)g;
+        CGPoint t = [pan translationInView:pan.view];
+        CGPoint v = [pan velocityInView:pan.view];
+        CGFloat need = [QPConfig shared].triggerDistance;
+        BOOL down = (t.y >= need || v.y >= 300.0) && fabs(t.x) < fabs(t.y) + 40.0;
+        if (down) {
+            [[QPQuickPanel shared] showFrom:QPAnchorTop];   // 会置抑制窗口 ⇒ 控制中心被拦
+        }
+    } else if (g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        QPTopPullOwned = NO;
+    }
+    return YES;   // 无论方向对不对，本次下拉都不给通知中心（用户已显式接管）
+}
+
+%hook SBCoverSheetSlidingViewController
+
+- (void)_handlePresentGesture:(UIPanGestureRecognizer *)g {
+    if (QPHandleTopPresentGesture(g)) return;
+    %orig;
+}
+
+- (void)_handleIndirectPresentGesture:(UIPanGestureRecognizer *)g {
+    if (QPHandleTopPresentGesture(g)) return;
+    %orig;
+}
+
+%end
+
 #pragma mark - 触发器：状态栏下拉（默认**不接管**）
 //
 // 🔴 默认放行。Home 条那一路接管掉之后，状态栏下拉就是控制中心**唯一的入口**，
