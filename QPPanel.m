@@ -7,6 +7,8 @@
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
 static const CGFloat QPInset      = 14.0;
+/// 子菜单返回条的高度。只在「进了子菜单」时占位 —— 根层不占，卡片不多出一块空白。
+static const CGFloat QPMenuHeaderHeight = 38.0;
 
 #pragma mark - 弹出动画档位
 
@@ -199,7 +201,14 @@ static UIWindowScene *QPActiveWindowScene(void) {
 - (void)modalGone;                                            // 关掉 → 收回卡片大小
 - (void)modalGoneAttempt:(NSInteger)attempt;                  // 内部：等一拍再确认是否真的收完了
 - (NSInteger)effectiveColumns;      // 日志要打出来：竖排/横排用的是不同的列数来源
-- (CGFloat)panelContentHeight;      // 网格内容总高（卡片高度、是否可滚都从它来）
+- (NSArray<QPButton *> *)displayedButtons;   // 当前这一级实际显示的按钮（根层或子菜单）
+- (CGFloat)menuHeaderHeight;                 // 0 = 根层；>0 = 子菜单的返回条高度
+- (CGFloat)gridContentHeight;                // 网格自身总高（卡片高度、是否可滚都从它来）
+- (CGRect)cardRectInWindow;                  // 卡片在**窗口坐标**里的矩形（布局唯一出口）
+- (void)layoutCardSubviews;                  // 卡片内部排布（返回条 + 网格）
+- (void)pushMenu:(QPButton *)menu;           // 进子菜单（卡片内换一级，不弹窗）
+- (void)popMenu;                             // 返回上一级
+- (void)applyMenuLevelChange;                // 内部：换级后的重排 + 动画
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 @end
 
@@ -208,6 +217,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
     UIVisualEffectView *_blur;
     UICollectionView *_collection;
     UIPanGestureRecognizer *_cardPan;
+    // 子菜单的返回条（只在子层级出现）。返回入口**不做成格子**：格子是用户自己配的，
+    // 塞一个进去会打乱他的布局，而且那个位置还要参与 Actra 的 button.N 序号。
+    UIView *_menuHeader;
+    UIButton *_menuBack;
+    UILabel *_menuTitle;
+    UIView *_menuSep;
+    NSMutableArray<QPButton *> *_menuPath;   // 展开路径，支持子菜单再嵌套
     BOOL _presenting;
     QPAnchor _anchor;
 }
@@ -247,6 +263,30 @@ static UIWindowScene *QPActiveWindowScene(void) {
     _collection.showsVerticalScrollIndicator = NO;
     [_collection registerClass:[QPCell class] forCellWithReuseIdentifier:@"QPCell"];
     [_card addSubview:_collection];
+
+    // 子菜单返回条：`‹ 返回` + 当前这一级的名字。默认隐藏，根层不占高度。
+    _menuHeader = [[UIView alloc] init];
+    _menuHeader.backgroundColor = [UIColor clearColor];
+    _menuHeader.hidden = YES;
+    [_card addSubview:_menuHeader];
+
+    _menuBack = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_menuBack setTitle:@"‹ 返回" forState:UIControlStateNormal];
+    _menuBack.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [_menuBack addTarget:self action:@selector(handleMenuBack:) forControlEvents:UIControlEventTouchUpInside];
+    [_menuHeader addSubview:_menuBack];
+
+    _menuTitle = [[UILabel alloc] init];
+    _menuTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _menuTitle.textColor = [UIColor labelColor];
+    _menuTitle.textAlignment = NSTextAlignmentLeft;
+    _menuTitle.adjustsFontSizeToFitWidth = YES;
+    _menuTitle.minimumScaleFactor = 0.75;
+    [_menuHeader addSubview:_menuTitle];
+
+    _menuSep = [[UIView alloc] init];
+    _menuSep.backgroundColor = [UIColor separatorColor];
+    [_menuHeader addSubview:_menuSep];
 
     // 设置页入口：长按卡片 0.6s。
     // 🔴 不往网格里加"设置按钮" —— 格子是用户自己配的，塞一个进去会打乱他的布局，
@@ -307,8 +347,73 @@ static UIWindowScene *QPActiveWindowScene(void) {
 - (void)refreshWithConfig:(QPConfig *)config anchor:(QPAnchor)anchor {
     _config = config ?: [QPConfig shared];
     _anchor = anchor;
+    // 🔴 每次刷新都回到根层：上一次在子菜单里关掉面板，下次一拉还停在第 2 层
+    //    会让人以为「面板打不开了/少了几个按钮」。展开、设置页返回都走这条路。
+    [_menuPath removeAllObjects];
+    _menuTitle.text = @"";
     [_collection reloadData];
     [self layoutPanel];
+}
+
+#pragma mark - 子菜单（卡片内换一级）
+
+- (void)handleMenuBack:(id)sender {
+    UIImpactFeedbackGenerator *fb =
+        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [fb impactOccurred];
+    [self popMenu];
+}
+
+- (void)pushMenu:(QPButton *)menu {
+    if (!menu.items.count) return;      // 没配子项的「menu」当普通按钮处理，不放空炮
+    if (!_menuPath) _menuPath = [NSMutableArray array];
+    // 🔴 换级会改卡片高度，而稳态窗口贴着卡片 ⇒ 必须先铺满，否则新卡片被窗口裁掉。
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    [_menuPath addObject:menu];
+    QPLog(@"[panel] 进入子菜单 %@（%lu 项，层数 %lu）",
+          menu.title ?: @"?", (unsigned long)menu.items.count, (unsigned long)_menuPath.count);
+    [self applyMenuLevelChange];
+}
+
+- (void)popMenu {
+    if (!_menuPath.count) return;
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    [_menuPath removeLastObject];
+    QPLog(@"[panel] 子菜单返回（层数 %lu）", (unsigned long)_menuPath.count);
+    [self applyMenuLevelChange];
+}
+
+/// 换级的动画：卡片高度（可能还有位置）平滑变到新矩形，网格做一次淡入，
+/// 结束后统一走 `layoutPanel` 归一，再把窗口收回新卡片大小。
+- (void)applyMenuLevelChange {
+    QPButton *top = _menuPath.lastObject;
+    _menuTitle.text = top.title ?: @"";
+
+    // 数据先换：`sizeForItem` / `gridContentHeight` 都要按**新**的一级算。
+    [_collection reloadData];
+    _collection.contentOffset = CGPointZero;
+    _collection.alpha = 0;
+    if (_menuPath.count) {          // 进子菜单：返回条淡入（返回根层时它会直接隐藏）
+        _menuHeader.hidden = NO;
+        _menuHeader.alpha = 0;
+    }
+
+    CGRect target = [self cardRectInWindow];
+    [UIView animateWithDuration:0.22
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_card.frame = target;
+        self->_blur.frame = self->_card.bounds;
+        [self layoutCardSubviews];      // 返回条 + 网格跟着卡片一起变
+        self->_collection.alpha = 1;
+        self->_menuHeader.alpha = 1;
+    } completion:^(BOOL finished) {
+        // 归一到唯一出口：动画值算出来的结果必须和静态布局一致，差一点都会在收尾时跳一下。
+        [self layoutPanel];
+        if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(NO);
+    }];
 }
 
 /// 量屏级尺寸。🔴 只有在窗口铺满整屏时调 —— 小窗口的 `safeAreaInsets` 是假的（贴不到边就报 0）。
@@ -341,11 +446,22 @@ static UIWindowScene *QPActiveWindowScene(void) {
     return MAX(2, _config.effectiveColumns);
 }
 
-/// 网格内容总高。🔴 卡片高度和 `scrollEnabled` 都从这一个函数取 ——
+/// 当前这一级实际显示的按钮：根层是配置里的按钮，子菜单是那一项自己的 `items`。
+/// 🔴 数据源 / 点击 / 高度计算必须**都**读它。任何一处还读 `_config.effectiveButtons`，
+///    表现就是「子菜单里格子数对不上高度 / 点到越界项」。
+- (NSArray<QPButton *> *)displayedButtons {
+    QPButton *top = _menuPath.lastObject;
+    if (!top) return _config.effectiveButtons;
+    return top.items ?: @[];
+}
+
+- (CGFloat)menuHeaderHeight { return _menuPath.count ? QPMenuHeaderHeight : 0.0; }
+
+/// 网格内容总高（不含返回条）。🔴 卡片高度和 `scrollEnabled` 都从这一个函数取 ——
 ///    各算一遍的后果是「卡片按 3 行算、滚动按 4 行判」，要么留白要么判错翻页/收起。
-- (CGFloat)panelContentHeight {
+- (CGFloat)gridContentHeight {
     NSInteger cols = [self effectiveColumns];
-    NSInteger count = (NSInteger)_config.effectiveButtons.count;
+    NSInteger count = (NSInteger)[self displayedButtons].count;
     NSInteger rows = (count + cols - 1) / cols;
     if (rows < 1) rows = 1;   // 一个按钮都没有时也要给一块空盘，而不是高度 0 的幽灵
     return QPInset * 2 + rows * QPTileHeight + MAX(0, rows - 1) * QPGap;
@@ -359,7 +475,8 @@ static UIWindowScene *QPActiveWindowScene(void) {
     UIEdgeInsets safe = _screenInsets;
 
     NSInteger cols = [self effectiveColumns];
-    CGFloat wanted = [self panelContentHeight];
+    // 进子菜单要额外让出返回条的高度，否则格子会被返回条压住。
+    CGFloat wanted = [self menuHeaderHeight] + [self gridContentHeight];
     CGFloat maxH = sb.size.height * _config.effectiveMaxHeightPercent;
     CGFloat cardH = MIN(wanted, MAX(160, maxH));
 
@@ -383,21 +500,46 @@ static UIWindowScene *QPActiveWindowScene(void) {
     return CGRectMake(cardX, cardY, cardW, cardH);
 }
 
-- (void)layoutPanel {
+/// 卡片在**窗口坐标**里的矩形 = 屏幕矩形 − 窗口原点。
+/// 🔴 布局和菜单换级的动画都读它：窗口铺满时原点 0，窗口收成卡片大小时原点正好是卡片原点。
+- (CGRect)cardRectInWindow {
     CGRect card = [self cardScreenRect];
-    if (CGRectGetWidth(card) < 1 || CGRectGetHeight(card) < 1) return;
+    CGPoint wo = self.view.window ? self.view.window.frame.origin : CGPointZero;
+    return CGRectMake(card.origin.x - wo.x, card.origin.y - wo.y,
+                      card.size.width, card.size.height);
+}
 
-    // 🔴 卡片坐标 = 屏幕坐标 − 窗口原点。窗口铺满时原点是 0 就是屏幕坐标；
-    //    窗口收成卡片大小时原点正好是卡片原点 ⇒ 卡片落在 (0,0)，视觉位置一动不动。
-    //    两态共用这一句，就不会出现「收回窗口后卡片跳到左上角」。
-    CGPoint wo = self.view.window.frame.origin;
-    _card.frame = CGRectMake(card.origin.x - wo.x, card.origin.y - wo.y,
-                             card.size.width, card.size.height);
-    _blur.frame = _card.bounds;
-    _collection.frame = _card.bounds;
-    // 内容比卡片高才允许滚动：`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
+/// 卡片内部排布（返回条 + 网格）。`layoutPanel` 和菜单换级的动画块**都调它** ——
+/// 各写一份 frame，迟早出现「动画结束时子视图跳到另一个位置」。
+- (void)layoutCardSubviews {
+    CGSize size = _card.bounds.size;
+    CGFloat header = [self menuHeaderHeight];
+
+    _menuHeader.hidden = (header < 1);
+    _menuHeader.frame = CGRectMake(0, 0, size.width, header);
+    const CGFloat rowH = 26.0;
+    const CGFloat backW = 62.0;
+    _menuBack.frame = CGRectMake(8, (header - rowH) / 2.0, backW, rowH);
+    _menuTitle.frame = CGRectMake(backW + 14, (header - rowH) / 2.0,
+                                  MAX(0, size.width - backW - 22), rowH);
+    _menuSep.frame = CGRectMake(0, MAX(0, header - 0.5), size.width, 0.5);
+
+    _collection.frame = CGRectMake(0, header, size.width, MAX(0, size.height - header));
+    // 内容比可见区高才允许滚动。`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
     // 判错的表现是「想翻页结果面板缩走了」。
-    _collection.scrollEnabled = ([self panelContentHeight] > card.size.height + 0.5);
+    _collection.scrollEnabled = ([self gridContentHeight] > MAX(0, size.height - header) + 0.5);
+}
+
+- (void)layoutPanel {
+    CGRect r = [self cardRectInWindow];
+    if (CGRectGetWidth(r) < 1 || CGRectGetHeight(r) < 1) return;
+
+    // 🔴 卡片坐标 = 屏幕矩形 − 窗口原点（`cardRectInWindow` 那一句）。窗口铺满时原点 0，
+    //    窗口收成卡片大小时原点正好是卡片原点 ⇒ 卡片落在 (0,0)，视觉位置一动不动。
+    //    两态共用一条路，就不会出现「收回窗口后卡片跳到左上角」。
+    _card.frame = r;
+    _blur.frame = _card.bounds;
+    [self layoutCardSubviews];
     [_collection.collectionViewLayout invalidateLayout];
 }
 
@@ -621,13 +763,14 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
 #pragma mark - 数据源
 
 - (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)section {
-    return (NSInteger)self.config.effectiveButtons.count;
+    return (NSInteger)[self displayedButtons].count;
 }
 
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     QPCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"QPCell" forIndexPath:indexPath];
-    if (indexPath.item < (NSInteger)self.config.effectiveButtons.count) {
-        [cell configureWithButton:self.config.effectiveButtons[(NSUInteger)indexPath.item]];
+    NSArray<QPButton *> *items = [self displayedButtons];
+    if (indexPath.item < (NSInteger)items.count) {
+        [cell configureWithButton:items[(NSUInteger)indexPath.item]];
     }
     return cell;
 }
@@ -667,36 +810,15 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
         return;
     }
 
-    if (indexPath.item >= (NSInteger)self.config.effectiveButtons.count) return;
-    QPButton *b = self.config.effectiveButtons[(NSUInteger)indexPath.item];
+    NSArray<QPButton *> *items = [self displayedButtons];
+    if (indexPath.item >= (NSInteger)items.count) return;
+    QPButton *b = items[(NSUInteger)indexPath.item];
 
-    // 子菜单：不占网格格子，点开列出子按钮。用 alert 而不是 actionSheet ——
-    // 自定义 window 里 actionSheet 的 popover 锚点在 iPhone 上会算错位置。
+    // 子菜单：**不弹窗，直接在这张卡片里换一级**（v0.0.27）。
+    // 旧版是把子项列成 alert 的按钮行 —— 结果子项只有文字、没有图标，跟面板的格子
+    // 完全不是一个东西；而且 alert 会把窗口顶到全屏，关掉还要再把窗口收回来。
     if ([[b.action lowercaseString] isEqualToString:@"menu"] && b.items.count) {
-        UIAlertController *menu =
-            [UIAlertController alertControllerWithTitle:b.title message:nil
-                                         preferredStyle:UIAlertControllerStyleAlert];
-        // 🔴 取消也要挂 handler：alert 是**它自己**收的，我们没有 dismiss 回调可挂，
-        //    而「窗口铺满没收回来」= 桌面那一圈点不动。漏一个 action 就漏一条死区入口。
-        __weak typeof(self) weakSelf = self;
-        [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
-                                                handler:^(UIAlertAction *a) {
-            [weakSelf modalGone];
-        }]];
-        for (QPButton *sub in b.items) {
-            QPButton *captured = sub;
-            [menu addAction:[UIAlertAction actionWithTitle:sub.title ?: @"(未命名)"
-                                                     style:UIAlertActionStyleDefault
-                                                   handler:^(UIAlertAction *a) {
-                QPPanelController *s = weakSelf;
-                if (!s) return;
-                [s modalGone];
-                [QPAction performButtonDeferred:captured afterDismiss:^{
-                    if (s.onDismiss) s.onDismiss();
-                }];
-            }]];
-        }
-        [self presentModalViewController:menu];
+        [self pushMenu:b];
         return;
     }
 
@@ -718,7 +840,7 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
                                             handler:^(UIAlertAction *a) {
-        [weakSelf modalGone];       // 同菜单：每个 action 都要把窗口收回来
+        [weakSelf modalGone];       // 每个 action 都要把窗口收回来（alert 是自己收的）
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         QPPanelController *s = weakSelf;
