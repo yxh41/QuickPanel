@@ -163,7 +163,46 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 #pragma mark - 面板本体
 
-@interface QPPanelController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+#pragma mark 透传容器
+
+/// 面板窗口的根视图。
+///
+/// 🔴 为什么需要它：窗口铺满全屏，而**半透明遮罩已经去掉**（v0.0.24）。
+///    如果根视图照常接管整屏触摸，卡片外面那一片就变成一个**看不见的挡板** ——
+///    点桌面图标没反应、点通知没反应，用户会以为整个 SpringBoard 卡死了。
+///    所以这里只让「卡片自己的区域」算命中，其余一律返回 NO，让触摸穿透到下层窗口。
+///    （这就是「点外面不关闭」的代价：既然要透传，就不能同时用「点空白处关闭」——
+///     那两件事要求同一片区域两种归属。）
+@interface QPPanelHostView : UIView
+@property (nonatomic, weak, nullable) UIView *host;
+@end
+
+@implementation QPPanelHostView
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    // 🔴 全屏 modal 必须例外放行：设置页 / 子菜单弹窗是 `presentViewController:` 挂上来的，
+    //    它们不是卡片的子视图。只认卡片的话，设置页里**每一个点击都会被透传走** ——
+    //    表现是「设置页能打开，但点哪儿都没反应」，这比挡板更难查。
+    for (UIView *sub in self.subviews) {
+        if (sub == self.host) continue;
+        if (sub.hidden || sub.alpha < 0.01) continue;
+        if (CGRectGetWidth(sub.frame)  >= CGRectGetWidth(self.bounds)  - 1.0 &&
+            CGRectGetHeight(sub.frame) >= CGRectGetHeight(self.bounds) - 1.0) {
+            return YES;
+        }
+    }
+
+    UIView *h = self.host;
+    if (!h || h.hidden || h.alpha < 0.01) return NO;
+    // 用目标视图自己的坐标系判：卡片被手势拖着时 transform 不为单位矩阵，
+    // 换算走一次 convert 才会跟着动，否则拖动过程中命中区还停在原位。
+    CGPoint p = [h convertPoint:point fromView:self];
+    return [h pointInside:p withEvent:event];
+}
+
+@end
+
+@interface QPPanelController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) QPConfig *config;
 @property (nonatomic, copy) void (^ _Nullable onDismiss)(void);
 @property (nonatomic, readonly) BOOL isPresenting;
@@ -175,24 +214,24 @@ static UIWindowScene *QPActiveWindowScene(void) {
 @end
 
 @implementation QPPanelController {
-    UIView *_dim;
     UIView *_card;
     UIVisualEffectView *_blur;
     UICollectionView *_collection;
+    UIPanGestureRecognizer *_cardPan;
     BOOL _presenting;
     QPAnchor _anchor;
+}
+
+- (void)loadView {
+    // 根视图必须是「只在卡片区域命中」的那一版，否则去掉遮罩后整屏都是挡板。
+    QPPanelHostView *host = [[QPPanelHostView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    host.backgroundColor = [UIColor clearColor];
+    self.view = host;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor clearColor];
-
-    _dim = [[UIView alloc] init];
-    _dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.38];
-    _dim.alpha = 0;
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDimTap:)];
-    [_dim addGestureRecognizer:tap];
-    [self.view addSubview:_dim];
 
     _card = [[UIView alloc] init];
     _card.backgroundColor = [UIColor clearColor];
@@ -200,6 +239,8 @@ static UIWindowScene *QPActiveWindowScene(void) {
     _card.layer.cornerCurve = kCACornerCurveContinuous;
     _card.clipsToBounds = YES;
     [self.view addSubview:_card];
+
+    ((QPPanelHostView *)self.view).host = _card;
 
     // 🔴 薄材质挂在 card 的**最底层**：card 自己填实色就把玻璃盖住了。
     _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
@@ -228,6 +269,16 @@ static UIWindowScene *QPActiveWindowScene(void) {
     // 长按成立后必须取消这次 touch，否则松手还会把格子点一下 ⇒ 动作和设置页同时来。
     lp.cancelsTouchesInView = YES;
     [_card addGestureRecognizer:lp];
+
+    // 滑动收起：朝「回收方向」拖（下排面板向下、上排向上、左右面板向对应侧）。
+    // 🔴 `delaysTouchesEnded` 必须显式关掉：它的默认值是 YES，会让格子里的点击
+    //    都等一小会儿才判定 —— 表现就是「按钮发涩、点快了没反应」。
+    _cardPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCardPan:)];
+    _cardPan.delegate = self;
+    _cardPan.cancelsTouchesInView = NO;
+    _cardPan.delaysTouchesBegan = NO;
+    _cardPan.delaysTouchesEnded = NO;
+    [_card addGestureRecognizer:_cardPan];
 
     _config = [QPConfig shared];
 
@@ -300,7 +351,6 @@ static UIWindowScene *QPActiveWindowScene(void) {
         }
     }
 
-    _dim.frame = self.view.bounds;
     _card.frame = CGRectMake(cardX, cardY, cardW, cardH);
     _blur.frame = _card.bounds;
     _collection.frame = _card.bounds;
@@ -308,9 +358,99 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [_collection.collectionViewLayout invalidateLayout];
 }
 
-- (void)handleDimTap:(UITapGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateEnded) return;   // 手势会多状态回调，只认 Ended
-    if (self.onDismiss) self.onDismiss();
+#pragma mark - 滑动收起
+
+/// 这次拖动在「收起方向」上的位移。正值 = 正在往回收的方向走，负值 = 反方向。
+static CGFloat QPCardDragDistance(QPAnchor anchor, CGPoint t) {
+    switch (anchor) {
+        case QPAnchorTop:   return -t.y;
+        case QPAnchorLeft:  return -t.x;
+        case QPAnchorRight: return  t.x;
+        default:            return  t.y;      // bottom
+    }
+}
+
+/// 只保留收起方向上的位移：反方向一律做不到 0，否则可以把面板拖到屏幕中间。
+static CGAffineTransform QPCardDragTransform(QPAnchor anchor, CGPoint t) {
+    CGFloat d = QPCardDragDistance(anchor, t);
+    if (d < 0) d = 0;
+    switch (anchor) {
+        case QPAnchorTop:   return CGAffineTransformMakeTranslation(0, -d);
+        case QPAnchorLeft:  return CGAffineTransformMakeTranslation(-d, 0);
+        case QPAnchorRight: return CGAffineTransformMakeTranslation(d, 0);
+        default:            return CGAffineTransformMakeTranslation(0, d);
+    }
+}
+
+static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
+    switch (anchor) {
+        case QPAnchorTop:   return -v.y;
+        case QPAnchorLeft:  return -v.x;
+        case QPAnchorRight: return  v.x;
+        default:            return  v.y;
+    }
+}
+
+/// 手势要不要开始。两条判据，缺一条就会出两种毛病：
+///   ① 方向不对也让开始 ⇒ 面板能被拖离屏幕，松手又弹回来，看着像「面板在乱动」；
+///   ② 不判网格滚动边界 ⇒ 内容多的时候向下拖是「翻页」，却被我们当成关闭，
+///      用户想往上翻一格结果面板缩走了。
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (g != _cardPan) return YES;
+
+    CGPoint v = [_cardPan velocityInView:self.view];
+    if (QPCardDragVelocity(_anchor, v) <= 0) return NO;
+
+    if (_collection.scrollEnabled) {
+        if (_anchor == QPAnchorBottom) {
+            CGFloat top = -_collection.adjustedContentInset.top;
+            if (_collection.contentOffset.y > top + 0.5) return NO;    // 还没滚到顶 ⇒ 这一拖是翻页
+        } else if (_anchor == QPAnchorTop) {
+            CGFloat bottom = _collection.contentSize.height - _collection.bounds.size.height
+                           + _collection.adjustedContentInset.bottom;
+            if (_collection.contentOffset.y < bottom - 0.5) return NO;
+        }
+        // 竖排（left/right）：收起方向是水平、滚动是竖直，互不冲突 ⇒ 直接放行。
+    }
+    return YES;
+}
+
+- (void)handleCardPan:(UIPanGestureRecognizer *)g {
+    switch (g.state) {
+        case UIGestureRecognizerStateChanged: {
+            // 跟手移动：不跟手的话「滑动关闭」只是「滑动后等它自己关」，
+            // 手指和卡片对不上，用户会以为手势没被接住。
+            _card.transform = QPCardDragTransform(_anchor, [g translationInView:self.view]);
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            CGFloat dist  = QPCardDragDistance(_anchor, [g translationInView:self.view]);
+            CGFloat vel   = QPCardDragVelocity(_anchor, [g velocityInView:self.view]);
+            CGFloat span  = QPAnchorIsSide(_anchor) ? _card.bounds.size.width : _card.bounds.size.height;
+            BOOL far  = dist > MAX(60.0, span * 0.25);
+            BOOL fast = vel > 700.0;      // 甩一下也算，别要求一定要拖够距离
+            if (far || fast) {
+                QPLog(@"[panel] 滑动收起 anchor=%@ dist=%.0f vel=%.0f", QPAnchorName(_anchor), dist, vel);
+                if (self.onDismiss) self.onDismiss();
+                // 收起的动画交给 dismissAnimatedWithCompletion：它从**当前 transform**
+                // 接着往回收方向走，不会先跳回原位。
+            } else {
+                [UIView animateWithDuration:0.28
+                                      delay:0
+                     usingSpringWithDamping:0.82
+                      initialSpringVelocity:0
+                                    options:UIViewAnimationOptionBeginFromCurrentState |
+                                            UIViewAnimationOptionAllowUserInteraction
+                                 animations:^{
+                    self->_card.transform = CGAffineTransformIdentity;
+                } completion:nil];
+            }
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 - (void)handleCardLongPress:(UILongPressGestureRecognizer *)g {
@@ -351,24 +491,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
     QPPopSpec spec = QPPopSpecMake(_config.popStyle, _config.popDuration);
 
-    _dim.alpha = 0;
     _card.alpha = 1;
     _card.transform = QPPopStartTransform(spec, _anchor);
 
-    if (spec.duration <= 0) {          // none：直接到位，别留一帧「还在下面」的残影
-        _dim.alpha = 1;
+    if (spec.duration <= 0) {          // none：直接到位，别留一帧「还在外面」的残影
         _card.transform = CGAffineTransformIdentity;
         return;
     }
-
-    // 遮罩单独走一条 easeOut：跟着弹簧一起过冲的话，背景会先比卡片更亮再回落，看着像闪了一下。
-    [UIView animateWithDuration:0.22
-                          delay:0
-                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction |
-                                UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self->_dim.alpha = 1;
-    } completion:nil];
 
     [UIView animateWithDuration:spec.duration
                           delay:0
@@ -382,11 +511,12 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion {
     _presenting = NO;
+    // 🔴 这里不能先把 transform 归零：滑动收起时卡片已经被手指拖出去一截，
+    //    从当前 transform 接着往回收方向走才连贯（BeginFromCurrentState）。
     [UIView animateWithDuration:0.22
                           delay:0
                         options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
-        self->_dim.alpha = 0;
         self->_card.alpha = 0;
         self->_card.transform = QPExitTransform(self->_anchor);
     } completion:^(BOOL finished) {
