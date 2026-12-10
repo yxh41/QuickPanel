@@ -36,6 +36,11 @@ typedef NS_ENUM(NSInteger, QPAnchor) {
 
 /// 从指定侧弹出（`QPAnchorAuto` = 按配置）。
 - (BOOL)showFrom:(QPAnchor)anchor;
+
+/// 开/关切换，并指定**从哪一侧**开（音量键走这条：上下键落在左右两侧）。
+/// 🔴 必须有这个单一出口：调用方自己去读 isOpen 再决定 show/hide，等于把
+///    「展开中/收起中」这两个中间态各实现一遍 —— 动画期间连按两下就会两套状态打架。
+- (BOOL)toggleFrom:(QPAnchor)anchor;
 @end
 
 NS_ASSUME_NONNULL_END

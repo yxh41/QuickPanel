@@ -4,6 +4,7 @@
 #import "QPTriggerZoneViewController.h"
 #import "QPShortcutCatalog.h"
 #import "QPShortcutRunner.h"
+#import "QPVolumeKeyTrigger.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -439,9 +440,11 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             // 诊断必须同时覆盖两件事：列表怎么读出来的、以及执行走不走得通。
             // 后者是新加的（就地执行），它不成功就会退化成「先跳一下快捷指令 App」，
             // 这正好是用户会来问的现象，所以现场要给到「本进程到底找没找到入口」。
-            NSString *body = [NSString stringWithFormat:@"%@\n\n===== 快捷指令执行入口 =====\n%@",
+            NSString *body = [NSString stringWithFormat:
+                              @"%@\n\n===== 快捷指令执行入口 =====\n%@\n\n===== 音量键触发 =====\n%@",
                               [QPShortcutCatalog uiDiagnosticsText],
-                              [QPShortcutRunner probeText]];
+                              [QPShortcutRunner probeText],
+                              [QPVolumeKeyTrigger probeText]];
             QPTextPageViewController *vc =
                 [[QPTextPageViewController alloc] initWithPageTitle:@"读取诊断"
                                                                text:body];
@@ -758,7 +761,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
         case QPSectionPop:     return 5;   // 4 档 + 时长
-        case QPSectionTrigger: return 3;   // Home 条 / 状态栏 / 快捷指令就地执行
+        case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
     }
@@ -783,7 +786,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                    @"时长低于 0.30s 会把回弹压掉，程序会自动抬到 0.30s。";
         case QPSectionTrigger:
             return @"Home 条下拉关掉后，触发完全交给 Actra 里绑的手势。状态栏下拉默认不接管，"
-                   @"否则控制中心就没有入口了。";
+                   @"否则控制中心就没有入口了。音量键默认也不接管 —— 那同样是系统唯一的入口，"
+                   @"打开后按音量键不再调音量（可在下面那行改回来）。";
         case QPSectionLandscape:
             return @"横屏只覆盖这里写了的键，没写的沿用竖屏值。改完旋转屏幕即生效。";
         case QPSectionButtons:
@@ -894,6 +898,30 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 UITableViewCell *c = [self subtitleCellWithTitle:@"快捷指令就地执行" detail:detail];
                 c.accessoryView = [self switchOn:QPBool(doc, @"runShortcutInPlace", YES)
                                           action:@selector(inPlaceChanged:)];
+                return c;
+            }
+            if (ip.row == 3) {
+                // 副标题要写「入口在不在」，不能只写「开着就有效」——
+                // 音量控制类找不到时，开关打开也是白开，用户按音量键会觉得插件坏了。
+                BOOL avail = [QPVolumeKeyTrigger isInstalled];
+                BOOL on = QPBool(doc, @"triggerVolumeKeys", NO);
+                NSString *detail = !avail
+                    ? @"这台系统没有可用入口（关掉吧，按了也不会生效）"
+                    : (on ? @"音量上 ⇒ 右侧，音量下 ⇒ 左侧；再按一次收起" : @"默认关：音量键仍然是系统的音量键");
+                UITableViewCell *c = [self subtitleCellWithTitle:@"音量键唤出面板" detail:detail];
+                c.accessoryView = [self switchOn:on action:@selector(volumeKeysChanged:)];
+                return c;
+            }
+            if (ip.row == 4) {
+                // 只在音量键触发开着时才有意义：关着的行留着但变灰，说明「不是没这个功能」。
+                BOOL keysOn = QPBool(doc, @"triggerVolumeKeys", NO);
+                UITableViewCell *c = [self subtitleCellWithTitle:@"音量键同时调音量"
+                                                         detail:(keysOn ? @"关 = 音量键只当触发器，不出音量 HUD"
+                                                                        : @"先打开上面那一行")];
+                UISwitch *sw = [self switchOn:QPBool(doc, @"volumeKeyKeepsVolume", NO)
+                                       action:@selector(volumeKeepsVolumeChanged:)];
+                sw.enabled = keysOn;
+                c.accessoryView = sw;
                 return c;
             }
             UITableViewCell *c = [self subtitleCellWithTitle:(ip.row == 0 ? @"Home 条下拉" : @"状态栏下拉")
@@ -1026,6 +1054,19 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     // 副标题要跟着变：关掉之后那句「界面不出现」就不该再挂在屏幕上。
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionTrigger]
                   withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)volumeKeysChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"triggerVolumeKeys"] = @(sw.on);
+    [[QPStore shared] commit];
+    // 下面那行「音量键同时调音量」的可用性跟着变，必须整段刷。
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionTrigger]
+                  withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)volumeKeepsVolumeChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"volumeKeyKeepsVolume"] = @(sw.on);
+    [[QPStore shared] commit];
 }
 
 #pragma mark 选择

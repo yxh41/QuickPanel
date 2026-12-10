@@ -96,6 +96,8 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     BOOL _triggerHomeBar;
     BOOL _selfTestOnce;
     BOOL _runShortcutInPlace;
+    BOOL _triggerVolumeKeys;
+    BOOL _volumeKeyKeepsVolume;
     NSString *_popStyle;
     double _popDuration;
     NSString *_anchorMode;
@@ -134,6 +136,8 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     _triggerHomeBar = YES;      // 内建 Home 条下拉默认接管；想全交给 Actra 就设 NO
     _selfTestOnce = YES;
     _runShortcutInPlace = YES;  // 快捷指令默认就地执行（不跳 App），见 QPShortcutRunner
+    _triggerVolumeKeys = NO;    // 音量键默认不接管：那是系统唯一的音量调节入口
+    _volumeKeyKeepsVolume = NO; // 接管后默认连音量一起吃掉（不出音量 HUD，更干净）
     _popStyle = @"bouncy";      // 默认带一点回弹：v0.0.4 的 0.86 阻尼几乎看不出弹
     _popDuration = 0.40;
     _anchorMode = @"auto";      // 跟着触发来源走
@@ -175,6 +179,12 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
         // 🔴 键缺失时默认 YES 才兑现「点了不会跳 App」这句话 ——
         //    默认值写在 reload 里，这里只在键真的存在时才覆盖。
         _runShortcutInPlace = [d[@"runShortcutInPlace"] boolValue];
+    }
+    if ([d[@"triggerVolumeKeys"] isKindOfClass:[NSNumber class]]) {
+        _triggerVolumeKeys = [d[@"triggerVolumeKeys"] boolValue];
+    }
+    if ([d[@"volumeKeyKeepsVolume"] isKindOfClass:[NSNumber class]]) {
+        _volumeKeyKeepsVolume = [d[@"volumeKeyKeepsVolume"] boolValue];
     }
     if ([d[@"popStyle"] isKindOfClass:[NSString class]]) {
         // 只认这四个：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
@@ -220,10 +230,11 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     if ([lsButtons isKindOfClass:[NSArray class]] && lsButtons.count) {
         _landscapeButtons = QPParseButtons(lsButtons, 0);
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d inPlace=%d",
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d inPlace=%d volKeys=%d/%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
           (int)_triggerStatusBar, _popStyle, _popDuration, _anchorMode, (long)_sideColumns,
-          (unsigned long)_buttons.count, (int)_selfTestOnce, (int)_runShortcutInPlace);
+          (unsigned long)_buttons.count, (int)_selfTestOnce, (int)_runShortcutInPlace,
+          (int)_triggerVolumeKeys, (int)_volumeKeyKeepsVolume);
 }
 
 - (NSInteger)columns { return _columns; }
@@ -233,6 +244,8 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
 - (BOOL)triggerHomeBar { return _triggerHomeBar; }
 - (BOOL)selfTestOnce { return _selfTestOnce; }
 - (BOOL)runShortcutInPlace { return _runShortcutInPlace; }
+- (BOOL)triggerVolumeKeys { return _triggerVolumeKeys; }
+- (BOOL)volumeKeyKeepsVolume { return _volumeKeyKeepsVolume; }
 - (NSString *)popStyle { return _popStyle; }
 - (double)popDuration { return _popDuration; }
 - (NSString *)anchorMode { return _anchorMode; }

@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.22"
+#define QP_VERSION "0.0.23"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -62,6 +62,13 @@ void QPLogSessionBegin(void);
 //    因为参数得由 App 自己解析。留这个开关是因为就地执行走的是私有入口：
 //    万一某个系统版本上它跑不通，用户还能一键退回那条难看但一定跑得通的路。
 @property (nonatomic, readonly) BOOL runShortcutInPlace;
+// 🔴 默认 NO。打开后按音量键会唤出面板（音量上 ⇒ 右侧、音量下 ⇒ 左侧）。
+//    默认关的理由和 triggerStatusBar 一样：这是**抢系统唯一的音量调节入口**，
+//    开着的时候按音量键就不能调音量了 —— 这种事必须用户自己点开。
+@property (nonatomic, readonly) BOOL triggerVolumeKeys;
+// 音量键唤出面板时，要不要**同时**照常调音量。默认 NO。
+// 打开会看到系统音量 HUD 和面板一起冒出来，所以默认按「音量键只当触发器」走。
+@property (nonatomic, readonly) BOOL volumeKeyKeepsVolume;
 // 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）。
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。
 @property (nonatomic, readonly, copy) NSString *popStyle;

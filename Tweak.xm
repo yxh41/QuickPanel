@@ -15,6 +15,7 @@
 #import "QPPanel.h"
 #import "QPActraProvider.h"
 #import "QPShortcutCatalog.h"
+#import "QPVolumeKeyTrigger.h"
 
 #pragma mark - 进程闸门
 
@@ -272,14 +273,22 @@ static BOOL QPStatusPullActive = NO;
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();
-        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs buttons=%lu selfTest=%d",
+        QPLog(@"[config] columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d volKeys=%d/%d pop=%@/%.2fs buttons=%lu selfTest=%d",
               (long)cfg.columns, cfg.maxHeightPercent, cfg.triggerDistance,
               (int)cfg.triggerHomeBar, (int)cfg.triggerStatusBar,
+              (int)cfg.triggerVolumeKeys, (int)cfg.volumeKeyKeepsVolume,
               cfg.popStyle, cfg.popDuration,
               (unsigned long)cfg.buttons.count, (int)cfg.selfTestOnce);
 
         // 注册到 Actra（未安装时只留一行日志，不影响本插件独立工作）。
         [QPActraProvider start];
+
+        // 音量键触发：装刀**永远装**（不管开关开没开）。
+        // 🔴 为什么不等开关打开再装：开关是在设置页里改的，而设置页在 SpringBoard 进程里，
+        //    改完没有 respring 就再也没有「重启时装刀」的机会了。
+        //    所以启动时装好、每次按键在 IMP 里第一句判开关 —— 开关关着就把按键原样交回系统，
+        //    代价只是一次布尔判断，换来的是「开关一开立刻生效」。
+        [QPVolumeKeyTrigger install];
 
         // 首次安装自检：装完 respring 就能看到面板长什么样、链路通不通。
         // 跑过一次就落标记，之后不再打扰。

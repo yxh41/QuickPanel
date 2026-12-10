@@ -604,8 +604,12 @@ static void QPDismissControlCenterIfPresented(void) {
 }
 
 - (BOOL)toggle {
+    return [self toggleFrom:QPAnchorAuto];
+}
+
+- (BOOL)toggleFrom:(QPAnchor)anchor {
     if (_open) { [self hide]; return YES; }
-    return [self show];
+    return [self showFrom:anchor];
 }
 
 @end
