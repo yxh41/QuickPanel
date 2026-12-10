@@ -18,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// - 只做枚举和「ID → 当前名字」解析；执行仍走公开 URL scheme。
 @interface QPShortcutCatalog : NSObject
 + (NSArray<QPShortcutItem *> *)installedShortcuts;
+/// 上一次 `installedShortcuts` 没读到东西时的**一句话病因**（成功则为 nil）。
+/// 界面直接显示它：读不到库有四种原因（库没装 / 没读权限 / 表结构不认 / 表里没行），
+/// 分清是哪一种，比「读不到」三个字有用。
++ (nullable NSString *)lastStatus;
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback;
 @end
 

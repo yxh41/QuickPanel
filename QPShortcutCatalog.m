@@ -210,9 +210,12 @@ static NSDictionary *QPShortcutFindTable(QPSQLite3 *db) {
     return nil;
 }
 
-static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path) {
+static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **reason) {
     NSMutableArray<QPShortcutItem *> *out = [NSMutableArray array];
-    if (!path.length || !QPShortcutLoadSQLite()) return out;
+    if (!path.length || !QPShortcutLoadSQLite()) {
+        if (reason) *reason = @"libsqlite3 加载失败";
+        return out;
+    }
 
     QPSQLite3 *db = NULL;
     int rc = QPOpenV2(path.UTF8String, &db, QPSQLiteOpenReadOnly, NULL);
@@ -223,13 +226,23 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path) {
         rc = QPOpenV2(path.UTF8String, &db, QPSQLiteOpenReadWrite, NULL);
     }
     if (rc != 0 || !db) {
+        // 🔴 这一个 0 要说清是哪种：路径对了但打不开，几乎一定是沙箱没读权限。
+        if (reason) *reason = [NSString stringWithFormat:@"打开失败(rc=%d)，多半是没读权限", rc];
         if (db && QPClose) QPClose(db);
         return out;
     }
 
     @try {
         NSDictionary *info = QPShortcutFindTable(db);
-        if (!info) return out;
+        if (!info) {
+            if (reason) {
+                NSArray<NSString *> *tables =
+                    QPShortcutQueryStrings(db, @"SELECT name FROM sqlite_master WHERE type='table'", 0);
+                *reason = [NSString stringWithFormat:@"库结构不认（%lu 张表里没有可用的快捷指令表）",
+                           (unsigned long)tables.count];
+            }
+            return out;
+        }
 
         NSString *table = info[@"table"];
         NSString *nameCol = info[@"name"];
@@ -265,8 +278,14 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path) {
             }
         }
         if (st && QPFinalize) QPFinalize(st);
+
+        if (reason && !out.count) {
+            *reason = [NSString stringWithFormat:@"表 %@ 里没读到条目（名字列 %@ / 标识列 %@）",
+                       table, nameCol, idCol];
+        }
     } @catch (id e) {
         // 读的是用户数据，任何异常都只让本次选择器为空，不许带崩 SpringBoard。
+        if (reason) *reason = @"读库时抛异常（已拦住）";
     } @finally {
         if (db && QPClose) QPClose(db);
     }
@@ -278,14 +297,44 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path) {
 @implementation QPShortcutItem
 @end
 
+// 上一次读库的结论（给设置页一句话说清病因）。不带任何日志，只在内存里留一句。
+// ⚠️ 放在 @implementation **外面**：写在里面 clang 也认，但容易被后来的人当成实例状态。
+static NSString *gQPShortcutStatus = nil;
+
 @implementation QPShortcutCatalog
 
 + (NSArray<QPShortcutItem *> *)installedShortcuts {
-    for (NSString *path in QPShortcutDBPaths()) {
-        NSArray<QPShortcutItem *> *list = QPShortcutReadDB(path);
+    gQPShortcutStatus = nil;
+    if (!QPShortcutLoadSQLite()) {
+        gQPShortcutStatus = @"libsqlite3 加载失败";
+        return @[];
+    }
+
+    NSArray<NSString *> *paths = QPShortcutDBPaths();
+    NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+    BOOL existed = NO;
+
+    for (NSString *path in paths) {
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
+        existed = YES;
+        NSString *reason = nil;
+        NSArray<QPShortcutItem *> *list = QPShortcutReadDB(path, &reason);
         if (list.count) return list;
+        if (reason.length) [reasons addObject:reason];
+    }
+
+    if (!existed) {
+        // 🔴 「没有库文件」和「有库读不了」是两种病，界面必须分开说。
+        gQPShortcutStatus = [NSString stringWithFormat:@"%lu 个候选路径都没有库文件",
+                             (unsigned long)paths.count];
+    } else {
+        gQPShortcutStatus = reasons.count ? [reasons componentsJoinedByString:@"；"] : @"库是空的";
     }
     return @[];
+}
+
++ (nullable NSString *)lastStatus {
+    return gQPShortcutStatus;
 }
 
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback {

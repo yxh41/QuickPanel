@@ -199,12 +199,15 @@ static NSArray<NSString *> *QPIconNames(void) {
 
     if (!self.items.count) {
         // 🔴 读不到就说读不到，别静默给个空表让用户以为自己没有快捷指令。
+        //    而且要说清**哪一种**读不到（库没装 / 没读权限 / 表结构不认 / 表里没行）。
         //    这里给的是一个「容器 + 自适应宽度的 label」，直接拿 label 当 footer
         //    会按 label 自己的 frame 定高度，换机型/换字号文字被截一半。
-        UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 92)];
+        NSString *why = [QPShortcutCatalog lastStatus];
+        UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 116)];
         UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
-        tip.text = @"读不到快捷指令库。可以用下面第一行手动填名称；"
-                    @"如果填了也跑不起来，说明这条快捷指令没装在这台设备上。";
+        tip.text = why.length
+            ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。可以用下面第一行手动填名称。", why]
+            : @"读不到快捷指令库。可以用下面第一行手动填名称。";
         tip.numberOfLines = 0;
         tip.font = [UIFont systemFontOfSize:13];
         tip.textColor = [UIColor secondaryLabelColor];
