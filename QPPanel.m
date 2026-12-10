@@ -453,10 +453,12 @@ static void QPDismissControlCenterIfPresented(void) {
     Class cls = NSClassFromString(@"SBControlCenterController");
     if (!cls) return;
     id cc = nil;
-    if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstanceIfExists")]) {
-        cc = [(id)cls sharedInstanceIfExists];
-    } else if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
-        cc = [(id)cls sharedInstance];
+    SEL sie = NSSelectorFromString(@"sharedInstanceIfExists");
+    SEL si  = NSSelectorFromString(@"sharedInstance");
+    if ([cls respondsToSelector:sie]) {
+        cc = ((id (*)(Class, SEL))objc_msgSend)(cls, sie);
+    } else if ([cls respondsToSelector:si]) {
+        cc = ((id (*)(Class, SEL))objc_msgSend)(cls, si);
     }
     if (!cc) return;
     SEL isp = NSSelectorFromString(@"isPresented");
@@ -466,12 +468,6 @@ static void QPDismissControlCenterIfPresented(void) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, dis, YES);
     }
 }
-
-@implementation QPQuickPanel (ControlCenterSuppress)
-+ (BOOL)isSuppressingControlCenter {
-    return CFAbsoluteTimeGetCurrent() < gQPTopSuppressUntil;
-}
-@end
 
 #pragma mark - 窗口 + 开关
 
@@ -487,6 +483,10 @@ static void QPDismissControlCenterIfPresented(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [[QPQuickPanel alloc] init]; });
     return s;
+}
+
++ (BOOL)isSuppressingControlCenter {
+    return CFAbsoluteTimeGetCurrent() < gQPTopSuppressUntil;
 }
 
 - (BOOL)ensureWindow {
