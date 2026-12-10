@@ -33,7 +33,10 @@ static BOOL QPVolumeInPreferencesProcess(void) {
 /// iOS 13+ 是 `SBVolumeControl`；更早叫 `VolumeControl`。
 /// 两个都试，是因为真机版本号不能假设 —— 而这个类如果不存在，
 /// 整条功能就没入口，必须能在诊断里说清是哪一种。
-static Class QPVolumeFindControlClass(NSString **nameOut) {
+/// 🔴 写回参数必须显式标 `__strong`：ARC 下 `NSString **` 默认是 `__autoreleasing`，
+///    把 `&静态NSString指针` 传进去会报 "passing address of non-local object to
+///    __autoreleasing parameter for write-back"（CI 实测）。
+static Class QPVolumeFindControlClass(NSString * __strong *nameOut) {
     for (NSString *n in @[@"SBVolumeControl", @"VolumeControl"]) {
         Class c = NSClassFromString(n);
         if (c) {
