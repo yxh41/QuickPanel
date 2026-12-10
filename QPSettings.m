@@ -484,9 +484,25 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 #pragma mark - 按钮编辑
 
+#pragma mark - 按钮编辑页 / 子项编辑页
+
+/// 顶层按钮和子项**共用同一个编辑器**，只差三件事：编辑的是哪个数组、能不能再套子项、标题。
+/// 🔴 不给子项单独写一个类：字段完全一样（标题/图标/动作/值/快捷指令 ID），
+///    写两份的下场是「主按钮加了新字段，子项那边忘了加」—— 这种偏差在界面上看不出来。
 @interface QPButtonEditorViewController : UITableViewController
 @property (nonatomic) NSUInteger index;
+/// 这一层所在的数组：顶层是 `[QPStore shared].buttons`，子项是父按钮的 `items`。
+/// 🔴 增删改排序全都作用在它上面 —— 写死 `[QPStore shared].buttons` 的话，
+///    在子项编辑器里点「删除」会删掉一个顶层按钮。
+@property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *list;
+/// 能不能再往下套一层。配置解析封顶一层（`items` 里再写 `items` 不解析），
+/// 所以子项编辑器里**不显示**子项分组 —— 显示出来就是界面在说谎。
+@property (nonatomic) BOOL allowsNesting;
+
 - (instancetype)initWithIndex:(NSUInteger)index;
+- (instancetype)initWithItemIndex:(NSUInteger)index
+                          inArray:(NSMutableArray<NSMutableDictionary *> *)array
+                            title:(NSString *)title;
 @end
 
 @implementation QPButtonEditorViewController
@@ -494,32 +510,108 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 - (instancetype)initWithIndex:(NSUInteger)index {
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
         _index = index;
+        _list = [QPStore shared].buttons;
+        _allowsNesting = YES;
         self.title = @"编辑按钮";
     }
     return self;
 }
 
-- (NSMutableDictionary *)button {
-    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
-    if (self.index >= btns.count) return nil;
-    return btns[self.index];
+- (instancetype)initWithItemIndex:(NSUInteger)index
+                          inArray:(NSMutableArray<NSMutableDictionary *> *)array
+                            title:(NSString *)title {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        _index = index;
+        _list = array ?: [NSMutableArray array];
+        _allowsNesting = NO;
+        self.title = title.length ? [@"子项 · " stringByAppendingString:title] : @"编辑子项";
+    }
+    return self;
 }
+
+- (NSMutableDictionary *)button {
+    if (self.index >= self.list.count) return nil;
+    return self.list[self.index];
+}
+
+/// 子项数组（可变、可直接增删）。
+///
+/// 🔴 三件必须做的事，每一条都对应一种「看起来能用、其实在毁数据」的写法：
+///   ① 没有 `items` 键就**建出来**（新建的「子菜单」按钮盘里没有这个键，
+///      取不到就直接返回，会让「＋ 添加子项」第一次点无声无息什么也不做）；
+///   ② 有内容就**只换容器、不丢内容**（如果盘里那份不是可变容器，直接新建空数组
+///      会把用户手写的子项静默清掉）；
+///   ③ 元素要逐项过一遍：非字典的剔掉（`QPStr` 对非字典取键会崩），字典换成可变的
+///      （不然下一句 `it[@"title"] = …` 就是「向不可变字典发可变消息」直接崩）。
+- (NSMutableArray<NSMutableDictionary *> *)itemArray {
+    NSMutableDictionary *b = [self button];
+    if (!b) return nil;
+
+    id items = b[@"items"];
+    // ① 常态快路：已经是「可变数组 + 元素全是可变字典」就原样返回。
+    //    🔴 必须返回**同一个对象**：子项编辑器拿着这个数组当自己的 `list` 用，
+    //    每次调用都新建一份的话，子项里改的东西就写到了没人认领的副本上。
+    if ([items isKindOfClass:[NSMutableArray class]]) {
+        BOOL clean = YES;
+        for (id it in (NSMutableArray *)items) {
+            if (![it isKindOfClass:[NSMutableDictionary class]]) { clean = NO; break; }
+        }
+        if (clean) return (NSMutableArray<NSMutableDictionary *> *)items;
+    }
+
+    // ② 修一次：容器不是可变的就 mutableCopy（**不丢内容**），
+    //    元素里非字典的剔掉（`QPStr` 对非字典取键会崩）、字典换成可变的
+    //    （否则下一句 `it[@"title"] = …` 是「向不可变字典发可变消息」，直接崩）。
+    NSMutableArray *src = [items isKindOfClass:[NSArray class]]
+                        ? ([items isKindOfClass:[NSMutableArray class]] ? (NSMutableArray *)items
+                                                                      : [items mutableCopy])
+                        : [NSMutableArray array];
+    NSMutableArray<NSMutableDictionary *> *out = [NSMutableArray arrayWithCapacity:src.count];
+    for (id it in src) {
+        if (![it isKindOfClass:[NSDictionary class]]) continue;
+        [out addObject:[it isKindOfClass:[NSMutableDictionary class]] ? it : [it mutableCopy]];
+    }
+    b[@"items"] = out;      // 🔴 一定要回写：返回的是这一份，不回写就改了白改
+    return out;
+}
+
+/// 什么时候显示「子项」分组：只有在**顶层**、且动作已经是 menu 时。
+/// 动作不是 menu 却列出子项，等于让人编辑一堆不生效的数据。
+- (BOOL)showsItemsSection {
+    return self.allowsNesting && [QPStr([self button], @"action", @"") isEqualToString:@"menu"];
+}
+
+- (NSInteger)itemsSection { return 1; }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.tableView reloadData];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
+    return [self showsItemsSection] ? 3 : 2;
+}
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 3;
+    if (section == [self itemsSection] && [self showsItemsSection]) {
+        return (NSInteger)[self itemArray].count + 1;     // 末尾一行「＋ 添加子项」
+    }
+    if (section != 0) return 3;                           // 操作：上移 / 下移 / 删除
     NSString *action = QPStr([self button], @"action", @"");
     return [action isEqualToString:@"shortcut"] ? 5 : 4;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"按钮" : @"操作";
+    if (section == 0) return @"按钮";
+    if (section == [self itemsSection] && [self showsItemsSection]) return @"子项";
+    return @"操作";
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == [self itemsSection] && [self showsItemsSection]) {
+        return @"点一行编辑子项；子项只能一层（子项里不能再套子项）。改完不用 respring，下次拉出面板就生效。";
+    }
+    return nil;
 }
 
 - (void)commitAndRefresh {
@@ -609,15 +701,32 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         }
     }
 
+    if (ip.section == [self itemsSection] && [self showsItemsSection]) {
+        NSArray<NSMutableDictionary *> *items = [self itemArray];
+        if ((NSUInteger)ip.row >= items.count) {      // 末尾：添加
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            c.textLabel.text = @"＋ 添加子项";
+            c.textLabel.textColor = self.view.tintColor;
+            return c;
+        }
+        NSMutableDictionary *it = items[(NSUInteger)ip.row];
+        NSString *action = QPStr(it, @"action", @"");
+        NSString *value = QPStr(it, @"value", @"");
+        NSString *detail = QPActionNeedsValue(action) && value.length
+                         ? [NSString stringWithFormat:@"%@ · %@", QPActionTitle(action), value]
+                         : QPActionTitle(action);
+        return [self disclosureCellWithTitle:QPStr(it, @"title", @"(未命名)") detail:detail];
+    }
+
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (ip.row == 0) {
         c.textLabel.text = @"上移";
         c.textLabel.enabled = (self.index > 0);
     } else if (ip.row == 1) {
         c.textLabel.text = @"下移";
-        c.textLabel.enabled = (self.index + 1 < [QPStore shared].buttons.count);
+        c.textLabel.enabled = (self.index + 1 < self.list.count);
     } else {
-        c.textLabel.text = @"删除这个按钮";
+        c.textLabel.text = self.allowsNesting ? @"删除这个按钮" : @"删除这个子项";
         c.textLabel.textColor = [UIColor systemRedColor];
     }
     return c;
@@ -640,10 +749,17 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             };
             [self.navigationController pushViewController:vc animated:YES];
         } else if (ip.row == 2) {   // 动作类型
+            // 🔴 子项里不提供「子菜单」这个选项：配置解析封顶一层（`items` 里的 `items`
+            //    不解析），给了选项却永远展开不了 —— 那是界面在暗示一件代码没做的事。
+            NSMutableArray<NSString *> *ids = [NSMutableArray array];
             NSMutableArray<NSString *> *titles = [NSMutableArray array];
-            for (NSString *aid in QPActionIDs()) [titles addObject:QPActionTitle(aid)];
-            NSInteger cur = (NSInteger)[QPActionIDs() indexOfObject:QPStr(b, @"action", @"")];
-            if (cur == NSNotFound) cur = 0;
+            for (NSString *aid in QPActionIDs()) {
+                if (!self.allowsNesting && [aid isEqualToString:@"menu"]) continue;
+                [ids addObject:aid];
+                [titles addObject:QPActionTitle(aid)];
+            }
+            NSInteger cur = (NSInteger)[ids indexOfObject:QPStr(b, @"action", @"")];
+            if (cur == (NSInteger)NSNotFound) cur = -1;    // -1 = 一个都不打勾（不撒谎）
             QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"动作类型"
                                                                                 items:titles
                                                                              selected:cur];
@@ -651,7 +767,8 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             vc.onPick = ^(NSInteger idx) {
                 QPButtonEditorViewController *s = ws;
                 if (!s) return;
-                NSString *aid = QPActionIDs()[(NSUInteger)idx];
+                if (idx < 0 || idx >= (NSInteger)ids.count) return;
+                NSString *aid = ids[(NSUInteger)idx];
                 s.button[@"action"] = aid;
                 if (!QPActionNeedsValue(aid)) s.button[@"value"] = @"";
                 // 换了动作就别留着旧快捷指令 ID：它已经不属于这个按钮了。
@@ -678,8 +795,31 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         return;
     }
 
-    // 操作区
-    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+    // 子项区：点一行进去编辑，末行添加
+    if (ip.section == [self itemsSection] && [self showsItemsSection]) {
+        NSMutableArray<NSMutableDictionary *> *items = [self itemArray];
+        if (!items) return;
+        if ((NSUInteger)ip.row >= items.count) {
+            // 🔴 默认给一个**完整可用**的动作（lock 不需要参数）：默认值要是「有动作没值」，
+            //    用户添加完直接就点，会得到一个什么都不做的死格子。
+            [items addObject:[@{ @"title": [NSString stringWithFormat:@"子项 %lu", (unsigned long)items.count + 1],
+                                 @"symbol": @"lock.fill",
+                                 @"action": @"lock",
+                                 @"value": @"" } mutableCopy]];
+            [self commitAndRefresh];
+        }
+        if (!items.count) return;      // 空数组减一会把 NSUInteger 翻成一个巨大的行号
+        NSUInteger row = MIN((NSUInteger)ip.row, items.count - 1);
+        QPButtonEditorViewController *vc =
+            [[QPButtonEditorViewController alloc] initWithItemIndex:row
+                                                           inArray:items
+                                                             title:QPStr(items[row], @"title", @"")];
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+
+    // 操作区：增删改排序全部作用在 `self.list`（顶层是 buttons，子项是父按钮的 items）
+    NSMutableArray<NSMutableDictionary *> *btns = self.list;
     if (ip.row == 0) {
         if (self.index == 0 || self.index >= btns.count) return;
         [btns exchangeObjectAtIndex:self.index withObjectAtIndex:self.index - 1];
@@ -692,14 +832,14 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         [self commitAndRefresh];
     } else {
         __weak typeof(self) ws = self;
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"删除按钮"
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:(self.allowsNesting ? @"删除按钮" : @"删除子项")
                                                                   message:QPStr(b, @"title", @"这个按钮")
                                                            preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [a addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
             QPButtonEditorViewController *s = ws;
             if (!s) return;
-            NSMutableArray<NSMutableDictionary *> *list = [QPStore shared].buttons;
+            NSMutableArray<NSMutableDictionary *> *list = s.list;
             if (s.index < list.count) [list removeObjectAtIndex:s.index];
             [[QPStore shared] commit];
             [s.navigationController popViewControllerAnimated:YES];
@@ -966,9 +1106,18 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 c.textLabel.text = QPStr(b, @"title", @"(无标题)");
                 NSString *action = QPStr(b, @"action", @"");
                 NSString *value = QPStr(b, @"value", @"");
-                c.detailTextLabel.text = value.length
+                NSString *detail = value.length
                     ? [NSString stringWithFormat:@"%@ ·  %@", action, value]
                     : (action.length ? action : @"(未设置动作)");
+                // 子菜单要直接报「几项」：空子项的 menu 按钮在面板上是个死格子，
+                // 只写 action 名的话，看不出问题在哪儿。
+                if ([action isEqualToString:@"menu"]) {
+                    NSArray *sub = [b[@"items"] isKindOfClass:[NSArray class]] ? b[@"items"] : nil;
+                    detail = sub.count
+                        ? [NSString stringWithFormat:@"子菜单 · %lu 项", (unsigned long)sub.count]
+                        : @"子菜单 · 还没有子项（点开没反应）";
+                }
+                c.detailTextLabel.text = detail;
                 c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
                 c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
                 c.selectionStyle = UITableViewCellSelectionStyleDefault;
