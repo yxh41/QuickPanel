@@ -1,6 +1,7 @@
 #import "QPAction.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
 #import <unistd.h>
 #import <dlfcn.h>
 
