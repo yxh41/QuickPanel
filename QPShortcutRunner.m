@@ -17,6 +17,10 @@
 typedef id   (*QPIdMsg1)(id, SEL, id);
 typedef id   (*QPIdMsg2)(id, SEL, id, id);
 typedef id   (*QPIdMsg2U64)(id, SEL, id, unsigned long long);
+// 🔴 三参 + 整数：iOS 14 的 -initWithDescriptor:input:presentationMode: 是这个形状。
+//    少声明一个参数不会报「签名不对」，只会报 "too many arguments to function call" ——
+//    v0.0.22 第一次 CI 就栽在这里（编译期才发现，好在是编译期）。
+typedef id   (*QPIdMsg3U64)(id, SEL, id, id, unsigned long long);
 typedef void (*QPVoidMsg)(id, SEL);
 typedef void (*QPVoidMsg1)(id, SEL, id);
 
@@ -285,7 +289,7 @@ static BOOL QPSRInPreferencesProcess(void) {
                 return QPShortcutRunResultUnavailable;
             }
             id desc = ((QPIdMsg1)objc_msgSend)([descCls alloc], descInit, name);
-            id req  = ((QPIdMsg2U64)objc_msgSend)([reqCls alloc],
+            id req  = ((QPIdMsg3U64)objc_msgSend)([reqCls alloc],
                         NSSelectorFromString(@"initWithDescriptor:input:presentationMode:"),
                         desc, nil, 0ULL);
             if (req) {
