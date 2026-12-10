@@ -264,7 +264,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
     //    都等一小会儿才判定 —— 表现就是「按钮发涩、点快了没反应」。
     _cardPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCardPan:)];
     _cardPan.delegate = self;
-    _cardPan.cancelsTouchesInView = NO;
+    // 🔴🔴 `cancelsTouchesInView` 必须是 YES（v0.0.26 改回来的）：
+    //    手势一旦成立，UIKit 会取消这次 touch ⇒ 格子收到 `touchesCancelled`，不会触发点击。
+    //    设成 NO 的后果是真机上量到的：**拖动关闭时手指底下的按钮被一起执行了** ——
+    //    因为格子照样收到 `touchesEnded`，对 UICollectionView 来说那就是一次正常点击。
+    //    纯点击不受影响：pan 没有位移就不会成立，也就不会取消任何 touch。
+    //    （`delaysTouchesBegan/Ended = NO` 保持，它们是「发涩」的原因，与取消无关。）
+    _cardPan.cancelsTouchesInView = YES;
     _cardPan.delaysTouchesBegan = NO;
     _cardPan.delaysTouchesEnded = NO;
     [_card addGestureRecognizer:_cardPan];
@@ -638,8 +644,29 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
 
 #pragma mark - 点击
 
+/// 卡片是否处在「被手指拖出去」的状态（纯平移，没有缩放）。
+/// 🔴 弹出动画的起点是「缩小 + 平移」（`scaleFrom` 0.92），`a`/`d` 分量一定 < 1；
+///    拖动用的是纯平移，`a`/`d` 恒为 1。用这个差别把两种位移分开，
+///    否则「刚弹出那 0.3 秒里点格子」也会被下面那道闸误拦。
+static BOOL QPCardIsDraggedOut(UIView *card) {
+    CGAffineTransform t = card.transform;
+    if (CGAffineTransformIsIdentity(t)) return NO;
+    return t.a > 0.999 && t.d > 0.999;
+}
+
 - (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
     [cv deselectItemAtIndexPath:indexPath animated:NO];
+
+    // 🔴 第二道闸（第一道是 `_cardPan.cancelsTouchesInView = YES`）：万一手势成立以后
+    //    系统还是把「松手」补发给了格子，这里必须拦住 —— 否则「滑动关面板」会顺手把
+    //    手指底下的功能执行掉（真机原话：「滑动关闭的时候，手指是碰到按钮，按钮会生效」）。
+    //    判据用**物理事实**而不是标记位：拖动中卡片就是被推出去的状态，落位后就不是。
+    //    标记位要自己维护生命周期，这种「看一眼当前状态」的闸门不会漏复位。
+    if (QPCardIsDraggedOut(_card)) {
+        QPLog(@"[panel] 拖动中忽略了一次格子点击（卡片未归位）");
+        return;
+    }
+
     if (indexPath.item >= (NSInteger)self.config.effectiveButtons.count) return;
     QPButton *b = self.config.effectiveButtons[(NSUInteger)indexPath.item];
 
