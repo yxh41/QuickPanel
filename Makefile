@@ -14,7 +14,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = QuickPanel
 # ⚠️ application.mk / tweak.mk **不会**自动收目录里的新文件：漏一行就是
 #    「编译期过、链接期 undefined symbol _OBJC_CLASS_$_XXX」。看到这种报错先查这里，别查代码。
-QuickPanel_FILES = Tweak.xm QPConfig.m QPAction.m QPPanel.m QPActraProvider.m QPStore.m QPSettings.m
+QuickPanel_FILES = Tweak.xm QPConfig.m QPAction.m QPPanel.m QPActraProvider.m QPStore.m QPSettings.m QPTriggerZoneViewController.m
 # 🔴 不写 AVFoundation：它经 auto-link 会拉进 CoreAudioTypes，而 iPhoneOS16.5.sdk 里
 #    没有可用 stub ⇒ 编译过、链接期 `Could not find or use auto-linked framework`。
 #    手电筒改成运行时按类名找 AVCaptureDevice（见 QPAction.m 顶部）。

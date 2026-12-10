@@ -143,6 +143,24 @@ static BOOL QPOpenApp(NSString *bundleID) {
         return YES;
     }
 
+    // 快捷指令：不链 WorkflowKit（SDK stub 坑），走 Shortcuts 的 URL scheme。
+    // 🔴 name 必须 percent-encode：中文/空格/& 直接拼进去会被截成另一个动作名。
+    if ([action isEqualToString:@"shortcut"]) {
+        NSString *name = value;
+        if (!name.length) {
+            QPFailFeedback();
+            return NO;
+        }
+        NSString *enc = [name stringByAddingPercentEncodingWithAllowedCharacters:
+                         [NSCharacterSet URLQueryAllowedCharacterSet]] ?: name;
+        NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"shortcuts://run-shortcut?name=%@", enc]];
+        if (!u) { QPFailFeedback(); return NO; }
+        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
+            if (!success) QPFailFeedback();
+        }];
+        return YES;
+    }
+
     if ([action isEqualToString:@"lock"]) {
         // 主路：模拟电源键。跟真按电源键走同一条系统路径，不存在「锁了一半」的中间态。
         // 本 tweak 的 plist 只注入 com.apple.springboard，所以 sharedApplication 就是 SpringBoard。

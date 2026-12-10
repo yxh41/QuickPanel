@@ -1,6 +1,7 @@
 #import "QPSettings.h"
 #import "QPStore.h"
 #import "QPConfig.h"
+#import "QPTriggerZoneViewController.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -48,12 +49,14 @@ static NSString *QPAnchorTitle(NSString *aid) {
 }
 
 static NSArray<NSString *> *QPActionIDs(void) {
-    return @[ @"app", @"url", @"lock", @"flashlight", @"respring" ];
+    return @[ @"app", @"url", @"shortcut", @"menu", @"lock", @"flashlight", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"app"])        return @"打开 App（值 = bundleId）";
     if ([aid isEqualToString:@"url"])        return @"打开 URL（值 = 链接）";
+    if ([aid isEqualToString:@"shortcut"])   return @"运行快捷指令（值 = 指令名）";
+    if ([aid isEqualToString:@"menu"])       return @"子菜单（子项在 config.plist 的 items 里写）";
     if ([aid isEqualToString:@"lock"])       return @"锁屏";
     if ([aid isEqualToString:@"flashlight"]) return @"手电筒";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
@@ -61,7 +64,7 @@ static NSString *QPActionTitle(NSString *aid) {
 }
 
 static BOOL QPActionNeedsValue(NSString *aid) {
-    return [aid isEqualToString:@"app"] || [aid isEqualToString:@"url"];
+    return [aid isEqualToString:@"app"] || [aid isEqualToString:@"url"] || [aid isEqualToString:@"shortcut"];
 }
 
 static NSArray<NSDictionary *> *QPButtonTemplates(void) {
@@ -72,6 +75,8 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"计算器",   @"symbol": @"square.grid.2x2",   @"action": @"app",        @"value": @"com.apple.calculator" },
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
+        @{ @"title": @"快捷指令",   @"symbol": @"bolt.fill",        @"action": @"shortcut",   @"value": @"" },
+        @{ @"title": @"子菜单",     @"symbol": @"list.bullet",      @"action": @"menu",       @"value": @"" },
         @{ @"title": @"自定义 App", @"symbol": @"app.fill",        @"action": @"app",        @"value": @"" },
         @{ @"title": @"自定义 URL", @"symbol": @"link",            @"action": @"url",        @"value": @"" },
     ];
@@ -380,6 +385,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     QPSectionLook = 0,
     QPSectionPop,
     QPSectionTrigger,
+    QPSectionLandscape,
     QPSectionButtons,
 };
 
@@ -418,13 +424,14 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case QPSectionLook:    return 5;   // 列数/最大高度/触发距离/面板位置/侧边列数
+        case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
         case QPSectionPop:     return 5;   // 4 档 + 时长
         case QPSectionTrigger: return 2;
+        case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
     }
 }
@@ -434,6 +441,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         case QPSectionLook:    return @"外观";
         case QPSectionPop:     return @"弹出动画";
         case QPSectionTrigger: return @"触发";
+        case QPSectionLandscape: return @"横屏（单独配置）";
         default:               return @"按钮";
     }
 }
@@ -448,6 +456,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         case QPSectionTrigger:
             return @"Home 条下拉关掉后，触发完全交给 Actra 里绑的手势。状态栏下拉默认不接管，"
                    @"否则控制中心就没有入口了。";
+        case QPSectionLandscape:
+            return @"横屏只覆盖这里写了的键，没写的沿用竖屏值。改完旋转屏幕即生效。";
         case QPSectionButtons:
             return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效，关掉本页面板内容即更新。";
         default:
@@ -499,19 +509,25 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 c.accessoryView = [self stepperMin:20 max:90 step:5 value:pct action:@selector(maxHeightChanged:)];
             } else if (ip.row == 2) {
                 double dist = QPDbl(doc, @"triggerDistance", 70);
-                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"下拉触发距离：%.0f pt", dist]
-                                         detail:@"内建触发器用；20 ~ 400"];
-                c.accessoryView = [self stepperMin:20 max:400 step:10 value:dist action:@selector(triggerDistanceChanged:)];
+                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"触发范围：%.0f pt", dist]
+                                         detail:@"点开看屏幕示意图，拖滑块调"];
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             } else if (ip.row == 3) {
                 c = [self subtitleCellWithTitle:@"面板位置"
                                          detail:QPAnchorTitle(QPStr(doc, @"anchorMode", @"auto"))];
                 c.selectionStyle = UITableViewCellSelectionStyleDefault;
                 c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            } else {
+            } else if (ip.row == 4) {
                 NSInteger side = (NSInteger)QPDbl(doc, @"sideColumns", 2);
                 c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"侧边列数：%ld", (long)side]
                                          detail:@"左侧/右侧竖排时用；2 ~ 4"];
                 c.accessoryView = [self stepperMin:2 max:4 step:1 value:side action:@selector(sideColumnsChanged:)];
+            } else {
+                c = [self subtitleCellWithTitle:@"横屏单独配置"
+                                         detail:@"列数/位置/按钮表可跟竖屏不同"];
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             }
             return c;
         }
@@ -549,6 +565,30 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return c;
         }
 
+        case QPSectionLandscape: {
+            NSMutableDictionary *ls = [NSMutableDictionary dictionary];
+            NSDictionary *raw = doc[@"landscape"];
+            if ([raw isKindOfClass:[NSDictionary class]]) ls = [raw mutableCopy];
+            if (ip.row == 0) {
+                NSInteger cols = (NSInteger)QPDbl(ls, @"columns", QPDbl(doc, @"columns", 4));
+                UITableViewCell *c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"横屏列数：%ld", (long)cols]
+                                                         detail:@"不写 = 沿用竖屏"];
+                c.accessoryView = [self stepperMin:2 max:10 step:1 value:cols action:@selector(lsColumnsChanged:)];
+                return c;
+            } else if (ip.row == 1) {
+                NSString *cur = QPStr(ls, @"anchorMode", QPStr(doc, @"anchorMode", @"auto"));
+                UITableViewCell *c = [self subtitleCellWithTitle:@"横屏面板位置" detail:QPAnchorTitle(cur)];
+                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                return c;
+            }
+            NSArray *lb = ls[@"buttons"];
+            UITableViewCell *c = [self subtitleCellWithTitle:@"独立按钮表"
+                                                     detail:(lb.count ? [NSString stringWithFormat:@"已配 %lu 个（plist）", (unsigned long)lb.count]
+                                                                      : @"未配置 = 沿用竖屏按钮表")];
+            return c;
+        }
+
         default: {
             NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
             UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -574,6 +614,25 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     }
 }
 
+/// 取/建 landscape 子字典：横屏配置是字段级覆盖，只写设置了的键。
+static NSMutableDictionary *QPLandscapeDoc(void) {
+    NSMutableDictionary *doc = [QPStore shared].doc;
+    NSMutableDictionary *ls = nil;
+    if ([doc[@"landscape"] isKindOfClass:[NSDictionary class]]) {
+        ls = [doc[@"landscape"] mutableCopy];
+    } else {
+        ls = [NSMutableDictionary dictionary];
+    }
+    doc[@"landscape"] = ls;
+    return ls;
+}
+
+- (void)lsColumnsChanged:(UIStepper *)sp {
+    QPLandscapeDoc()[@"columns"] = @((NSInteger)sp.value);
+    [[QPStore shared] commit];
+    [self reloadSection:QPSectionLandscape];
+}
+
 - (void)reloadSection:(NSInteger)section {
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:(NSUInteger)section]
                   withRowAnimation:UITableViewRowAnimationNone];
@@ -589,12 +648,6 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (void)maxHeightChanged:(UIStepper *)sp {
     [QPStore shared].doc[@"maxHeightPercent"] = @(round(sp.value) / 100.0);
-    [[QPStore shared] commit];
-    [self reloadSection:QPSectionLook];
-}
-
-- (void)triggerDistanceChanged:(UIStepper *)sp {
-    [QPStore shared].doc[@"triggerDistance"] = @(round(sp.value));
     [[QPStore shared] commit];
     [self reloadSection:QPSectionLook];
 }
@@ -632,6 +685,16 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
     if (ip.section == QPSectionLook) {
+        if (ip.row == 2) {
+            QPTriggerZoneViewController *vc = [[QPTriggerZoneViewController alloc] init];
+            [self.navigationController pushViewController:vc animated:YES];
+            return;
+        }
+        if (ip.row == 5) {
+            [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:QPSectionLandscape]
+                                  atScrollPosition:UITableViewScrollPositionTop animated:YES];
+            return;
+        }
         if (ip.row != 3) return;
         NSMutableArray<NSString *> *titles = [NSMutableArray array];
         for (NSString *aid in QPAnchorIDs()) [titles addObject:QPAnchorTitle(aid)];
@@ -648,6 +711,29 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             [QPStore shared].doc[@"anchorMode"] = QPAnchorIDs()[(NSUInteger)pick];
             [[QPStore shared] commit];
             [st reloadSection:QPSectionLook];
+        };
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+
+    if (ip.section == QPSectionLandscape) {
+        if (ip.row != 1) return;   // 只有「横屏面板位置」可点
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        for (NSString *aid in QPAnchorIDs()) [titles addObject:QPAnchorTitle(aid)];
+        NSDictionary *raw = [QPStore shared].doc[@"landscape"];
+        NSString *cur = QPStr(raw, @"anchorMode", QPStr([QPStore shared].doc, @"anchorMode", @"auto"));
+        NSInteger idx = (NSInteger)[QPAnchorIDs() indexOfObject:cur];
+        if (idx == NSNotFound) idx = 0;
+        QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"横屏面板位置"
+                                                                            items:titles
+                                                                         selected:idx];
+        __weak typeof(self) ws = self;
+        vc.onPick = ^(NSInteger pick) {
+            QPSettingsViewController *st = ws;
+            if (!st) return;
+            QPLandscapeDoc()[@"anchorMode"] = QPAnchorIDs()[(NSUInteger)pick];
+            [[QPStore shared] commit];
+            [st reloadSection:QPSectionLandscape];
         };
         [self.navigationController pushViewController:vc animated:YES];
         return;

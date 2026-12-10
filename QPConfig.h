@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.14"
+#define QP_VERSION "0.0.15"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -31,8 +31,10 @@ void QPLogSessionBegin(void);
 @interface QPButton : NSObject
 @property (nonatomic, copy) NSString *title;    // 面板上显示的名字
 @property (nonatomic, copy) NSString *symbol;   // SF Symbol 名；空则用首字母兜底
-@property (nonatomic, copy) NSString *action;   // app / url / respring / lock / flashlight
-@property (nonatomic, copy) NSString *value;    // bundleId、URL 等
+@property (nonatomic, copy) NSString *action;   // app / url / shortcut / respring / lock / flashlight / menu
+@property (nonatomic, copy) NSString *value;    // bundleId、URL、指令名等
+// 子菜单：action = menu 时，点开显示这些子按钮（每项结构与主按钮相同，可再嵌套一层）。
+@property (nonatomic, copy) NSArray<QPButton *> *items;
 + (instancetype)buttonWithTitle:(NSString *)title
                          symbol:(NSString *)symbol
                          action:(NSString *)action
@@ -62,6 +64,17 @@ void QPLogSessionBegin(void);
 // 竖排（left/right）时的列数 2~4。横排用 columns。
 @property (nonatomic, readonly) NSInteger sideColumns;
 @property (nonatomic, readonly) NSArray<QPButton *> *buttons;
+
+#pragma mark 横屏独立配置
+/// 当前方向是否横屏（按窗口尺寸判断，不依赖 statusBarOrientation 私有 API）。
++ (BOOL)isLandscape;
+/// 按当前方向取生效值。横屏且 plist 里写了 `landscape` 对应键时用它，否则回落到竖屏值。
+- (NSInteger)effectiveColumns;
+- (NSInteger)effectiveSideColumns;
+- (double)effectiveMaxHeightPercent;
+- (NSString *)effectiveAnchorMode;
+- (NSArray<QPButton *> *)effectiveButtons;
+
 + (instancetype)shared;
 - (void)reload;
 @end

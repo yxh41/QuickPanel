@@ -6,21 +6,40 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 现状 · v0.0.11
+## 补充功能（v0.0.15）
 
-| 能力 | 状态 |
+原计划里剩下的四项都做了：
+
+| 功能 | 怎么用 |
 |---|---|
-| 面板 UI（薄材质玻璃 + 圆角网格 + 升起动画） | ✅ |
-| 触发：底部 Home 条下拉 | ✅（`SBGrabberTongue -_handlePullGesture:`，方向/距离不对则原样放行） |
-| 触发：状态栏下拉 | ⚙️ 默认**不接管**（保持控制中心可用），配置里 `triggerStatusBar=true` 才抢 |
-| 动作：打开 App / URL / 锁屏 / 手电筒 / 重启桌面（带确认） | ✅ |
-| 配置：列数、最大高度比例、触发距离、按钮表、弹出动画档位 | ✅ 读 `/var/mobile/Library/QuickPanel/config.plist`，无文件走内置默认；**改完下次一拉就生效，不用 respring** |
-| 首次安装自检 | ✅ 装完 respring 自动展开 3 秒（只跑一次，落 `.shown_once` 标记） |
-| **Actra 集成**（把手势平台的动作指向本插件） | ✅ 插件 id `com.yxh41.quickpanel`，见下 |
-| **面板内设置页**（长按面板 0.6s 进入；外观/动画/位置/触发/按钮全可改） | ✅ 写盘后立刻生效，不用 respring |
-| **面板位置跟随触发来源**（顶/底横排、左/右竖排） | ✅ 见下「位置与排布」 |
-| 快捷指令（WorkflowKit）动作 | ⬜ 下一步 |
-| 子菜单、横屏独立配置、上滑范围可视化调节 | ⬜ 下一步 |
+| **快捷指令** | 按钮动作选「运行快捷指令」，值填指令名（走 `shortcuts://run-shortcut?name=`，不链 WorkflowKit 框架） |
+| **子菜单** | 按钮动作选「子菜单」，子项在 `config.plist` 该按钮的 `items` 数组里写，每项结构和主按钮相同；点开列出子按钮，不占网格格子。嵌套封顶 2 层 |
+| **横屏独立配置** | `config.plist` 顶层加 `landscape` 字典，可覆盖 `columns` / `sideColumns` / `anchorMode` / `maxHeightPercent` / `buttons`；只覆盖写了的键，其余沿用竖屏值。设置页有「横屏（单独配置）」组 |
+| **触发范围可视化** | 设置页外观组点「触发范围」→ 屏幕示意图高亮顶部/底部触发区，拖滑块实时调 `triggerDistance` |
+
+旋转屏幕时面板自动重排（监听方向变化通知，只 reload 数据、不改开关状态）。
+
+### 子菜单配置示例
+
+```xml
+<dict>
+  <key>title</key>   <string>更多</string>
+  <key>symbol</key>  <string>list.bullet</string>
+  <key>action</key>  <string>menu</string>
+  <key>items</key>
+  <array>
+    <dict>
+      <key>title</key>  <string>锁屏</string>
+      <key>action</key>  <string>lock</string>
+    </dict>
+    <dict>
+      <key>title</key>  <string>相机</string>
+      <key>action</key>  <string>app</string>
+      <key>value</key>  <string>com.apple.camera</string>
+    </dict>
+  </array>
+</dict>
+```
 
 ## 面板内设置页
 

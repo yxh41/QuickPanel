@@ -78,7 +78,7 @@ static NSString *QPAnchorName(QPAnchor a) {
 /// 🔴 顺序不能反：用户在 Actra 里明确选了「从状态栏弹出」，配置里那句 auto 没有理由推翻它。
 static QPAnchor QPResolveAnchor(QPAnchor requested, QPConfig *c) {
     if (requested != QPAnchorAuto) return requested;
-    NSString *m = c.anchorMode ?: @"auto";
+    NSString *m = c.effectiveAnchorMode ?: @"auto";
     if ([m isEqualToString:@"top"])    return QPAnchorTop;
     if ([m isEqualToString:@"left"])   return QPAnchorLeft;
     if ([m isEqualToString:@"right"])  return QPAnchorRight;
@@ -230,6 +230,22 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [_card addGestureRecognizer:lp];
 
     _config = [QPConfig shared];
+
+    // 旋转时重排：横屏可能用不同的列数/锚点/按钮表。只重排，不动开关状态。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleOrientationChanged:)
+                                                 name:UIDeviceOrientationDidChangeNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)handleOrientationChanged:(NSNotification *)n {
+    if (!self.isViewLoaded || !_config) return;
+    [_collection reloadData];
+    [self.view setNeedsLayout];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -248,8 +264,8 @@ static UIWindowScene *QPActiveWindowScene(void) {
 /// 🔴 布局和 `sizeForItemAtIndexPath:` 必须走**同一个**函数 —— 两处各算一次迟早不一致，
 ///    表现是格子比卡片宽 / 右边溢出 / 行数算错（高度就跟着错）。
 - (NSInteger)effectiveColumns {
-    if (QPAnchorIsSide(_anchor)) return MAX(2, MIN(4, _config.sideColumns));
-    return MAX(2, _config.columns);
+    if (QPAnchorIsSide(_anchor)) return MAX(2, MIN(4, _config.effectiveSideColumns));
+    return MAX(2, _config.effectiveColumns);
 }
 
 - (void)layoutPanel {
@@ -257,13 +273,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
     if (size.width < 1 || size.height < 1) return;
 
     NSInteger cols = [self effectiveColumns];
-    NSInteger count = (NSInteger)_config.buttons.count;
+    NSInteger count = (NSInteger)_config.effectiveButtons.count;
     NSInteger rows = (count + cols - 1) / cols;
     if (rows < 1) rows = 1;   // 配置里一个按钮都没有时也要给一块空盘，而不是高度 0 的幽灵
 
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat wanted = QPInset * 2 + rows * QPTileHeight + MAX(0, rows - 1) * QPGap;
-    CGFloat maxH = size.height * _config.maxHeightPercent;
+    CGFloat maxH = size.height * _config.effectiveMaxHeightPercent;
     CGFloat cardH = MIN(wanted, MAX(160, maxH));
 
     CGFloat cardW, cardX, cardY;
@@ -383,13 +399,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
 #pragma mark - 数据源
 
 - (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)section {
-    return (NSInteger)self.config.buttons.count;
+    return (NSInteger)self.config.effectiveButtons.count;
 }
 
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     QPCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"QPCell" forIndexPath:indexPath];
-    if (indexPath.item < (NSInteger)self.config.buttons.count) {
-        [cell configureWithButton:self.config.buttons[(NSUInteger)indexPath.item]];
+    if (indexPath.item < (NSInteger)self.config.effectiveButtons.count) {
+        [cell configureWithButton:self.config.effectiveButtons[(NSUInteger)indexPath.item]];
     }
     return cell;
 }
@@ -408,8 +424,31 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 - (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
     [cv deselectItemAtIndexPath:indexPath animated:NO];
-    if (indexPath.item >= (NSInteger)self.config.buttons.count) return;
-    QPButton *b = self.config.buttons[(NSUInteger)indexPath.item];
+    if (indexPath.item >= (NSInteger)self.config.effectiveButtons.count) return;
+    QPButton *b = self.config.effectiveButtons[(NSUInteger)indexPath.item];
+
+    // 子菜单：不占网格格子，点开列出子按钮。用 alert 而不是 actionSheet ——
+    // 自定义 window 里 actionSheet 的 popover 锚点在 iPhone 上会算错位置。
+    if ([[b.action lowercaseString] isEqualToString:@"menu"] && b.items.count) {
+        UIAlertController *menu =
+            [UIAlertController alertControllerWithTitle:b.title message:nil
+                                         preferredStyle:UIAlertControllerStyleAlert];
+        [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        for (QPButton *sub in b.items) {
+            QPButton *captured = sub;
+            [menu addAction:[UIAlertAction actionWithTitle:sub.title ?: @"(未命名)"
+                                                     style:UIAlertActionStyleDefault
+                                                   handler:^(UIAlertAction *a) {
+                __weak typeof(self) weakSelf = self;
+                [QPAction performButtonDeferred:captured afterDismiss:^{
+                    QPPanelController *s = weakSelf;
+                    if (s && s.onDismiss) s.onDismiss();
+                }];
+            }]];
+        }
+        [self presentViewController:menu animated:YES completion:nil];
+        return;
+    }
 
     if (![QPAction needsConfirmForButton:b]) {
         // 🔴 先收起、再执行（见 QPAction 里的注释）：同步 IPC 放在收起动画之后，
@@ -545,7 +584,7 @@ static void QPDismissControlCenterIfPresented(void) {
     QPLog(@"[panel] 已展开 anchor=%@（请求=%@）cols=%ld buttons=%lu pop=%@/%.2fs prevKey=%@",
           QPAnchorName(resolved), QPAnchorName(anchor),
           (long)[_panel effectiveColumns],
-          (unsigned long)[QPConfig shared].buttons.count,
+          (unsigned long)[QPConfig shared].effectiveButtons.count,
           [QPConfig shared].popStyle, [QPConfig shared].popDuration,
           _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"(nil)");
     return YES;

@@ -1,5 +1,6 @@
 #import "QPConfig.h"
 #import <UIKit/UIKit.h>
+#import <UIKit/UIKit.h>
 #import <pthread.h>
 #import <stdio.h>
 #import <sys/stat.h>
@@ -59,6 +60,30 @@ void QPLogSessionBegin(void) {
 
 #pragma mark - QPConfig
 
+/// 把 plist 里的按钮数组解析成 QPButton 列表。
+/// 🔴 逐项校验、剔坏留好：一个坏条目不许毁掉整份配置。
+/// 🔴 递归深度封顶 2 层：子菜单里再开子菜单不会真的无限套下去。
+static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
+    NSMutableArray<QPButton *> *list = [NSMutableArray array];
+    for (id item in raw) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *bd = (NSDictionary *)item;
+        NSString *action = bd[@"action"];
+        if (![action isKindOfClass:[NSString class]] || action.length == 0) continue;
+        NSString *title  = [bd[@"title"] isKindOfClass:[NSString class]] ? bd[@"title"] : @"";
+        NSString *symbol = [bd[@"symbol"] isKindOfClass:[NSString class]] ? bd[@"symbol"] : @"";
+        NSString *value  = [bd[@"value"] isKindOfClass:[NSString class]] ? bd[@"value"] : @"";
+        QPButton *b = [QPButton buttonWithTitle:title symbol:symbol action:action value:value];
+        id sub = bd[@"items"];
+        if (depth < 1 && [sub isKindOfClass:[NSArray class]]) {
+            NSArray<QPButton *> *items = QPParseButtons(sub, depth + 1);
+            if (items.count) b.items = items;   // 空子表 = 没有子菜单
+        }
+        [list addObject:b];
+    }
+    return list;
+}
+
 @implementation QPConfig {
     NSInteger _columns;
     double _maxHeightPercent;
@@ -71,6 +96,8 @@ void QPLogSessionBegin(void) {
     NSString *_anchorMode;
     NSInteger _sideColumns;
     NSArray<QPButton *> *_buttons;
+    NSDictionary *_landscape;      // plist 的 landscape 字典（只覆盖出现的键）
+    NSArray<QPButton *> *_landscapeButtons;
 }
 
 + (instancetype)shared {
@@ -170,19 +197,17 @@ void QPLogSessionBegin(void) {
 
     NSArray *raw = d[@"buttons"];
     if ([raw isKindOfClass:[NSArray class]] && raw.count > 0) {
-        NSMutableArray<QPButton *> *list = [NSMutableArray array];
-        for (id item in raw) {
-            // 🔴 逐项校验、剔坏留好：一个坏条目不许毁掉整份配置。
-            if (![item isKindOfClass:[NSDictionary class]]) continue;
-            NSDictionary *bd = (NSDictionary *)item;
-            NSString *action = bd[@"action"];
-            if (![action isKindOfClass:[NSString class]] || action.length == 0) continue;
-            NSString *title  = [bd[@"title"] isKindOfClass:[NSString class]] ? bd[@"title"] : @"";
-            NSString *symbol = [bd[@"symbol"] isKindOfClass:[NSString class]] ? bd[@"symbol"] : @"";
-            NSString *value  = [bd[@"value"] isKindOfClass:[NSString class]] ? bd[@"value"] : @"";
-            [list addObject:[QPButton buttonWithTitle:title symbol:symbol action:action value:value]];
-        }
+        NSArray<QPButton *> *list = QPParseButtons(raw, 0);
         if (list.count) _buttons = list;
+    }
+
+    // 横屏覆盖：只认出现的键，没写的键继续用竖屏值（字段级覆盖，不做整份替换）。
+    NSDictionary *ls = d[@"landscape"];
+    _landscape = [ls isKindOfClass:[NSDictionary class]] ? ls : nil;
+    _landscapeButtons = nil;
+    NSArray *lsButtons = _landscape[@"buttons"];
+    if ([lsButtons isKindOfClass:[NSArray class]] && lsButtons.count) {
+        _landscapeButtons = QPParseButtons(lsButtons, 0);
     }
     QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
@@ -200,6 +225,63 @@ void QPLogSessionBegin(void) {
 - (double)popDuration { return _popDuration; }
 - (NSString *)anchorMode { return _anchorMode; }
 - (NSInteger)sideColumns { return _sideColumns; }
+
++ (BOOL)isLandscape {
+    UIWindowScene *scene = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]] && sc.activationState == UISceneActivationStateForegroundActive) {
+            scene = (UIWindowScene *)sc;
+            break;
+        }
+    }
+    CGSize size = scene ? scene.coordinateSpace.bounds.size : [UIScreen mainScreen].bounds.size;
+    return size.width > size.height;
+}
+
+/// 横屏覆盖的通用取值：键必须是 NSNumber / NSString，类型不对就回落竖屏值。
+static NSNumber *QPNumberOrNil(id v) { return [v isKindOfClass:[NSNumber class]] ? v : nil; }
+
+- (NSInteger)effectiveColumns {
+    if ([QPConfig isLandscape]) {
+        NSNumber *v = QPNumberOrNil(_landscape[@"columns"]);
+        if (v) { NSInteger n = v.integerValue; if (n >= 2 && n <= 10) return n; }
+    }
+    return _columns;
+}
+
+- (NSInteger)effectiveSideColumns {
+    if ([QPConfig isLandscape]) {
+        NSNumber *v = QPNumberOrNil(_landscape[@"sideColumns"]);
+        if (v) { NSInteger n = v.integerValue; if (n >= 2 && n <= 4) return n; }
+    }
+    return _sideColumns;
+}
+
+- (double)effectiveMaxHeightPercent {
+    if ([QPConfig isLandscape]) {
+        NSNumber *v = QPNumberOrNil(_landscape[@"maxHeightPercent"]);
+        if (v) { double d = v.doubleValue; if (d >= 0.20 && d <= 0.90) return d; }
+    }
+    return _maxHeightPercent;
+}
+
+- (NSString *)effectiveAnchorMode {
+    if ([QPConfig isLandscape]) {
+        id v = _landscape[@"anchorMode"];
+        if ([v isKindOfClass:[NSString class]]) {
+            NSString *m = [(NSString *)v lowercaseString];
+            if ([m isEqualToString:@"auto"] || [m isEqualToString:@"bottom"] ||
+                [m isEqualToString:@"top"] || [m isEqualToString:@"left"] ||
+                [m isEqualToString:@"right"]) return m;
+        }
+    }
+    return _anchorMode;
+}
+
+- (NSArray<QPButton *> *)effectiveButtons {
+    if ([QPConfig isLandscape] && _landscapeButtons.count) return _landscapeButtons;
+    return _buttons;
+}
 - (NSArray<QPButton *> *)buttons { return _buttons; }
 
 @end
