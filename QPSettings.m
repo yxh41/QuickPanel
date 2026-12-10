@@ -258,9 +258,9 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 @interface QPShortcutPickerViewController : UITableViewController
 @property (nonatomic, copy) NSArray<QPShortcutItem *> *items;
 @property (nonatomic, copy) void (^onPick)(QPShortcutItem *item);
-/// 库（SQLite）是否读失败。**不用 items.count 代替它**：从剪贴板导入后 items 就不是空了，
-/// 但「库读不到」这个事实没变，诊断行不该跟着消失。
-@property (nonatomic) BOOL dbReadFailed;
+/// 数据来自共享缓存（设置 App 写的），而不是本进程直读库。**不用 items.count 反推**：
+/// 缓存命中时 items 也不空，但「本进程读不到库」这个事实没变，界面该说的字不一样。
+@property (nonatomic) BOOL fromCache;
 @property (nonatomic) BOOL fromPasteboard;
 /// 剪贴板内容的缓存。**不要在 cellForRow 里现读 UIPasteboard**：iOS 16 每次读都可能弹
 /// 「已粘贴」提示，列表滚动一遍就会弹好几次。只在 viewWillAppear 和点导入时各读一次。
@@ -272,17 +272,33 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"选快捷指令";
-    // 读库是同步的：库再大也就几十 KB 的有效行，不值得为它加异步和占位。
-    self.items = [QPShortcutCatalog installedShortcuts] ?: @[];
-    self.dbReadFailed = (self.items.count == 0);
+    [self reloadFromSources];
     [self refreshFooter];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // 在「快捷指令」App 跑完导出再回来时，这一行的行数要跟着更新。
+    // 从「设置」App 刷新完、或从「快捷指令」跑完导出再回来，这里的行数要跟着更新。
     self.clipItems = [QPShortcutCatalog shortcutsFromPasteboard] ?: @[];
+    // 已经从剪贴板导入了就保留用户这次的选择，别被「重新读源」冲掉。
+    if (!self.fromPasteboard) [self reloadFromSources];
+    [self refreshFooter];
     [self.tableView reloadData];
+}
+
+/// 两个数据源：先直读库（设置 App 进程里才有权限），再读共享缓存（设置 App 写的那份）。
+/// 🔴 用**独立标志**记来自哪个源，不要用 items.count 反推：缓存命中时 items 也不空，
+///    但「本进程读不到库」这个事实没变，界面该说的字不一样。
+- (void)reloadFromSources {
+    NSArray<QPShortcutItem *> *direct = [QPShortcutCatalog shortcutsFromDatabase] ?: @[];
+    if (direct.count) {
+        self.items = direct;
+        self.fromCache = NO;
+        return;
+    }
+    NSArray<QPShortcutItem *> *cached = [QPShortcutCatalog cachedShortcuts] ?: @[];
+    self.items = cached;
+    self.fromCache = (cached.count > 0);
 }
 
 - (void)refreshFooter {
@@ -296,12 +312,12 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
     //    这里给的是一个「容器 + 自适应宽度的 label」，直接拿 label 当 footer
     //    会按 label 自己的 frame 定高度，换机型/换字号文字被截一半。
     NSString *why = [QPShortcutCatalog lastStatus];
-    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 132)];
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 156)];
     UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
-    tip.text = why.length
-        ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。\n"
-                                     "用「从剪贴板导入名字」可以直接用；要看是哪种原因，点「读取诊断」。", why]
-        : @"读不到快捷指令库。用「从剪贴板导入名字」可以直接用，或点「读取诊断」看原因。";
+    NSString *tail = @"\n面板跑在 SpringBoard 里读不到库（沙箱），"
+                      "打开一次「设置」App 就能刷出列表（不用点任何东西）。";
+    tip.text = why.length ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。%@", why, tail]
+                          : [NSString stringWithFormat:@"还没有快捷指令列表。%@", tail];
     tip.numberOfLines = 0;
     tip.font = [UIFont systemFontOfSize:13];
     tip.textColor = [UIColor secondaryLabelColor];
@@ -314,14 +330,15 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     if (section != 0) return (NSInteger)self.items.count;
-    // 第 0 组：剪贴板导入 + 手动输入（+ 读不到库时多一行诊断）
-    return self.dbReadFailed ? 3 : 2;
+    // 第 0 组固定四行：刷新列表 / 剪贴板导入 / 手动输入 / 读取诊断。
+    return 4;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return nil;
     if (!self.items.count) return nil;
-    return self.fromPasteboard ? @"从剪贴板导入" : @"已安装";
+    if (self.fromPasteboard) return @"从剪贴板导入";
+    return self.fromCache ? @"来自缓存（设置 App 刷新）" : @"已安装";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -332,13 +349,16 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
     if (ip.section == 0) {
         if (ip.row == 0) {
+            c.textLabel.text = @"刷新列表（打开一次设置 App）";
+            c.detailTextLabel.text = [QPShortcutCatalog cacheNote] ?: @"还没刷新过";
+        } else if (ip.row == 1) {
             NSArray<QPShortcutItem *> *clip = self.clipItems;
             c.textLabel.text = @"从剪贴板导入名字…";
             c.detailTextLabel.text = clip.count
                 ? [NSString stringWithFormat:@"剪贴板里有 %lu 行：%@",
                    (unsigned long)clip.count, QPShortcutPreviewText(clip)]
                 : @"剪贴板里没有名字时会告诉你怎么准备";
-        } else if (ip.row == 1) {
+        } else if (ip.row == 2) {
             c.textLabel.text = @"手动输入名称…";
             c.detailTextLabel.text = @"只加一条";
         } else {
@@ -360,6 +380,19 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 - (void)openShortcutsApp {
     NSURL *u = [NSURL URLWithString:@"shortcuts://"];
     if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+/// 打开「设置」App 走同一段代码路径：`App-Prefs:` 在 iOS 16 可用，失败退 `prefs:`。
+- (void)openSettingsApp {
+    NSURL *u = [NSURL URLWithString:@"App-Prefs:"];
+    if (!u) return;
+    [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL ok) {
+        if (ok) return;
+        NSURL *fallback = [NSURL URLWithString:@"prefs:"];
+        if (fallback) {
+            [[UIApplication sharedApplication] openURL:fallback options:@{} completionHandler:nil];
+        }
+    }];
 }
 
 - (void)applyPasteboard {
@@ -393,11 +426,15 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
     if (ip.section == 0) {
-        if (ip.row == 0) {
+        if (ip.row == 0) {          // 刷新列表 → 打开一次设置 App
+            [self openSettingsApp];
+            return;
+        }
+        if (ip.row == 1) {          // 从剪贴板导入
             [self applyPasteboard];
             return;
         }
-        if (ip.row == 2) {
+        if (ip.row == 3) {          // 读取诊断
             QPTextPageViewController *vc =
                 [[QPTextPageViewController alloc] initWithPageTitle:@"读取诊断"
                                                                text:[QPShortcutCatalog diagnosticsText]];

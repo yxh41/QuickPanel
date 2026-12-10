@@ -322,6 +322,18 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **re
 @implementation QPShortcutItem
 @end
 
+// 共享缓存：**设置 App 进程**（有权限）读完后写这里，SpringBoard（无权限）读这里。
+// 选 /var/mobile/Library/Preferences 是因为真机已证实两个进程都能碰这个目录。
+static NSString *const QPShortcutCachePath =
+    @"/var/mobile/Library/Preferences/com.yxh41.quickpanel.shortcuts.plist";
+static NSString *const QPShortcutDiagPath =
+    @"/var/mobile/Library/Preferences/com.yxh41.quickpanel.shortcuts.diag.txt";
+
+/// 本进程能不能读库：-1 未知 / 0 不能 / 1 能。
+/// 🔴 一旦确认不能就记住：几乎每次跑快捷指令都要按 ID 反查名字，
+///    不能每按一次按钮都去 open 一个必被拒的文件。
+static int gQPShortcutDBUsable = -1;
+
 // 探测某个偏好域里有哪些键。用来看「不读文件还有没有别的数据源」——
 // 文件读不到时，这条比继续猜路径有用。
 static NSString *QPShortcutPrefKeys(NSString *domain) {
@@ -342,10 +354,16 @@ static NSString *gQPShortcutStatus = nil;
 
 @implementation QPShortcutCatalog
 
-+ (NSArray<QPShortcutItem *> *)installedShortcuts {
++ (NSArray<QPShortcutItem *> *)shortcutsFromDatabase {
     gQPShortcutStatus = nil;
+    if (gQPShortcutDBUsable == 0) {
+        // 本进程已被证伪，别反复去 open 一个必被拒的文件。
+        gQPShortcutStatus = @"本进程读不到库（已确认）";
+        return @[];
+    }
     if (!QPShortcutLoadSQLite()) {
         gQPShortcutStatus = @"libsqlite3 加载失败";
+        gQPShortcutDBUsable = 0;
         return @[];
     }
 
@@ -365,9 +383,15 @@ static NSString *gQPShortcutStatus = nil;
         }
         NSString *reason = nil;
         NSArray<QPShortcutItem *> *list = QPShortcutReadDB(path, &reason);
-        if (list.count) return list;
+        if (list.count) {
+            gQPShortcutDBUsable = 1;
+            return list;
+        }
         if (reason.length) [reasons addObject:reason];
     }
+
+    // 走到这里 = 本进程读不到。记住它，下次直接跳缓存。
+    gQPShortcutDBUsable = 0;
 
     if (!existed) {
         // 🔴 「没有库文件」和「有库读不了」是两种病，界面必须分开说。
@@ -381,6 +405,74 @@ static NSString *gQPShortcutStatus = nil;
 
 + (nullable NSString *)lastStatus {
     return gQPShortcutStatus;
+}
+
+#pragma mark - 共享缓存（设置 App 进程写，SpringBoard 读）
+
++ (NSArray<QPShortcutItem *> *)installedShortcuts {
+    NSArray<QPShortcutItem *> *direct = [self shortcutsFromDatabase];
+    if (direct.count) return direct;
+    return [self cachedShortcuts];
+}
+
++ (NSArray<QPShortcutItem *> *)cachedShortcuts {
+    NSArray *raw = [NSArray arrayWithContentsOfFile:QPShortcutCachePath];
+    if (!raw.count) return @[];
+
+    NSMutableArray<QPShortcutItem *> *out = [NSMutableArray array];
+    for (id obj in raw) {
+        // 🔴 逐项校验、剔坏留好：缓存是磁盘上的历史数据，一项坏了不许毁掉整张表。
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        id name = ((NSDictionary *)obj)[@"name"];
+        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
+        id ident = ((NSDictionary *)obj)[@"identifier"];
+
+        QPShortcutItem *it = [[QPShortcutItem alloc] init];
+        it.name = name;
+        it.identifier = [ident isKindOfClass:[NSString class]] ? ident : @"";
+        [out addObject:it];
+    }
+    return out;
+}
+
++ (nullable NSString *)cacheNote {
+    NSDictionary *attr = [[NSFileManager defaultManager] attributesOfItemAtPath:QPShortcutCachePath
+                                                                          error:NULL];
+    NSDate *mtime = attr[NSFileModificationDate];
+    if (!mtime) return nil;
+
+    NSUInteger n = [self cachedShortcuts].count;
+    NSTimeInterval age = -[mtime timeIntervalSinceNow];
+    NSString *ago = nil;
+    if (age < 60) ago = @"刚刚";
+    else if (age < 3600) ago = [NSString stringWithFormat:@"%ld 分钟前", (long)(age / 60)];
+    else if (age < 86400) ago = [NSString stringWithFormat:@"%ld 小时前", (long)(age / 3600)];
+    else ago = [NSString stringWithFormat:@"%ld 天前", (long)(age / 86400)];
+    return [NSString stringWithFormat:@"设置 App 于%@刷新，%lu 条", ago, (unsigned long)n];
+}
+
++ (void)refreshSharedCache {
+    NSArray<QPShortcutItem *> *list = [self shortcutsFromDatabase];
+
+    // 🔴 读不到/读到 0 条时**不覆盖**旧缓存：一次不可信的读数不许毁掉上一次好的结果。
+    BOOL wrote = NO;
+    if (list.count) {
+        NSMutableArray<NSDictionary *> *arr = [NSMutableArray array];
+        for (QPShortcutItem *it in list) {
+            [arr addObject:@{@"name": it.name ?: @"",
+                             @"identifier": it.identifier ?: @""}];
+        }
+        wrote = [arr writeToFile:QPShortcutCachePath atomically:YES];
+    }
+
+    NSString *note = [NSString stringWithFormat:
+        @"刷新时间: %@\n读到条数: %lu\n写缓存: %@\n缓存路径: %@\n原因: %@\n\n%@",
+        [NSDate date], (unsigned long)list.count,
+        wrote ? @"成功" : (list.count ? @"失败" : @"跳过（读到 0 条，保留旧缓存）"),
+        QPShortcutCachePath,
+        gQPShortcutStatus ?: @"(无，说明读到了)",
+        [self diagnosticsText]];
+    [note writeToFile:QPShortcutDiagPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
 /// 现场快照（只给人看，不写任何日志文件）。用户截一张图 = 一次完整现场：
@@ -449,9 +541,29 @@ static NSString *gQPShortcutStatus = nil;
 
     [lines addObject:@""];
     [lines addObject:@"【结论】"];
-    NSUInteger got = [self installedShortcuts].count;
-    NSString *why = got ? @"读到了" : (gQPShortcutStatus.length ? gQPShortcutStatus : @"没有原因（异常）");
-    [lines addObject:[NSString stringWithFormat:@"列出 %lu 条；%@", (unsigned long)got, why]];
+    NSUInteger direct = [self shortcutsFromDatabase].count;
+    NSString *why = direct ? @"读到了" : (gQPShortcutStatus.length ? gQPShortcutStatus : @"没有原因（异常）");
+    [lines addObject:[NSString stringWithFormat:@"本进程直读库 %lu 条；%@", (unsigned long)direct, why]];
+
+    [lines addObject:@""];
+    [lines addObject:@"【共享缓存（设置 App 进程写）】"];
+    [lines addObject:[NSString stringWithFormat:@"缓存：%@",
+                      [self cacheNote] ?: @"还没有（打开一次设置 App 就会写）"]];
+    NSUInteger cached = [self cachedShortcuts].count;
+
+    // 设置 App 那侧的读数：这才是真正决定成败的一行。
+    NSString *side = [NSString stringWithContentsOfFile:QPShortcutDiagPath
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    if (side.length) {
+        NSArray<NSString *> *head = [[side componentsSeparatedByString:@"\n"] subarrayWithRange:
+                                     NSMakeRange(0, MIN(6, [side componentsSeparatedByString:@"\n"].count))];
+        [lines addObject:@"设置 App 侧记录（前几行）："];
+        [lines addObject:[head componentsJoinedByString:@"\n"]];
+    } else {
+        [lines addObject:@"设置 App 侧记录：没有（还没打开过设置 App，或它也没权限）"];
+    }
+    [lines addObject:[NSString stringWithFormat:@"可用条数：缓存 %lu 条", (unsigned long)cached]];
 
     [lines addObject:@""];
     [lines addObject:@"【偏好域（备选数据源）】"];

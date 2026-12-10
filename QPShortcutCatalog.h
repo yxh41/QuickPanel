@@ -18,6 +18,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// - 只做枚举和「ID → 当前名字」解析；执行仍走公开 URL scheme。
 @interface QPShortcutCatalog : NSObject
 + (NSArray<QPShortcutItem *> *)installedShortcuts;
+/// 只读数据库（不走缓存）。SpringBoard 里必失败；设置 App 进程里才有权限。
++ (NSArray<QPShortcutItem *> *)shortcutsFromDatabase;
+/// 读共享缓存（由设置 App 进程写入）。SpringBoard 读这个不受沙箱限制。
++ (NSArray<QPShortcutItem *> *)cachedShortcuts;
+/// 缓存的一句话说明（"设置 App 于 3 分钟前刷新，12 条" / nil 表示还没有缓存）。
++ (nullable NSString *)cacheNote;
+/// 在有权限的进程（设置 App）里调用：读库 + 落共享缓存 + 落一份诊断旁注。
+/// 🔴 条数为 0 时**不覆盖**旧缓存 —— 一次不可信的读数不许毁掉上次好的结果。
++ (void)refreshSharedCache;
 /// 上一次 `installedShortcuts` 没读到东西时的**一句话病因**（成功则为 nil）。
 /// 界面直接显示它：读不到库有四种原因（库没装 / 没读权限 / 表结构不认 / 表里没行），
 /// 分清是哪一种，比「读不到」三个字有用。

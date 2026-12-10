@@ -14,6 +14,23 @@
 #import "QPConfig.h"
 #import "QPPanel.h"
 #import "QPActraProvider.h"
+#import "QPShortcutCatalog.h"
+
+#pragma mark - 进程闸门
+
+// 🔴 本 dylib 注入两个进程（见 QuickPanel.plist）：
+//    com.apple.springboard = 面板本体；
+//    com.apple.Preferences  = **只借它的权限**读快捷指令库（SpringBoard 被沙箱拒 EPERM）。
+//    原版 HelloQuickPanel 也是这两个进程 —— 它的选择器跑在 PreferenceBundle 里，所以不撞沙箱。
+//    在设置 App 里必须**什么都不做**：不建窗口、不注册 Actra、不跑首次自检、不写会话日志。
+static BOOL QPRunningInPreferences(void) {
+    static BOOL inPrefs = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inPrefs = [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.Preferences"];
+    });
+    return inPrefs;
+}
 
 #pragma mark - 观测小工具
 
@@ -240,6 +257,16 @@ static BOOL QPStatusPullActive = NO;
 
 %ctor {
     @autoreleasepool {
+        if (QPRunningInPreferences()) {
+            // 在设置 App 里只做一件事：借它的权限把快捷指令列表读出来、写进共享缓存。
+            // 面板下次打开选择器就能从缓存里列出来（含 identifier）。
+            // 🔴 后台队列 + 立刻返回：不许拖慢设置 App 启动，也不许碰它的 UI。
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+                [QPShortcutCatalog refreshSharedCache];
+            });
+            return;
+        }
+
         QPLogSessionBegin();
         QPLog(@"QuickPanel %s ctor: %s", QP_VERSION, __DATE__);
 
