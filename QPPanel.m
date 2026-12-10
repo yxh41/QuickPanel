@@ -463,9 +463,11 @@ static void QPDismissControlCenterIfPresented(void) {
     if (!cc) return;
     SEL isp = NSSelectorFromString(@"isPresented");
     if ([cc respondsToSelector:isp] && !((BOOL (*)(id, SEL))objc_msgSend)(cc, isp)) return;
+    // 🔴 用 NO：真走到兜底时（控制中心已经下来了），带动画收起会让人看到
+    //    「下来又缩回」的过程；瞬间收掉才不会露馅。
     SEL dis = NSSelectorFromString(@"dismissAnimated:");
     if ([cc respondsToSelector:dis]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, dis, YES);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, dis, NO);
     }
 }
 

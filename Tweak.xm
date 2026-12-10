@@ -145,6 +145,10 @@ static BOOL QPHandleTopPresentGesture(UIGestureRecognizer *g) {
 // 🔴 默认放行。Home 条那一路接管掉之后，状态栏下拉就是控制中心**唯一的入口**，
 //    再抢就没得用了。要接管得在 config.plist 里显式写 triggerStatusBar = true。
 
+// 状态栏右侧下拉是否正在进行（Began 置位）。控制中心展示的闸门会读它，
+// 让控制中心从一开始就不下来 —— 否则等 Ended 再拦，用户会看到「下来又缩回」。
+static BOOL QPStatusPullActive = NO;
+
 %hook SBControlCenterController
 
 // 🔴 状态栏下拉有两条 recognizer（statusBarPull / indirectStatusBarPull），
@@ -152,33 +156,49 @@ static BOOL QPHandleTopPresentGesture(UIGestureRecognizer *g) {
 //    这两把是控制中心「展示」的必经之路（ControlX 同款做法），用面板刚从顶部弹出的
 //    抑制窗口当闸门 —— 跟手势名无关，两条路都覆盖。
 - (void)presentAnimated:(BOOL)animated {
-    if ([QPQuickPanel isSuppressingControlCenter]) return;   // 闸门必须是第一句
+    // 闸门必须是第一句：抑制窗口（面板已展开）或状态栏下拉进行中（还没展开）
+    if (QPStatusPullActive || [QPQuickPanel isSuppressingControlCenter]) return;
     %orig;
 }
 
 - (void)presentAnimated:(BOOL)animated completion:(id)completion {
-    if ([QPQuickPanel isSuppressingControlCenter]) return;
+    if (QPStatusPullActive || [QPQuickPanel isSuppressingControlCenter]) return;
     %orig;
 }
 
 - (void)_handleStatusBarPullDownGesture:(id)gesture {
     if (![QPConfig shared].triggerStatusBar) {
-        static int seen = 0;
-        if (seen < 5) {
-            seen++;
-            QPLog(@"[statusbar] 走过第 %d 次 ⇒ 未接管，交给系统（控制中心）", seen);
+        QPStatusPullActive = NO;
+        %orig;
+        return;
+    }
+    if (![gesture isKindOfClass:[UIGestureRecognizer class]]) {
+        %orig;
+        return;
+    }
+    UIGestureRecognizer *g = (UIGestureRecognizer *)gesture;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        // 源头接管：控制中心连「下来」这一步都不做（旧版是 Ended 才拦，所以看到下来又缩回）
+        QPStatusPullActive = YES;
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        QPStatusPullActive = NO;
+        %orig;
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateEnded) {
+        BOOL owned = QPStatusPullActive;
+        QPStatusPullActive = NO;
+        if (owned && QPPullIsDownwardsAtEnd(g, [QPConfig shared].triggerDistance, @"statusbar")) {
+            if ([[QPQuickPanel shared] showFrom:QPAnchorTop]) return;
         }
         %orig;
         return;
     }
-    if ([gesture isKindOfClass:[UIGestureRecognizer class]]) {
-        if (QPPullIsDownwardsAtEnd((UIGestureRecognizer *)gesture, [QPConfig shared].triggerDistance, @"statusbar")) {
-            QPLog(@"[statusbar] 命中 ⇒ 从顶部展开面板");
-            // 来源决定位置：状态栏在顶部 ⇒ 面板从顶部横着长出来（跟底部那路不再撞同一块区域）。
-            if ([[QPQuickPanel shared] showFrom:QPAnchorTop]) return;
-            QPLog(@"[statusbar] 面板没能展开，原样放行给系统");
-        }
-    }
+    // Changed：既然 Began 已接管，这里就不给系统，控制中心不跟手下探
+    if (QPStatusPullActive) return;
     %orig;
 }
 

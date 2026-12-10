@@ -153,6 +153,18 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 - 锁屏取单例：`sharedInstanceIfExists` → 为 nil 再试 `sharedInstance`（后者会按需创建管理器）。
 - **动作失败一律震一下**（`UINotificationFeedbackTypeError`，两短一长）。用户明确不要探针日志，那"没成功"这件事就得让他直接感觉到，而不是去翻日志。
 
+## 右侧下拉不再「控制中心下来又缩回」（v0.0.14）
+
+v0.0.13 只接管了状态栏中间/左侧（CoverSheet 那条链）；**右侧下拉走 ControlCenter 自己的
+`_handleStatusBarPullDownGesture:`**，那条仍是 Began/Changed 原样放行 ⇒ 控制中心跟手下探，
+等 Ended 出面板置抑制窗口后才被兜底 `dismissAnimated:YES` 收回去 —— 看到「下来又缩回」。
+
+两层修：
+
+1. 右侧那条改成 **Began 就标记接管**（`QPStatusPullActive`），`presentAnimated:` 两把闸门
+   同时读这个标记 ⇒ 控制中心从一开始就不展示，不是先弹再收。
+2. 兜底 dismiss 从 `YES` 改 `NO`：万一还是走到兜底，瞬间收掉，不露收回过程。
+
 ## 状态栏下拉真入口（v0.0.13 修正）
 
 v0.0.11 修了「面板和控制中心同时出」，但**挂错了类**：状态栏下拉根本不走
