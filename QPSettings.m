@@ -437,7 +437,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         if (ip.row == 3) {          // 读取诊断
             QPTextPageViewController *vc =
                 [[QPTextPageViewController alloc] initWithPageTitle:@"读取诊断"
-                                                               text:[QPShortcutCatalog diagnosticsText]];
+                                                               text:[QPShortcutCatalog uiDiagnosticsText]];
             [self.navigationController pushViewController:vc animated:YES];
             return;
         }

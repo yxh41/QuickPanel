@@ -183,56 +183,116 @@ static NSArray<NSString *> *QPShortcutDBPaths(void) {
 
 #pragma mark - 表结构
 
-/// Core Data 的表名/列名在不同 iOS 版本会变，所以先读 sqlite_master + PRAGMA，
-/// 再按「表名像 shortcut/workflow，且有名字列 + 标识列」来选。不写死 ZSHORTCUT。
-static NSDictionary *QPShortcutFindTable(QPSQLite3 *db) {
+// 上一次读库的结论（给设置页一句话说清病因）。不写任何日志文件，只在内存里留一句。
+static NSString *gQPShortcutStatus = nil;
+
+// 上一次「候选表与行数」清单。诊断页显示它 —— 表挑错时必须能看见真实表名和行数，
+// 否则永远只能看到一句「没认到表」然后继续猜。
+static NSString *gQPShortcutTableReport = nil;
+
+/// 表名打分：越大越可能是「用户的快捷指令」表。
+/// 🔴 真机踩过：`ZAUTOSHORTCUTSPREFERENCES` 也含 SHORTCUT，但装的是自动化/受信任偏好，
+///    里面没有用户快捷指令。只按「表名含 SHORTCUT」挑就会挑到它、然后报 0 条。
+static NSInteger QPShortcutTableScore(NSString *table) {
+    NSString *u = table.uppercaseString;
+    if ([u hasPrefix:@"Z_PRIMARYKEY"] || [u hasPrefix:@"Z_METADATA"] ||
+        [u hasPrefix:@"Z_MODELCACHE"]) return -1000;
+
+    NSInteger score = 0;
+    if ([u isEqualToString:@"ZSHORTCUT"] || [u isEqualToString:@"ZSHORTCUTREFERENCE"] ||
+        [u isEqualToString:@"ZWFWORKFLOW"] || [u isEqualToString:@"ZWFWORKFLOWREFERENCE"]) {
+        score += 100;                       // 默认值命名的表：最可能就是它
+    }
+    if ([u containsString:@"SHORTCUT"]) score += 50;
+    if ([u containsString:@"WORKFLOW"]) score += 40;
+    if (score == 0) return -1000;           // 跟捷径无关的表不参与
+
+    if ([u containsString:@"AUTO"])       score -= 80;
+    if ([u containsString:@"PREFERENCE"]) score -= 80;
+    if ([u containsString:@"TRUSTED"])    score -= 80;
+    if ([u containsString:@"RESOURCE"])   score -= 60;
+    if ([u containsString:@"ACCESS"])     score -= 60;
+    if ([u containsString:@"TOMBSTONE"])  score -= 60;
+    // 文件夹表也有名字列，但列出文件夹只会让用户困惑 —— 排到参考表后面。
+    if ([u containsString:@"COLLECTION"] || [u containsString:@"FOLDER"]) score -= 110;
+    return score;
+}
+
+/// 名字列：先认精确名，再退到「含 NAME」。
+/// 🔴 `ZAPPNAME` 也含 NAME，但语义是宿主 App 名 ⇒ 精确名必须排在包含匹配之前。
+static NSString *QPShortcutPickNameColumn(NSArray<NSString *> *cols) {
+    for (NSString *want in @[@"ZNAME", @"ZWFNAME", @"ZDISPLAYNAME", @"ZTITLE"]) {
+        for (NSString *c in cols) {
+            if ([c.uppercaseString isEqualToString:want]) return c;
+        }
+    }
+    for (NSString *c in cols) {
+        if ([c.uppercaseString containsString:@"NAME"]) return c;
+    }
+    return nil;
+}
+
+static NSString *QPShortcutPickIDColumn(NSArray<NSString *> *cols) {
+    for (NSString *want in @[@"ZIDENTIFIER", @"ZWFIDENTIFIER", @"ZUUID", @"ZWFUUID"]) {
+        for (NSString *c in cols) {
+            if ([c.uppercaseString isEqualToString:want]) return c;
+        }
+    }
+    for (NSString *c in cols) {
+        NSString *u = c.uppercaseString;
+        if ([u containsString:@"IDENTIFIER"] || [u containsString:@"UUID"] ||
+            [u containsString:@"WORKFLOWID"]) return c;
+    }
+    if (!cols.count) return nil;
+    for (NSString *c in cols) {          // 没有稳定 ID 就用主键兜底
+        if ([c.uppercaseString isEqualToString:@"Z_PK"]) return c;
+    }
+    return nil;
+}
+
+/// 挑「最像用户快捷指令」的一张表：**按实际行数选**，不按表名猜。
+/// 同时把每张候选表的行数写进 report —— 诊断页要能看见真实的表名与行数，
+/// 而不是只看到一句「没认到表」。
+static NSDictionary *QPShortcutPickTable(QPSQLite3 *db, NSString **report) {
     NSArray<NSString *> *tables =
         QPShortcutQueryStrings(db, @"SELECT name FROM sqlite_master WHERE type='table'", 0);
-    if (!tables.count) return nil;
-
-    // 名字里带 SHORTCUT 的排最前，其次 WORKFLOW；其余按字典序稳定排序（不依赖 sqlite 返回顺序）。
-    NSArray<NSString *> *ordered = [tables sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-        NSString *ua = a.uppercaseString;
-        NSString *ub = b.uppercaseString;
-        NSInteger ra = [ua containsString:@"SHORTCUT"] ? 0 : ([ua containsString:@"WORKFLOW"] ? 1 : 2);
-        NSInteger rb = [ub containsString:@"SHORTCUT"] ? 0 : ([ub containsString:@"WORKFLOW"] ? 1 : 2);
-        if (ra != rb) return ra < rb ? NSOrderedAscending : NSOrderedDescending;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    for (NSString *t in tables) {
+        if (QPShortcutTableScore(t) > -1000) [cands addObject:t];
+    }
+    [cands sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSInteger sa = QPShortcutTableScore(a);
+        NSInteger sb = QPShortcutTableScore(b);
+        if (sa != sb) return sa > sb ? NSOrderedAscending : NSOrderedDescending;
         return [a compare:b];
     }];
 
-    for (NSString *table in ordered) {
-        NSString *upper = table.uppercaseString;
-        if (![upper containsString:@"SHORTCUT"] && ![upper containsString:@"WORKFLOW"]) continue;
-        if ([upper hasPrefix:@"Z_PRIMARYKEY"] || [upper hasPrefix:@"Z_METADATA"] ||
-            [upper hasPrefix:@"Z_MODELCACHE"]) continue;
+    NSMutableString *rep = [NSMutableString string];
+    NSDictionary *best = nil;
 
+    for (NSString *table in cands) {
         NSString *pragma = [NSString stringWithFormat:@"PRAGMA table_info(%@)",
                             QPShortcutQuoteIdent(table)];
         NSArray<NSString *> *cols = QPShortcutQueryStrings(db, pragma, 1);
-        if (!cols.count) continue;
+        NSString *nameCol = QPShortcutPickNameColumn(cols);
+        NSString *idCol = QPShortcutPickIDColumn(cols);
 
-        NSString *nameCol = nil;
-        NSString *idCol = nil;
-        for (NSString *c in cols) {
-            NSString *u = c.uppercaseString;
-            if (!nameCol && [u isEqualToString:@"ZNAME"]) nameCol = c;
-            if (!nameCol && ([u containsString:@"NAME"] || [u isEqualToString:@"ZTITLE"])) nameCol = c;
-            if (!idCol && [u isEqualToString:@"ZIDENTIFIER"]) idCol = c;
-            if (!idCol && ([u containsString:@"IDENTIFIER"] || [u containsString:@"UUID"] ||
-                           [u containsString:@"WORKFLOWID"])) idCol = c;
+        NSUInteger rows = 0;
+        if (nameCol) {
+            NSString *sql = [NSString stringWithFormat:@"SELECT %@ FROM %@",
+                             QPShortcutQuoteIdent(nameCol), QPShortcutQuoteIdent(table)];
+            rows = QPShortcutQueryStrings(db, sql, 0).count;
         }
-        if (!nameCol) continue;
-        if (!idCol) {
-            // 没有稳定 ID 时用 Z_PK：至少重命名后还能按主键找回当前名字。
-            for (NSString *c in cols) {
-                if ([c.uppercaseString isEqualToString:@"Z_PK"]) { idCol = c; break; }
-            }
-        }
-        if (!idCol) continue;
+        [rep appendFormat:@"  %@ [%@/%@] %lu 行\n",
+         table, nameCol ?: @"-", idCol ?: @"-", (unsigned long)rows];
 
-        return @{ @"table": table, @"name": nameCol, @"id": idCol, @"cols": cols };
+        // 有名字列、有标识列、而且**真有行**，才可能是用户的快捷指令表。
+        if (rows > 0 && nameCol && idCol && !best) {
+            best = @{ @"table": table, @"name": nameCol, @"id": idCol, @"cols": cols };
+        }
     }
-    return nil;
+    if (report) *report = rep;
+    return best;
 }
 
 static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **reason) {
@@ -258,13 +318,16 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **re
     }
 
     @try {
-        NSDictionary *info = QPShortcutFindTable(db);
+        NSString *report = nil;
+        NSDictionary *info = QPShortcutPickTable(db, &report);
+        if (report.length) gQPShortcutTableReport = report;
+
         if (!info) {
+            // 🔴 这个 0 必须说清是哪一种：一张候选表都没有？还是候选表全为空？
             if (reason) {
-                NSArray<NSString *> *tables =
-                    QPShortcutQueryStrings(db, @"SELECT name FROM sqlite_master WHERE type='table'", 0);
-                *reason = [NSString stringWithFormat:@"库结构不认（%lu 张表里没有可用的快捷指令表）",
-                           (unsigned long)tables.count];
+                *reason = report.length
+                    ? @"候选表里没有一张有行（每张表的行数见诊断页）"
+                    : @"库里没有名字像快捷指令的表";
             }
             return out;
         }
@@ -347,10 +410,6 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
     return [NSString stringWithFormat:@"%lu 键：%@",
             (unsigned long)arr.count, [sorted componentsJoinedByString:@", "]];
 }
-
-// 上一次读库的结论（给设置页一句话说清病因）。不带任何日志，只在内存里留一句。
-// ⚠️ 放在 @implementation **外面**：写在里面 clang 也认，但容易被后来的人当成实例状态。
-static NSString *gQPShortcutStatus = nil;
 
 @implementation QPShortcutCatalog
 
@@ -519,25 +578,26 @@ static NSString *gQPShortcutStatus = nil;
             }
             [ln appendFormat:@"；sqlite 只读 rc=%d 读写 rc=%d", rc1, rc2];
             if (db) {
-                NSDictionary *info = QPShortcutFindTable(db);
+                NSString *report = nil;
+                NSDictionary *info = QPShortcutPickTable(db, &report);
                 if (info) {
-                    [ln appendFormat:@"；认到表 %@ / 名字列 %@ / 标识列 %@",
+                    [ln appendFormat:@"；选中表 %@ / 名字列 %@ / 标识列 %@",
                      info[@"table"], info[@"name"], info[@"id"]];
                     NSUInteger n = QPShortcutReadDB(p, NULL).count;
                     [ln appendFormat:@"；读出 %lu 条", (unsigned long)n];
                 } else {
-                    NSArray<NSString *> *tables =
-                        QPShortcutQueryStrings(db, @"SELECT name FROM sqlite_master WHERE type='table'", 0);
-                    NSArray<NSString *> *shown = tables.count > 24
-                        ? [tables subarrayWithRange:NSMakeRange(0, 24)] : tables;
-                    [ln appendFormat:@"；没认到表（共 %lu 张：%@）",
-                     (unsigned long)tables.count, [shown componentsJoinedByString:@","]];
+                    [ln appendFormat:@"；没有一张非空的快捷指令表（见下方候选表清单）"];
                 }
                 if (db && QPClose) QPClose(db);
             }
         }
         [lines addObject:ln];
     }
+
+    [lines addObject:@""];
+    [lines addObject:@"【候选表与行数】（挑表逻辑按行数选，不按表名猜）"];
+    [lines addObject:gQPShortcutTableReport.length ? gQPShortcutTableReport
+                                                  : @"  （本进程读不到库；设置 App 侧写的记录见下）"];
 
     [lines addObject:@""];
     [lines addObject:@"【结论】"];
@@ -552,13 +612,16 @@ static NSString *gQPShortcutStatus = nil;
     NSUInteger cached = [self cachedShortcuts].count;
 
     // 设置 App 那侧的读数：这才是真正决定成败的一行。
+    // 🔴 只取**前 2 行**（刷新时间 / 读到条数）。取整份会让「这份文件里嵌上一份文件」
+    //    随每次刷新不断变长；只取固定的摘要行 ⇒ 每次生成的文件大小恒定。
     NSString *side = [NSString stringWithContentsOfFile:QPShortcutDiagPath
                                                encoding:NSUTF8StringEncoding
                                                   error:NULL];
     if (side.length) {
-        NSArray<NSString *> *head = [[side componentsSeparatedByString:@"\n"] subarrayWithRange:
-                                     NSMakeRange(0, MIN(6, [side componentsSeparatedByString:@"\n"].count))];
-        [lines addObject:@"设置 App 侧记录（前几行）："];
+        NSArray<NSString *> *sideLines = [side componentsSeparatedByString:@"\n"];
+        NSArray<NSString *> *head = [sideLines subarrayWithRange:
+                                     NSMakeRange(0, MIN(2, sideLines.count))];
+        [lines addObject:@"设置 App 侧摘要："];
         [lines addObject:[head componentsJoinedByString:@"\n"]];
     } else {
         [lines addObject:@"设置 App 侧记录：没有（还没打开过设置 App，或它也没权限）"];
@@ -572,6 +635,18 @@ static NSString *gQPShortcutStatus = nil;
     }
 
     return [lines componentsJoinedByString:@"\n"];
+}
+
+/// 给设置页的诊断页用：本进程现场 + **设置 App 侧的完整记录**。
+/// 后者是决定成败的那半边（SpringBoard 永远读不到库，能不能出列表全看设置 App 那侧）。
++ (NSString *)uiDiagnosticsText {
+    NSMutableString *s = [[self diagnosticsText] mutableCopy];
+    [s appendString:@"\n\n===== 设置 App 侧完整记录 =====\n"];
+    NSString *side = [NSString stringWithContentsOfFile:QPShortcutDiagPath
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    [s appendString:side.length ? side : @"（没有：还没打开过设置 App，或它也没权限）"];
+    return s;
 }
 
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback {
