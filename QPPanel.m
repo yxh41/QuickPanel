@@ -319,9 +319,9 @@ static UIWindowScene *QPActiveWindowScene(void) {
     vc.onFinish = ^{
         QPPanelController *s = weakSelf;
         if (!s) return;
-        QPLog(@"[settings] 设置页已关闭 ⇒ 刷新面板并用新档位重放弹出动画");
+        // 只刷新内容，不重放弹出动画：面板一直在，重播一次既打断视线也显得多余。
+        QPLog(@"[settings] 设置页已关闭 ⇒ 刷新面板（不重放动画）");
         [s refreshWithConfig:[QPConfig shared] anchor:s->_anchor];
-        [s presentAnimated];   // 改完动画档位立刻能看到手感，不用反复退出去重新拉
     };
 
     QPLog(@"[settings] 打开设置页 buttons=%lu", (unsigned long)[QPStore shared].buttons.count);

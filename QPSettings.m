@@ -406,9 +406,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    // 🔴 必须等**消失完成**才回调：在 viewWillDisappear 里触发的话，
-    //    面板的「重放弹出动画」会整段发生在设置页还盖着的时候 —— 用户什么都看不到，
-    //    而这个重放存在的唯一目的就是让他看到新档位的手感。
+    // 等消失完成再回调：编辑页返回时 isBeingDismissed 为 NO，不会误触发面板刷新。
     BOOL dismissed = self.isBeingDismissed || self.navigationController.isBeingDismissed;
     if (!dismissed || !self.onFinish) return;
     void (^f)(void) = self.onFinish;
@@ -451,7 +449,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return @"Home 条下拉关掉后，触发完全交给 Actra 里绑的手势。状态栏下拉默认不接管，"
                    @"否则控制中心就没有入口了。";
         case QPSectionButtons:
-            return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效（关掉本页会用新档位重放一次弹出动画）。";
+            return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效，关掉本页面板内容即更新。";
         default:
             return nil;
     }
