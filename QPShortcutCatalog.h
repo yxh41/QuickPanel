@@ -42,6 +42,15 @@ NS_ASSUME_NONNULL_BEGIN
 ///    identifier 在剪贴板里拿不到 ⇒ 只能按名字跑。
 + (NSArray<QPShortcutItem *> *)shortcutsFromPasteboard;
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback;
+
+/// 这个字符串是不是 8-4-4-4-12 的十六进制 UUID。
+///
+/// 🔴 为什么这是对外接口而不是内部细节：**执行层要靠它当闸门**。
+///    库里挑出来的「标识列」不可信（真机实测那张表的 `ZASSOCIATEDAPPDBUNDLEIDENTIFIER`
+///    装的是宿主 App 的 bundle id），把 bundle id 塞给按 workflow ID 执行的私有入口，
+///    结果是「找不到」——而错误现场看上去跟「指令被删了」一模一样。
+///    ⇒ 只有值真像 UUID 才走按 ID 的路，否则一律按名字跑。
++ (BOOL)looksLikeWorkflowIdentifier:(nullable NSString *)identifier;
 @end
 
 NS_ASSUME_NONNULL_END

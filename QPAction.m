@@ -1,5 +1,6 @@
 #import "QPAction.h"
 #import "QPShortcutCatalog.h"
+#import "QPShortcutRunner.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
@@ -144,11 +145,18 @@ static BOOL QPOpenApp(NSString *bundleID) {
         return YES;
     }
 
-    // 快捷指令：不链 WorkflowKit（SDK stub 坑），走 Shortcuts 的 URL scheme。
-    // 🔴 name 必须 percent-encode：中文/空格/& 直接拼进去会被截成另一个动作名。
+    // 快捷指令：**先试就地执行，跑不通才退回 URL scheme**。
+    //
+    // 🔴 为什么必须换掉「只有 URL scheme」这条唯一的路：
+    //    `shortcuts://run-shortcut?name=` 是**由快捷指令 App 自己解析**的 URL，
+    //    也就是说 App 必须先被拉到前台，才有可能读到参数 —— 前摇发生在 App 内部，
+    //    调用方这边挡不住。这就是「点了先跳一下快捷指令再执行」的全部原因。
+    //    原版插件之所以不跳，是因为它压根没用 URL scheme（二进制里 `shortcuts://`
+    //    出现 0 次），走的是 VoiceShortcutClient 的 runner 客户端 —— 请求通过 XPC
+    //    丢给后台 daemon，界面完全不出现。见 QPShortcutRunner。
     if ([action isEqualToString:@"shortcut"]) {
         // 选择器存了 ID 时，每次执行都用 ID 反查当前名字；用户改了快捷指令名也不用回来改配置。
-        // 查不到（快捷指令被删 / 库读不到）才回落到保存时的名字，走原有 URL scheme。
+        // 查不到（快捷指令被删 / 库读不到）才回落到保存时的名字。
         NSString *name = value;
         if (b.shortcutID.length) {
             NSString *resolved = [QPShortcutCatalog resolvedNameForIdentifier:b.shortcutID fallback:value];
@@ -158,6 +166,21 @@ static BOOL QPOpenApp(NSString *bundleID) {
             QPFailFeedback();
             return NO;
         }
+
+        if ([QPConfig shared].runShortcutInPlace) {
+            QPShortcutRunResult r = [QPShortcutRunner runShortcutNamed:name identifier:b.shortcutID];
+            if (r == QPShortcutRunResultAccepted) {
+                QPLog(@"[action] shortcut %@ ⇒ 就地执行（不跳 App）", name);
+                return YES;                   // 语义 = 「已交给后台」，跑没跑成由 runner 回头报
+            }
+            // 走到这说明入口不可用或构造失败 —— 不是名字的问题，所以别在这里报错触觉，
+            // 直接回落那条一定能把指令跑起来的路。
+            QPLog(@"[action] shortcut %@ ⇒ 就地执行走不通（%@），回落 URL scheme", name,
+                  [QPShortcutRunner lastRoute] ?: @"未知");
+        }
+
+        // 回落：公开 URL scheme。会露出快捷指令 App，但一定能解析。
+        // 🔴 name 必须 percent-encode：中文/空格/& 直接拼进去会被截成另一个动作名。
         NSString *enc = [name stringByAddingPercentEncodingWithAllowedCharacters:
                          [NSCharacterSet URLQueryAllowedCharacterSet]] ?: name;
         NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"shortcuts://run-shortcut?name=%@", enc]];

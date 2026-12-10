@@ -232,19 +232,64 @@ static NSString *QPShortcutPickNameColumn(NSArray<NSString *> *cols) {
     return nil;
 }
 
-static NSString *QPShortcutPickIDColumn(NSArray<NSString *> *cols) {
+/// 这个字符串是不是 workflow identifier 的形状：8-4-4-4-12 的十六进制 UUID。
+/// 🔴 执行层也用它当闸门：只有像 UUID 的值才敢塞给 runner 的按 ID 入口，
+///    否则一律按名字跑（见 QPShortcutRunner）。
+BOOL QPShortcutStringLooksLikeUUID(NSString *s) {
+    if (s.length != 36) return NO;
+    for (NSInteger i = 0; i < 36; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return NO;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+/// 挑标识列：**按值挑，不按列名挑**。
+///
+/// 🔴 真机踩过（v0.0.21）：ZSHORTCUT 表里没有任何名字叫 ZIDENTIFIER/ZUUID 的列，
+///    于是退到「含 IDENTIFIER」的包含匹配，选中了 `ZASSOCIATEDAPPDBUNDLEIDENTIFIER` ——
+///    那列装的是**宿主 App 的 bundle id**（com.tencent.xin），不是 workflow UUID。
+///    后果不是列表出错，而是「按 ID 反查名字」和「按 ID 执行」全都在拿一个假 ID 去查，
+///    查不到还看不出是谁的错。
+/// ⇒ 唯一可靠的判据是**值本身的长相**：抽样几行，像 UUID 才算。
+static NSString *QPShortcutPickIDColumn(QPSQLite3 *db, NSString *table,
+                                        NSArray<NSString *> *cols) {
+    // ① 先排出候选顺序：精确名优先，但带 BUNDLE 语义的一律不要。
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
     for (NSString *want in @[@"ZIDENTIFIER", @"ZWFIDENTIFIER", @"ZUUID", @"ZWFUUID"]) {
         for (NSString *c in cols) {
-            if ([c.uppercaseString isEqualToString:want]) return c;
+            if ([c.uppercaseString isEqualToString:want] && ![ordered containsObject:c]) {
+                [ordered addObject:c];
+            }
         }
     }
     for (NSString *c in cols) {
         NSString *u = c.uppercaseString;
+        if ([u containsString:@"BUNDLE"]) continue;      // 宿主 App 的 id，跟 workflow 无关
         if ([u containsString:@"IDENTIFIER"] || [u containsString:@"UUID"] ||
-            [u containsString:@"WORKFLOWID"]) return c;
+            [u containsString:@"WORKFLOWID"]) {
+            if (![ordered containsObject:c]) [ordered addObject:c];
+        }
     }
-    if (!cols.count) return nil;
-    for (NSString *c in cols) {          // 没有稳定 ID 就用主键兜底
+
+    // ② 用样本值确认。列名只是假设，值才是证据。
+    for (NSString *c in ordered) {
+        NSString *sql = [NSString stringWithFormat:
+                         @"SELECT %@ FROM %@ WHERE %@ IS NOT NULL LIMIT 4",
+                         QPShortcutQuoteIdent(c), QPShortcutQuoteIdent(table),
+                         QPShortcutQuoteIdent(c)];
+        for (NSString *sample in QPShortcutQueryStrings(db, sql, 0)) {
+            if (QPShortcutStringLooksLikeUUID(sample)) return c;
+        }
+    }
+
+    // ③ 整张表都没有 UUID：退回主键。它至少是一一对应的，
+    //    反查名字还能用；但下游绝不能把它当 workflow ID（见 QPShortcutRunner 的闸门）。
+    for (NSString *c in cols) {
         if ([c.uppercaseString isEqualToString:@"Z_PK"]) return c;
     }
     return nil;
@@ -275,7 +320,7 @@ static NSDictionary *QPShortcutPickTable(QPSQLite3 *db, NSString **report) {
                             QPShortcutQuoteIdent(table)];
         NSArray<NSString *> *cols = QPShortcutQueryStrings(db, pragma, 1);
         NSString *nameCol = QPShortcutPickNameColumn(cols);
-        NSString *idCol = QPShortcutPickIDColumn(cols);
+        NSString *idCol = QPShortcutPickIDColumn(db, table, cols);
 
         NSUInteger rows = 0;
         if (nameCol) {
@@ -289,6 +334,10 @@ static NSDictionary *QPShortcutPickTable(QPSQLite3 *db, NSString **report) {
         // 有名字列、有标识列、而且**真有行**，才可能是用户的快捷指令表。
         if (rows > 0 && nameCol && idCol && !best) {
             best = @{ @"table": table, @"name": nameCol, @"id": idCol, @"cols": cols };
+            // 选中这张表的**全部列名**必须出现在诊断页上：
+            // 「workflow UUID 到底在不在这一列」只能靠真机的列清单确认，不能靠猜。
+            [rep appendFormat:@"      ✓ 列：%@\n",
+             [cols componentsJoinedByString:@", "]];
         }
     }
     if (report) *report = rep;
@@ -412,6 +461,10 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
 }
 
 @implementation QPShortcutCatalog
+
++ (BOOL)looksLikeWorkflowIdentifier:(NSString *)identifier {
+    return QPShortcutStringLooksLikeUUID(identifier);
+}
 
 + (NSArray<QPShortcutItem *> *)shortcutsFromDatabase {
     gQPShortcutStatus = nil;

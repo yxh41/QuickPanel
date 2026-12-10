@@ -95,6 +95,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     BOOL _triggerStatusBar;
     BOOL _triggerHomeBar;
     BOOL _selfTestOnce;
+    BOOL _runShortcutInPlace;
     NSString *_popStyle;
     double _popDuration;
     NSString *_anchorMode;
@@ -132,6 +133,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     _triggerStatusBar = NO;     // 默认不接管状态栏下拉 —— 那是控制中心唯一的入口
     _triggerHomeBar = YES;      // 内建 Home 条下拉默认接管；想全交给 Actra 就设 NO
     _selfTestOnce = YES;
+    _runShortcutInPlace = YES;  // 快捷指令默认就地执行（不跳 App），见 QPShortcutRunner
     _popStyle = @"bouncy";      // 默认带一点回弹：v0.0.4 的 0.86 阻尼几乎看不出弹
     _popDuration = 0.40;
     _anchorMode = @"auto";      // 跟着触发来源走
@@ -168,6 +170,11 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     }
     if ([d[@"triggerHomeBar"] isKindOfClass:[NSNumber class]]) {
         _triggerHomeBar = [d[@"triggerHomeBar"] boolValue];
+    }
+    if ([d[@"runShortcutInPlace"] isKindOfClass:[NSNumber class]]) {
+        // 🔴 键缺失时默认 YES 才兑现「点了不会跳 App」这句话 ——
+        //    默认值写在 reload 里，这里只在键真的存在时才覆盖。
+        _runShortcutInPlace = [d[@"runShortcutInPlace"] boolValue];
     }
     if ([d[@"popStyle"] isKindOfClass:[NSString class]]) {
         // 只认这四个：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
@@ -213,10 +220,10 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     if ([lsButtons isKindOfClass:[NSArray class]] && lsButtons.count) {
         _landscapeButtons = QPParseButtons(lsButtons, 0);
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d",
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d inPlace=%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
           (int)_triggerStatusBar, _popStyle, _popDuration, _anchorMode, (long)_sideColumns,
-          (unsigned long)_buttons.count, (int)_selfTestOnce);
+          (unsigned long)_buttons.count, (int)_selfTestOnce, (int)_runShortcutInPlace);
 }
 
 - (NSInteger)columns { return _columns; }
@@ -225,6 +232,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
 - (BOOL)triggerStatusBar { return _triggerStatusBar; }
 - (BOOL)triggerHomeBar { return _triggerHomeBar; }
 - (BOOL)selfTestOnce { return _selfTestOnce; }
+- (BOOL)runShortcutInPlace { return _runShortcutInPlace; }
 - (NSString *)popStyle { return _popStyle; }
 - (double)popDuration { return _popDuration; }
 - (NSString *)anchorMode { return _anchorMode; }

@@ -3,6 +3,7 @@
 #import "QPConfig.h"
 #import "QPTriggerZoneViewController.h"
 #import "QPShortcutCatalog.h"
+#import "QPShortcutRunner.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -435,9 +436,15 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             return;
         }
         if (ip.row == 3) {          // 读取诊断
+            // 诊断必须同时覆盖两件事：列表怎么读出来的、以及执行走不走得通。
+            // 后者是新加的（就地执行），它不成功就会退化成「先跳一下快捷指令 App」，
+            // 这正好是用户会来问的现象，所以现场要给到「本进程到底找没找到入口」。
+            NSString *body = [NSString stringWithFormat:@"%@\n\n===== 快捷指令执行入口 =====\n%@",
+                              [QPShortcutCatalog uiDiagnosticsText],
+                              [QPShortcutRunner probeText]];
             QPTextPageViewController *vc =
                 [[QPTextPageViewController alloc] initWithPageTitle:@"读取诊断"
-                                                               text:[QPShortcutCatalog uiDiagnosticsText]];
+                                                               text:body];
             [self.navigationController pushViewController:vc animated:YES];
             return;
         }
@@ -751,7 +758,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
         case QPSectionPop:     return 5;   // 4 档 + 时长
-        case QPSectionTrigger: return 2;
+        case QPSectionTrigger: return 3;   // Home 条 / 状态栏 / 快捷指令就地执行
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
     }
@@ -876,6 +883,19 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         }
 
         case QPSectionTrigger: {
+            if (ip.row == 2) {
+                // 🔴 这一行的副标题必须同时说清两件事：开关是开的，但这台系统上到底有没有入口。
+                //    「开着却没入口」与「关着但入口在」是两种完全不同的状态，
+                //    只显示开关状态会让用户以为「开了就该不跳」——然后在跳 App 时找不到原因。
+                BOOL avail = [QPShortcutRunner isAvailable];
+                NSString *detail = avail
+                    ? @"交给系统后台执行，界面不出现"
+                    : @"这台系统没有可用入口，会先跳快捷指令 App";
+                UITableViewCell *c = [self subtitleCellWithTitle:@"快捷指令就地执行" detail:detail];
+                c.accessoryView = [self switchOn:QPBool(doc, @"runShortcutInPlace", YES)
+                                          action:@selector(inPlaceChanged:)];
+                return c;
+            }
             UITableViewCell *c = [self subtitleCellWithTitle:(ip.row == 0 ? @"Home 条下拉" : @"状态栏下拉")
                                                      detail:(ip.row == 0 ? @"关掉 = 触发权交给 Actra"
                                                                          : @"默认关闭：留着控制中心的入口")];
@@ -998,6 +1018,14 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)statusBarChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"triggerStatusBar"] = @(sw.on);
     [[QPStore shared] commit];
+}
+
+- (void)inPlaceChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"runShortcutInPlace"] = @(sw.on);
+    [[QPStore shared] commit];
+    // 副标题要跟着变：关掉之后那句「界面不出现」就不该再挂在屏幕上。
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionTrigger]
+                  withRowAnimation:UITableViewRowAnimationNone];
 }
 
 #pragma mark 选择

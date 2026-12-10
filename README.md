@@ -102,6 +102,59 @@ Filter/Bundles = com.apple.springboard, com.apple.Preferences
 
 兜底仍然保留：「从剪贴板导入名字」（为零权限场景准备）与「手动输入名称」。
 
+### 为什么点快捷指令会先跳一下 App（v0.0.22）
+
+v0.0.21 之前执行走的是公开 URL scheme：
+
+```text
+shortcuts://run-shortcut?name=<名字>
+```
+
+这条 URL 是**由「快捷指令」App 自己解析**的。也就是说，App 必须先被拉到前台、拿到这段
+URL、读出 `name` 参数，才谈得上执行——前摇发生在 App 内部，调用方这边没有任何办法挡掉。
+这不是「我们的代码写得急」，而是这条路本身的代价。
+
+原版插件之所以没这个现象，不是因为它做了什么高级优化，而是它**压根没走 URL scheme**：
+把 `HelloQS.dylib` 整个扫一遍，`shortcuts://` 出现 **0 次**、`run-shortcut` 出现 **0 次**，
+而 `initWithWorkflowIdentifier:` 出现 2 次。它用的是 Apple 自己的 runner 客户端 ——
+请求通过 XPC 交给后台 daemon，界面完全不需要出现。
+
+v0.0.22 照同一条路做。真实入口在 **VoiceShortcutClient.framework**（不是 WorkflowKit，
+这一点查错方向会浪费很久）：
+
+```text
+WFWorkflowDatabaseRunDescriptor  -initWithName:              ← 按名字，不依赖 UUID 列
+WFWorkflowRunRequest             -initWithInput:presentationMode:   ← 0 = 不要界面
+WFWorkflowRunnerClient           -initWithDescriptor:runRequest:
+                                 -start                      ← XPC 交给后台
+```
+
+三条硬规则：
+
+1. **一个类都不硬链接**。全部 `NSClassFromString` 运行时按名字找；SpringBoard 本来就
+   会为小组件/Siri 加载这个 framework，多数情况下连 `dlopen` 都不需要。
+2. **每一步先探测再发消息**。这条链的形态在 iOS 14 → 16 之间变过（iOS 14 是
+   `initWithDescriptor:input:presentationMode:`，iOS 16 拆成
+   `initWithDescriptor:runRequest:` + `initWithInput:presentationMode:`）。
+   猜错一次就是 EXC_BAD_ACCESS —— v0.0.16 在 `WFDatabase` 上已经演过一次。
+   代码里三条形态按顺序试，都不成立才回落 URL scheme。
+3. **注册 delegate 收结果**。方法名不是猜的，是从
+   `WFSpringBoardWorkflowRunnerClient`（Apple 自己给 SpringBoard 用的子类）的实现里抄的：
+   `workflowRunnerClient:didFinishRunningWorkflowWithOutput:error:cancelled:`。
+   后台出错时给一次错误触觉——用户要求不写探针日志，那就得让人当场感觉到。
+
+顺带修掉一个真 bug：v0.0.21 挑「标识列」是按**列名**挑的，命中了
+`ZASSOCIATEDAPPDBUNDLEIDENTIFIER` —— 那列装的是**宿主 App 的 bundle id**
+（比如 `com.tencent.xin`），不是 workflow UUID。后果不是列表出错，而是「按 ID 反查名字」
+和「按 ID 执行」一直在拿一个假 ID 去查。v0.0.22 改成**按值挑**：抽样几行，
+真像 8-4-4-4-12 十六进制 UUID 才算。执行层也拿这个判断当闸门——不像 UUID 就一律按名字跑。
+
+设置页「触发」分组多了一个开关 **快捷指令就地执行**（默认开）。关掉就退回 URL scheme
+（会跳 App，但一定能解析）。留这个开关是因为就地执行走的是私有入口：万一某个系统版本上
+它跑不通，用户还能一键退回那条难看但一定跑得通的路。副标题会直接写清这台系统上到底找没
+找到入口——「开着却没入口」和「关着但入口在」是两种完全不同的状态，只显示开关状态会让人
+在跳 App 时找不到原因。
+
 ### 读不到时的后备：剪贴板桥（v0.0.19）
 
 剪贴板是系统允许跨 App 传数据的地方。建一次「导出快捷指令」的快捷指令
