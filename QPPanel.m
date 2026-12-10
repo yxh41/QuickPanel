@@ -55,10 +55,8 @@ static CGAffineTransform QPPopStartTransform(QPPopSpec s, QPAnchor a) {
                                    CGAffineTransformMakeTranslation(o.x, o.y));
 }
 
-static CGAffineTransform QPExitTransform(QPAnchor a) {
-    CGPoint o = QPAnchorOffset(a, 90.0);
-    return CGAffineTransformMakeTranslation(o.x, o.y);
-}
+// 退出位移不再单独给常量函数：它必须叠在「手指已经拖出去的那段」上，
+// 见 `dismissAnimatedWithCompletion:`。
 
 static BOOL QPAnchorIsSide(QPAnchor a) {
     return a == QPAnchorLeft || a == QPAnchorRight;
@@ -163,53 +161,45 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 #pragma mark - 面板本体
 
-#pragma mark 透传容器
-
-/// 面板窗口的根视图。
-///
-/// 🔴 为什么需要它：窗口铺满全屏，而**半透明遮罩已经去掉**（v0.0.24）。
-///    如果根视图照常接管整屏触摸，卡片外面那一片就变成一个**看不见的挡板** ——
-///    点桌面图标没反应、点通知没反应，用户会以为整个 SpringBoard 卡死了。
-///    所以这里只让「卡片自己的区域」算命中，其余一律返回 NO，让触摸穿透到下层窗口。
-///    （这就是「点外面不关闭」的代价：既然要透传，就不能同时用「点空白处关闭」——
-///     那两件事要求同一片区域两种归属。）
-@interface QPPanelHostView : UIView
-@property (nonatomic, weak, nullable) UIView *host;
-@end
-
-@implementation QPPanelHostView
-
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    // 🔴 全屏 modal 必须例外放行：设置页 / 子菜单弹窗是 `presentViewController:` 挂上来的，
-    //    它们不是卡片的子视图。只认卡片的话，设置页里**每一个点击都会被透传走** ——
-    //    表现是「设置页能打开，但点哪儿都没反应」，这比挡板更难查。
-    for (UIView *sub in self.subviews) {
-        if (sub == self.host) continue;
-        if (sub.hidden || sub.alpha < 0.01) continue;
-        if (CGRectGetWidth(sub.frame)  >= CGRectGetWidth(self.bounds)  - 1.0 &&
-            CGRectGetHeight(sub.frame) >= CGRectGetHeight(self.bounds) - 1.0) {
-            return YES;
-        }
-    }
-
-    UIView *h = self.host;
-    if (!h || h.hidden || h.alpha < 0.01) return NO;
-    // 用目标视图自己的坐标系判：卡片被手势拖着时 transform 不为单位矩阵，
-    // 换算走一次 convert 才会跟着动，否则拖动过程中命中区还停在原位。
-    CGPoint p = [h convertPoint:point fromView:self];
-    return [h pointInside:p withEvent:event];
-}
-
-@end
-
+/// 🔴🔴 触摸透传这条路已经**被真机推翻**，别再试第二次（v0.0.24 → v0.0.25）：
+///    `pointInside:` / `hitTest:` 返回 NO 只是「我不认领这个点」，
+///    我们这块窗口仍然在 hit-test 队列的最上面 —— SpringBoard 那一层拿不到事件，
+///    那片区域就是**死区**（用户原话：「面板外无法滑动跟点击」）。
+///    唯一的正解是**窗口根本不要盖住那片区域** ⇒ 窗口在稳态下只占卡片矩形。
+///    代价是：布局坐标、动画位移、全屏 modal 三处都要按「窗口 ≠ 屏幕」重算。
 @interface QPPanelController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate>
+
 @property (nonatomic, strong) QPConfig *config;
 @property (nonatomic, copy) void (^ _Nullable onDismiss)(void);
 @property (nonatomic, readonly) BOOL isPresenting;
+
+/// 屏幕（场景）坐标下的整屏矩形 + 真实安全区。
+/// 🔴 必须缓存：窗口收成卡片大小之后，`window.safeAreaInsets` 就**不再是屏级安全区**了
+///    （小窗口不贴边 ⇒ 量出来是 0），拿它算「离刘海/Home 条多远」会得到 0，
+///    卡片就贴着屏幕物理边缘。所以只在窗口铺满时量一次，之后一直用这份缓存。
+@property (nonatomic, assign) CGRect screenBounds;
+@property (nonatomic, assign) UIEdgeInsets screenInsets;
+
+/// 请求宿主把窗口切成「铺满」/「只占卡片」。
+/// 需要铺满的三处：弹出动画（卡片要滑进来）、滑动跟手（卡片要滑出去）、全屏 modal（设置页）。
+@property (nonatomic, copy) void (^ _Nullable onNeedFullScreenWindow)(BOOL fullScreen);
+
 - (void)refreshWithConfig:(QPConfig *)config anchor:(QPAnchor)anchor;
-- (void)presentAnimated;
+
+/// 卡片在**屏幕坐标**下的矩形。这是布局的唯一来源 —— `layoutPanel` 和宿主的
+/// 窗口定尺寸都读它，两处各算一遍迟早不一致（窗口比卡片大一圈 ⇒ 又是一圈死区）。
+- (CGRect)cardScreenRect;
+
+/// 窗口已铺满时调：量真安全区并重排（旋转、首次展开都要走一次）。
+- (void)syncScreenMetrics;
+
+- (void)presentAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 - (void)presentSettings;
+- (void)presentModalViewController:(UIViewController *)vc;   // 铺满窗口 → 弹
+- (void)modalGone;                                            // 关掉 → 收回卡片大小
+- (void)modalGoneAttempt:(NSInteger)attempt;                  // 内部：等一拍再确认是否真的收完了
 - (NSInteger)effectiveColumns;      // 日志要打出来：竖排/横排用的是不同的列数来源
+- (CGFloat)panelContentHeight;      // 网格内容总高（卡片高度、是否可滚都从它来）
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 @end
 
@@ -223,10 +213,11 @@ static UIWindowScene *QPActiveWindowScene(void) {
 }
 
 - (void)loadView {
-    // 根视图必须是「只在卡片区域命中」的那一版，否则去掉遮罩后整屏都是挡板。
-    QPPanelHostView *host = [[QPPanelHostView alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    host.backgroundColor = [UIColor clearColor];
-    self.view = host;
+    // 根视图就是卡片坐的那张画布。稳态下窗口只有卡片那么大，所以这里不需要
+    // 「只让卡片区域命中」的透传逻辑（那套已被真机推翻，见上面 QPPanelController 的注释）。
+    UIView *root = [[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    root.backgroundColor = [UIColor clearColor];
+    self.view = root;
 }
 
 - (void)viewDidLoad {
@@ -239,8 +230,6 @@ static UIWindowScene *QPActiveWindowScene(void) {
     _card.layer.cornerCurve = kCACornerCurveContinuous;
     _card.clipsToBounds = YES;
     [self.view addSubview:_card];
-
-    ((QPPanelHostView *)self.view).host = _card;
 
     // 🔴 薄材质挂在 card 的**最底层**：card 自己填实色就把玻璃盖住了。
     _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
@@ -295,8 +284,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 - (void)handleOrientationChanged:(NSNotification *)n {
     if (!self.isViewLoaded || !_config) return;
+    // 横竖屏换算的基准是**屏幕**，不是窗口 —— 窗口现在只有卡片那么大，
+    // 它的 bounds 转过来也只是一张小卡片的尺寸。必须先铺满、量完安全区、再收回去。
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    [self syncScreenMetrics];
     [_collection reloadData];
-    [self.view setNeedsLayout];
+    [self layoutPanel];
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(NO);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -311,6 +305,28 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [self layoutPanel];
 }
 
+/// 量屏级尺寸。🔴 只有在窗口铺满整屏时调 —— 小窗口的 `safeAreaInsets` 是假的（贴不到边就报 0）。
+- (void)syncScreenMetrics {
+    UIWindow *w = self.view.window;
+    if (!w) return;
+    CGRect sb = w.windowScene.coordinateSpace.bounds;
+    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) sb = w.bounds;
+    if (CGRectGetWidth(sb) > 1 && CGRectGetHeight(sb) > 1) _screenBounds = sb;
+
+    UIEdgeInsets insets = w.safeAreaInsets;
+    if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero)) {
+        // 刚挂上去的那一帧偶尔量不到（返回 0，和「这台机器本来就没刘海」是同一个读数）。
+        // 退一步问同场景里那块也铺满的窗口（SpringBoard 自己的），它一定量得到。
+        for (UIWindow *other in w.windowScene.windows) {
+            if (other == w || other.hidden) continue;
+            if (!CGRectEqualToRect(other.frame, sb)) continue;
+            insets = other.safeAreaInsets;
+            if (!UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero)) break;
+        }
+    }
+    _screenInsets = insets;
+}
+
 /// 当前锚点下实际用几列：横排用 `columns`，竖排用 `sideColumns`（窄卡片塞不下 4 列）。
 /// 🔴 布局和 `sizeForItemAtIndexPath:` 必须走**同一个**函数 —— 两处各算一次迟早不一致，
 ///    表现是格子比卡片宽 / 右边溢出 / 行数算错（高度就跟着错）。
@@ -319,18 +335,26 @@ static UIWindowScene *QPActiveWindowScene(void) {
     return MAX(2, _config.effectiveColumns);
 }
 
-- (void)layoutPanel {
-    CGSize size = self.view.bounds.size;
-    if (size.width < 1 || size.height < 1) return;
-
+/// 网格内容总高。🔴 卡片高度和 `scrollEnabled` 都从这一个函数取 ——
+///    各算一遍的后果是「卡片按 3 行算、滚动按 4 行判」，要么留白要么判错翻页/收起。
+- (CGFloat)panelContentHeight {
     NSInteger cols = [self effectiveColumns];
     NSInteger count = (NSInteger)_config.effectiveButtons.count;
     NSInteger rows = (count + cols - 1) / cols;
-    if (rows < 1) rows = 1;   // 配置里一个按钮都没有时也要给一块空盘，而不是高度 0 的幽灵
+    if (rows < 1) rows = 1;   // 一个按钮都没有时也要给一块空盘，而不是高度 0 的幽灵
+    return QPInset * 2 + rows * QPTileHeight + MAX(0, rows - 1) * QPGap;
+}
 
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    CGFloat wanted = QPInset * 2 + rows * QPTileHeight + MAX(0, rows - 1) * QPGap;
-    CGFloat maxH = size.height * _config.effectiveMaxHeightPercent;
+- (CGRect)cardScreenRect {
+    CGRect sb = _screenBounds;
+    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) {
+        sb = [UIScreen mainScreen].bounds;      // 兜底：还没量过屏级尺寸
+    }
+    UIEdgeInsets safe = _screenInsets;
+
+    NSInteger cols = [self effectiveColumns];
+    CGFloat wanted = [self panelContentHeight];
+    CGFloat maxH = sb.size.height * _config.effectiveMaxHeightPercent;
     CGFloat cardH = MIN(wanted, MAX(160, maxH));
 
     CGFloat cardW, cardX, cardY;
@@ -338,23 +362,36 @@ static UIWindowScene *QPActiveWindowScene(void) {
         // 竖排：窄卡片。宽度按列数算出来，别用屏宽 —— 窄卡片贴在侧边才像「从那侧长出来」。
         CGFloat tileW = 72.0;
         cardW = QPInset * 2 + cols * tileW + (cols - 1) * QPGap;
-        cardW = MIN(cardW, size.width - 32.0);
-        cardX = (_anchor == QPAnchorLeft) ? 12.0 : (size.width - cardW - 12.0);
+        cardW = MIN(cardW, sb.size.width - 32.0);
+        cardX = (_anchor == QPAnchorLeft) ? 12.0 : (sb.size.width - cardW - 12.0);
         cardY = safe.top + 12.0;      // 音量键在左上，贴顶部更贴近手感
     } else {
-        cardW = size.width - 32.0;
+        cardW = sb.size.width - 32.0;
         cardX = 16.0;
         if (_anchor == QPAnchorTop) {
             cardY = safe.top + 12.0;
         } else {
-            cardY = size.height - cardH - safe.bottom - 14.0;
+            cardY = sb.size.height - cardH - safe.bottom - 14.0;
         }
     }
+    return CGRectMake(cardX, cardY, cardW, cardH);
+}
 
-    _card.frame = CGRectMake(cardX, cardY, cardW, cardH);
+- (void)layoutPanel {
+    CGRect card = [self cardScreenRect];
+    if (CGRectGetWidth(card) < 1 || CGRectGetHeight(card) < 1) return;
+
+    // 🔴 卡片坐标 = 屏幕坐标 − 窗口原点。窗口铺满时原点是 0 就是屏幕坐标；
+    //    窗口收成卡片大小时原点正好是卡片原点 ⇒ 卡片落在 (0,0)，视觉位置一动不动。
+    //    两态共用这一句，就不会出现「收回窗口后卡片跳到左上角」。
+    CGPoint wo = self.view.window.frame.origin;
+    _card.frame = CGRectMake(card.origin.x - wo.x, card.origin.y - wo.y,
+                             card.size.width, card.size.height);
     _blur.frame = _card.bounds;
     _collection.frame = _card.bounds;
-    _collection.scrollEnabled = (wanted > cardH + 0.5);
+    // 内容比卡片高才允许滚动：`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
+    // 判错的表现是「想翻页结果面板缩走了」。
+    _collection.scrollEnabled = ([self panelContentHeight] > card.size.height + 0.5);
     [_collection.collectionViewLayout invalidateLayout];
 }
 
@@ -412,6 +449,11 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         }
         // 竖排（left/right）：收起方向是水平、滚动是竖直，互不冲突 ⇒ 直接放行。
     }
+
+    // 放行之前把窗口铺满：稳态窗口只有卡片那么大，卡片往外一滑就被窗口边界裁掉，
+    // 表现是「拖不动 / 卡片被啃掉一块」。此刻手指还没产生位移，卡片视觉位置不变；
+    // 之后 `translationInView:self.view` 量的是同一坐标系里两点的差，窗口变大不影响。
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
     return YES;
 }
 
@@ -444,7 +486,11 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
                                             UIViewAnimationOptionAllowUserInteraction
                                  animations:^{
                     self->_card.transform = CGAffineTransformIdentity;
-                } completion:nil];
+                } completion:^(BOOL finished) {
+                    // 弹回原位之后窗口才能收回卡片大小。动画中途收会把还在外面的半张卡裁掉；
+                    // finished == NO 说明这次回弹被下一次拖动接手了，那时候窗口必须保持铺满。
+                    if (finished && self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(NO);
+                }];
             }
             break;
         }
@@ -478,15 +524,47 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         // 只刷新内容，不重放弹出动画：面板一直在，重播一次既打断视线也显得多余。
         QPLog(@"[settings] 设置页已关闭 ⇒ 刷新面板（不重放动画）");
         [s refreshWithConfig:[QPConfig shared] anchor:s->_anchor];
+        // 🔴 关掉之后必须立刻把窗口收回卡片大小：设置页是全屏的，它要求窗口铺满，
+        //    而窗口铺满 = 桌面那一圈又点不动了。这一步漏掉，用户就会看到「进过设置页之后
+        //    面板外面点不动」，且只有 respring 能恢复。
+        [s modalGone];
     };
 
     QPLog(@"[settings] 打开设置页 buttons=%lu", (unsigned long)[QPStore shared].buttons.count);
-    [self presentViewController:nav animated:YES completion:nil];
+    [self presentModalViewController:nav];
+}
+
+/// 弹 modal 前把窗口铺满：全屏 modal 的容器就是这块窗口，窗口只有卡片大小时，
+/// 设置页会被裁成卡片高度、周边的 padding 区也点不到。
+/// 🔴 铺满 / 收回必须成对，收回走 `modalGone`（alert 是自己收的，没有 dismiss 回调可挂）。
+- (void)presentModalViewController:(UIViewController *)vc {
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+/// modal 关掉之后把窗口收回卡片大小。
+- (void)modalGone { [self modalGoneAttempt:0]; }
+
+- (void)modalGoneAttempt:(NSInteger)attempt {
+    if (!self.onNeedFullScreenWindow) return;
+    if (self.presentedViewController) {
+        // alert 的 action 回调理应在「已收起」之后，但真机上有排在收起动画中间的可能；
+        // 那一帧收窗口会把正在消失的 alert 裁一刀。等一拍再确认，最多补两次。
+        if (attempt >= 2) return;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            QPPanelController *s = weakSelf;
+            if (s) [s modalGoneAttempt:attempt + 1];
+        });
+        return;
+    }
+    self.onNeedFullScreenWindow(NO);
 }
 
 - (BOOL)isPresenting { return _presenting; }
 
-- (void)presentAnimated {
+- (void)presentAnimatedWithCompletion:(void (^ _Nullable)(void))completion {
     _presenting = YES;
 
     QPPopSpec spec = QPPopSpecMake(_config.popStyle, _config.popDuration);
@@ -496,6 +574,7 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
 
     if (spec.duration <= 0) {          // none：直接到位，别留一帧「还在外面」的残影
         _card.transform = CGAffineTransformIdentity;
+        if (completion) completion();
         return;
     }
 
@@ -506,19 +585,26 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_card.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    } completion:^(BOOL finished) {
+        if (completion) completion();
+    }];
 }
 
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion {
     _presenting = NO;
     // 🔴 这里不能先把 transform 归零：滑动收起时卡片已经被手指拖出去一截，
     //    从当前 transform 接着往回收方向走才连贯（BeginFromCurrentState）。
+    //    而且目标位移要把「已经拖出去的这段」加上，否则拖过 90pt 的面板会先往回跳一下。
+    CGPoint cur = CGPointMake(_card.transform.tx, _card.transform.ty);
+    CGPoint out = QPAnchorOffset(_anchor, 90.0);
+    _card.transform = CGAffineTransformMakeTranslation(cur.x, cur.y);   // 只留平移，退出时不带缩放
+
     [UIView animateWithDuration:0.22
                           delay:0
                         options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_card.alpha = 0;
-        self->_card.transform = QPExitTransform(self->_anchor);
+        self->_card.transform = CGAffineTransformMakeTranslation(cur.x + out.x, cur.y + out.y);
     } completion:^(BOOL finished) {
         self->_card.alpha = 1;
         self->_card.transform = CGAffineTransformIdentity;
@@ -563,20 +649,27 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         UIAlertController *menu =
             [UIAlertController alertControllerWithTitle:b.title message:nil
                                          preferredStyle:UIAlertControllerStyleAlert];
-        [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        // 🔴 取消也要挂 handler：alert 是**它自己**收的，我们没有 dismiss 回调可挂，
+        //    而「窗口铺满没收回来」= 桌面那一圈点不动。漏一个 action 就漏一条死区入口。
+        __weak typeof(self) weakSelf = self;
+        [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+                                                handler:^(UIAlertAction *a) {
+            [weakSelf modalGone];
+        }]];
         for (QPButton *sub in b.items) {
             QPButton *captured = sub;
             [menu addAction:[UIAlertAction actionWithTitle:sub.title ?: @"(未命名)"
                                                      style:UIAlertActionStyleDefault
                                                    handler:^(UIAlertAction *a) {
-                __weak typeof(self) weakSelf = self;
+                QPPanelController *s = weakSelf;
+                if (!s) return;
+                [s modalGone];
                 [QPAction performButtonDeferred:captured afterDismiss:^{
-                    QPPanelController *s = weakSelf;
-                    if (s && s.onDismiss) s.onDismiss();
+                    if (s.onDismiss) s.onDismiss();
                 }];
             }]];
         }
-        [self presentViewController:menu animated:YES completion:nil];
+        [self presentModalViewController:menu];
         return;
     }
 
@@ -595,14 +688,19 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         [UIAlertController alertControllerWithTitle:b.title
                                             message:@"这一步会重启桌面，确定继续？"
                                      preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [QPAction performButton:b];
-        QPPanelController *s = weakSelf;
-        if (s && s.onDismiss) s.onDismiss();
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *a) {
+        [weakSelf modalGone];       // 同菜单：每个 action 都要把窗口收回来
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        QPPanelController *s = weakSelf;
+        if (!s) return;
+        [s modalGone];
+        [QPAction performButton:b];
+        if (s.onDismiss) s.onDismiss();
+    }]];
+    [self presentModalViewController:alert];
 }
 
 @end
@@ -642,6 +740,11 @@ static void QPDismissControlCenterIfPresented(void) {
 
 #pragma mark - 窗口 + 开关
 
+@interface QPQuickPanel ()
+- (void)expandWindowToScreen;
+- (void)tightenWindowToCard;
+@end
+
 @implementation QPQuickPanel {
     UIWindow *_window;
     QPPanelController *_panel;
@@ -671,6 +774,10 @@ static void QPDismissControlCenterIfPresented(void) {
     _window = [[UIWindow alloc] initWithWindowScene:scene];
     _window.windowLevel = UIWindowLevelAlert + 1;
     _window.backgroundColor = [UIColor clearColor];
+    // 🔴 建窗口时先铺满 —— 只有铺满才能量到真实的屏级安全区（刘海 / Home 条），
+    //    之后热路径里一直用这份缓存，避免每次展开都要「铺满→量→收回」走一遍。
+    _window.frame = scene.coordinateSpace.bounds;
+    _panel.screenBounds = scene.coordinateSpace.bounds;
     _window.rootViewController = _panel;
     _window.hidden = YES;
 
@@ -679,8 +786,43 @@ static void QPDismissControlCenterIfPresented(void) {
         QPQuickPanel *s = weakSelf;
         if (s) [s hide];
     };
+    // 面板需要「铺满」的三处都从这里回调：弹出动画、滑动跟手、全屏 modal。
+    _panel.onNeedFullScreenWindow = ^(BOOL fullScreen) {
+        QPQuickPanel *s = weakSelf;
+        if (!s) return;
+        if (fullScreen) [s expandWindowToScreen];
+        else [s tightenWindowToCard];
+    };
     QPLog(@"[panel] 窗口已建 level=%.0f", _window.windowLevel);
     return YES;
+}
+
+/// 窗口铺满整屏（＝屏幕上没有任何一块属于我们）。动画和 modal 期间才需要。
+- (void)expandWindowToScreen {
+    if (!_window || !_panel) return;
+    CGRect sb = _panel.screenBounds;
+    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) {
+        sb = _window.windowScene.coordinateSpace.bounds;
+    }
+    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) return;
+    if (CGRectEqualToRect(_window.frame, sb)) return;
+    _window.frame = sb;
+    // 🔴 让**窗口**走布局，不是让面板视图走：根视图的 frame 由窗口这一层更新，
+    //    只对面板视图 `layoutIfNeeded` 的话它自己的 bounds 还是旧尺寸。
+    [_window setNeedsLayout];
+    [_window layoutIfNeeded];
+}
+
+/// 窗口只占卡片矩形（＝桌面其余区域的事件不再经过我们）。
+/// 🔴 这是稳态必须的形态：窗口盖住的地方就是死区，`pointInside:` 救不回来（真机已证）。
+- (void)tightenWindowToCard {
+    if (!_window || !_panel) return;
+    CGRect card = [_panel cardScreenRect];
+    if (CGRectGetWidth(card) < 1 || CGRectGetHeight(card) < 1) return;
+    // 取整只影响窗口原点；卡片 frame 会按「屏幕矩形 − 窗口原点」重算，视觉位置分毫不动。
+    _window.frame = CGRectIntegral(card);
+    [_window setNeedsLayout];
+    [_window layoutIfNeeded];
 }
 
 - (BOOL)isOpen { return _open; }
@@ -696,14 +838,27 @@ static void QPDismissControlCenterIfPresented(void) {
     //    还是旧值，会被误判成「配置没被读」。
     [[QPConfig shared] reload];
     QPAnchor resolved = QPResolveAnchor(anchor, [QPConfig shared]);
-    [_panel refreshWithConfig:[QPConfig shared] anchor:resolved];
 
     UIWindowScene *scene = QPActiveWindowScene();
     _previousKeyWindow = scene.keyWindow;   // 收起时要还回去，否则桌面 App 收不到后续事件
 
+    // 🔴 顺序不能换：铺满 → 可见 → 量安全区 → 布局 → 播动画 → 收成卡片大小。
+    //    安全区只有「铺满且可见」的窗口才报真值；而动画期间窗口必须铺满，
+    //    否则卡片往外滑的那一截会被窗口边界裁掉。稳态再收回卡片大小。
+    [self expandWindowToScreen];
     _window.hidden = NO;
     [_window makeKeyAndVisible];
-    [_panel presentAnimated];
+    [_panel syncScreenMetrics];
+    // 再铺一次：`screenBounds` 刚被刷新过，建窗之后转过屏的话上一次铺的是旧矩形。
+    [self expandWindowToScreen];
+    [_panel refreshWithConfig:[QPConfig shared] anchor:resolved];
+
+    __weak typeof(self) weakSelf = self;
+    [_panel presentAnimatedWithCompletion:^{
+        QPQuickPanel *s = weakSelf;
+        if (s) [s tightenWindowToCard];
+    }];
+
     _open = YES;
     // 只有 top 锚点才需要压控制中心：底部那条本来就由 Home 条接管，不碰控制中心。
     if (resolved == QPAnchorTop) {
@@ -711,11 +866,12 @@ static void QPDismissControlCenterIfPresented(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ QPDismissControlCenterIfPresented(); });
     }
-    QPLog(@"[panel] 已展开 anchor=%@（请求=%@）cols=%ld buttons=%lu pop=%@/%.2fs prevKey=%@",
+    QPLog(@"[panel] 已展开 anchor=%@（请求=%@）cols=%ld buttons=%lu pop=%@/%.2fs card=%@ prevKey=%@",
           QPAnchorName(resolved), QPAnchorName(anchor),
           (long)[_panel effectiveColumns],
           (unsigned long)[QPConfig shared].effectiveButtons.count,
           [QPConfig shared].popStyle, [QPConfig shared].popDuration,
+          NSStringFromCGRect([_panel cardScreenRect]),
           _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"(nil)");
     return YES;
 }
@@ -723,11 +879,14 @@ static void QPDismissControlCenterIfPresented(void) {
 - (void)hide {
     if (!_open) return;
     _open = NO;
+    // 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
+    [self expandWindowToScreen];
     __weak typeof(self) weakSelf = self;
     [_panel dismissAnimatedWithCompletion:^{
         QPQuickPanel *s = weakSelf;
         if (!s) return;
         s->_window.hidden = YES;
+        [s tightenWindowToCard];      // 下次展开会再铺满，稳态一律是「只盖卡片」
         if (s->_previousKeyWindow) [s->_previousKeyWindow makeKeyWindow];
         QPLog(@"[panel] 已收起");
     }];
