@@ -184,6 +184,31 @@ static NSArray<NSString *> *QPIconNames(void) {
 
 #pragma mark - 快捷指令选择
 
+/// 读不到库时的「现场快照」页。只读文本、可选中复制 —— 不写日志文件，
+//  用户截图或复制一段就够定位，不用翻 qp.log。
+@interface QPShortcutDiagViewController : UIViewController
+@end
+
+@implementation QPShortcutDiagViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"读取诊断";
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.editable = NO;
+    tv.selectable = YES;           // 让用户能全选复制
+    tv.alwaysBounceVertical = YES;
+    tv.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    tv.textContainerInset = UIEdgeInsetsMake(16, 16, 24, 16);
+    tv.text = [QPShortcutCatalog diagnosticsText];
+    [self.view addSubview:tv];
+}
+
+@end
+
 @interface QPShortcutPickerViewController : UITableViewController
 @property (nonatomic, copy) NSArray<QPShortcutItem *> *items;
 @property (nonatomic, copy) void (^onPick)(QPShortcutItem *item);
@@ -206,8 +231,9 @@ static NSArray<NSString *> *QPIconNames(void) {
         UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 116)];
         UILabel *tip = [[UILabel alloc] initWithFrame:CGRectInset(footer.bounds, 20, 12)];
         tip.text = why.length
-            ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。可以用下面第一行手动填名称。", why]
-            : @"读不到快捷指令库。可以用下面第一行手动填名称。";
+            ? [NSString stringWithFormat:@"读不到快捷指令库（%@）。\n可以用「手动输入名称」直接用；"
+                                         "要看是哪种原因，点「读取诊断」。", why]
+            : @"读不到快捷指令库。可以用「手动输入名称」直接用，或点「读取诊断」看原因。";
         tip.numberOfLines = 0;
         tip.font = [UIFont systemFontOfSize:13];
         tip.textColor = [UIColor secondaryLabelColor];
@@ -222,7 +248,9 @@ static NSArray<NSString *> *QPIconNames(void) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 1 : (NSInteger)self.items.count;
+    // 🔴 第 0 组：永远有「手动输入名称」；读不到库时再多一行「读取诊断」。
+    //    读到了就不给诊断行 —— 那时它只会分散注意力。
+    return section == 0 ? (self.items.count ? 1 : 2) : (NSInteger)self.items.count;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
@@ -233,15 +261,21 @@ static NSArray<NSString *> *QPIconNames(void) {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     c.detailTextLabel.font = [UIFont systemFontOfSize:11];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 
     if (ip.section == 0) {
-        c.textLabel.text = @"手动输入名称…";
-        c.detailTextLabel.text = @"库读不到、或名字不在列表里时用它";
-        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (ip.row == 0) {
+            c.textLabel.text = @"手动输入名称…";
+            c.detailTextLabel.text = @"库读不到、或名字不在列表里时用它";
+        } else {
+            c.textLabel.text = @"读取诊断…";
+            c.detailTextLabel.text = @"看是哪种原因读不到（可复制）";
+        }
         return c;
     }
 
     QPShortcutItem *it = self.items[(NSUInteger)ip.row];
+    c.accessoryType = UITableViewCellAccessoryNone;
     c.textLabel.text = it.name;
     c.detailTextLabel.text = it.identifier.length ? it.identifier : @"(没有 identifier，只能按名字跑)";
     return c;
@@ -251,6 +285,11 @@ static NSArray<NSString *> *QPIconNames(void) {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
     if (ip.section == 0) {
+        if (ip.row == 1) {
+            [self.navigationController pushViewController:[[QPShortcutDiagViewController alloc] init]
+                                                 animated:YES];
+            return;
+        }
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"快捷指令名称"
                                                                   message:@"填「快捷指令」App 里显示的完整名字"
                                                            preferredStyle:UIAlertControllerStyleAlert];

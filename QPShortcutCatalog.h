@@ -22,6 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 界面直接显示它：读不到库有四种原因（库没装 / 没读权限 / 表结构不认 / 表里没行），
 /// 分清是哪一种，比「读不到」三个字有用。
 + (nullable NSString *)lastStatus;
+/// 现场快照（只显示在设置页，不写日志文件）：进程 / libsqlite3 / 目录能否列 /
+/// 每个候选的 errno 与 sqlite rc / 认到的表与列 / 偏好域键名。
++ (NSString *)diagnosticsText;
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback;
 @end
 

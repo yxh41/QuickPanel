@@ -1,6 +1,10 @@
 #import "QPShortcutCatalog.h"
 #import <dlfcn.h>
 #import <string.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <CoreFoundation/CoreFoundation.h>
 
 // 🔴 这版**不碰 WorkflowKit**。
 //    原因：v0.0.16 在 SpringBoard 里 dlopen WorkflowKit 后调 WFDatabase，
@@ -133,6 +137,26 @@ static NSArray<NSString *> *QPShortcutQueryStrings(QPSQLite3 *db, NSString *sql,
 }
 
 #pragma mark - 库路径
+
+// 🔴 不用 fileExistsAtPath 判「文件在不在」：它把「不存在」和「没权限」**都变成 NO**，
+//    正好把我们要区分的两种病糊成一种。直接 open() 拿 errno 才有分辨力。
+static int QPShortcutOpenErrno(NSString *path) {
+    const char *p = path.fileSystemRepresentation;
+    if (!p) return EINVAL;
+    int fd = open(p, O_RDONLY);
+    if (fd >= 0) { close(fd); return 0; }
+    return errno;
+}
+
+static NSString *QPShortcutErrnoText(int e) {
+    switch (e) {
+        case 0:      return @"可读";
+        case ENOENT: return @"文件不存在(ENOENT=2)";
+        case EACCES: return @"没读权限(EACCES=13)";
+        case EPERM:  return @"被沙箱拒绝(EPERM=1)";
+        default:     return [NSString stringWithFormat:@"errno=%d", e];
+    }
+}
 
 static NSArray<NSString *> *QPShortcutDBPaths(void) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
@@ -297,6 +321,20 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **re
 @implementation QPShortcutItem
 @end
 
+// 探测某个偏好域里有哪些键。用来看「不读文件还有没有别的数据源」——
+// 文件读不到时，这条比继续猜路径有用。
+static NSString *QPShortcutPrefKeys(NSString *domain) {
+    CFArrayRef keys = CFPreferencesCopyKeyList((__bridge CFStringRef)domain,
+                                               kCFPreferencesCurrentUser,
+                                               kCFPreferencesAnyHost);
+    if (!keys) return @"读不到（域不存在或被拒）";
+    NSArray<NSString *> *arr = (__bridge_transfer NSArray *)keys;
+    NSArray<NSString *> *sorted = [arr sortedArrayUsingSelector:@selector(compare:)];
+    if (sorted.count > 24) sorted = [sorted subarrayWithRange:NSMakeRange(0, 24)];
+    return [NSString stringWithFormat:@"%lu 键：%@",
+            (unsigned long)arr.count, [sorted componentsJoinedByString:@", "]];
+}
+
 // 上一次读库的结论（给设置页一句话说清病因）。不带任何日志，只在内存里留一句。
 // ⚠️ 放在 @implementation **外面**：写在里面 clang 也认，但容易被后来的人当成实例状态。
 static NSString *gQPShortcutStatus = nil;
@@ -315,8 +353,15 @@ static NSString *gQPShortcutStatus = nil;
     BOOL existed = NO;
 
     for (NSString *path in paths) {
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
+        int e = QPShortcutOpenErrno(path);
+        if (e == ENOENT) continue;
         existed = YES;
+        if (e != 0) {
+            // 文件在、但打不开 ⇒ 就是权限（沙箱）问题，别再拿它去开 sqlite 浪费一轮。
+            [reasons addObject:[NSString stringWithFormat:@"%@ %@",
+                                path.lastPathComponent, QPShortcutErrnoText(e)]];
+            continue;
+        }
         NSString *reason = nil;
         NSArray<QPShortcutItem *> *list = QPShortcutReadDB(path, &reason);
         if (list.count) return list;
@@ -335,6 +380,85 @@ static NSString *gQPShortcutStatus = nil;
 
 + (nullable NSString *)lastStatus {
     return gQPShortcutStatus;
+}
+
+/// 现场快照（只给人看，不写任何日志文件）。用户截一张图 = 一次完整现场：
+/// 进程是谁、libsqlite3 在不在、目录能不能列、每个候选的 errno/sqlite rc、
+/// 认到哪张表哪两列、偏好域里有哪些键。
++ (NSString *)diagnosticsText {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+
+    [lines addObject:@"【环境】"];
+    [lines addObject:[NSString stringWithFormat:@"进程：%@", NSProcessInfo.processInfo.processName]];
+    [lines addObject:[NSString stringWithFormat:@"libsqlite3：%@",
+                      QPShortcutLoadSQLite() ? @"已加载" : @"加载失败"]];
+
+    [lines addObject:@""];
+    [lines addObject:@"【库目录】"];
+    NSString *dir = @"/var/mobile/Library/Shortcuts";
+    NSError *err = nil;
+    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:&err];
+    if (names) {
+        NSArray<NSString *> *sorted = [names sortedArrayUsingSelector:@selector(compare:)];
+        if (sorted.count > 20) sorted = [sorted subarrayWithRange:NSMakeRange(0, 20)];
+        [lines addObject:[NSString stringWithFormat:@"%@：可列，%lu 项", dir, (unsigned long)names.count]];
+        [lines addObject:[NSString stringWithFormat:@"  %@", [sorted componentsJoinedByString:@", "]]];
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"%@：不可列（%@）",
+                          dir, err.localizedDescription ?: @"未知"]];
+    }
+    [lines addObject:[NSString stringWithFormat:@"  直接 open 该目录判断：%@",
+                      QPShortcutErrnoText(QPShortcutOpenErrno(dir))]];
+
+    [lines addObject:@""];
+    [lines addObject:@"【候选库文件】"];
+    for (NSString *p in QPShortcutDBPaths()) {
+        int e = QPShortcutOpenErrno(p);
+        NSMutableString *ln = [NSMutableString stringWithFormat:@"· %@：%@",
+                               p.lastPathComponent, QPShortcutErrnoText(e)];
+        if (e == 0 && QPOpenV2) {
+            QPSQLite3 *db = NULL;
+            int rc1 = QPOpenV2(p.UTF8String, &db, QPSQLiteOpenReadOnly, NULL);
+            int rc2 = 0;
+            if (rc1 != 0 || !db) {
+                if (db && QPClose) { QPClose(db); db = NULL; }
+                rc2 = QPOpenV2(p.UTF8String, &db, QPSQLiteOpenReadWrite, NULL);
+            }
+            [ln appendFormat:@"；sqlite 只读 rc=%d 读写 rc=%d", rc1, rc2];
+            if (db) {
+                NSDictionary *info = QPShortcutFindTable(db);
+                if (info) {
+                    [ln appendFormat:@"；认到表 %@ / 名字列 %@ / 标识列 %@",
+                     info[@"table"], info[@"name"], info[@"id"]];
+                    NSUInteger n = QPShortcutReadDB(p, NULL).count;
+                    [ln appendFormat:@"；读出 %lu 条", (unsigned long)n];
+                } else {
+                    NSArray<NSString *> *tables =
+                        QPShortcutQueryStrings(db, @"SELECT name FROM sqlite_master WHERE type='table'", 0);
+                    NSArray<NSString *> *shown = tables.count > 24
+                        ? [tables subarrayWithRange:NSMakeRange(0, 24)] : tables;
+                    [ln appendFormat:@"；没认到表（共 %lu 张：%@）",
+                     (unsigned long)tables.count, [shown componentsJoinedByString:@","]];
+                }
+                if (db && QPClose) QPClose(db);
+            }
+        }
+        [lines addObject:ln];
+    }
+
+    [lines addObject:@""];
+    [lines addObject:@"【结论】"];
+    NSUInteger got = [self installedShortcuts].count;
+    NSString *why = got ? @"读到了" : (gQPShortcutStatus.length ? gQPShortcutStatus : @"没有原因（异常）");
+    [lines addObject:[NSString stringWithFormat:@"列出 %lu 条；%@", (unsigned long)got, why]];
+
+    [lines addObject:@""];
+    [lines addObject:@"【偏好域（备选数据源）】"];
+    for (NSString *domain in @[@"com.apple.shortcuts", @"group.com.apple.shortcuts", @"com.apple.siri"]) {
+        [lines addObject:[NSString stringWithFormat:@"%@ → %@", domain, QPShortcutPrefKeys(domain)]];
+    }
+
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 + (NSString *)resolvedNameForIdentifier:(NSString *)identifier fallback:(NSString *)fallback {
