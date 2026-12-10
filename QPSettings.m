@@ -2,6 +2,7 @@
 #import "QPStore.h"
 #import "QPConfig.h"
 #import "QPTriggerZoneViewController.h"
+#import "QPShortcutCatalog.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -181,6 +182,56 @@ static NSArray<NSString *> *QPIconNames(void) {
 
 @end
 
+#pragma mark - 快捷指令选择
+
+@interface QPShortcutPickerViewController : UITableViewController
+@property (nonatomic, copy) NSArray<QPShortcutItem *> *items;
+@property (nonatomic, copy) void (^onPick)(QPShortcutItem *item);
+@end
+
+@implementation QPShortcutPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"选快捷指令";
+    self.items = [QPShortcutCatalog installedShortcuts];
+
+    if (!self.items.count) {
+        // 🔴 读不到就说读不到，别静默给个空表让用户以为自己没有快捷指令。
+        UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(20, 12, self.view.bounds.size.width - 40, 70)];
+        tip.text = @"读不到快捷指令库。请确认快捷指令 App 已安装，或直接在「值」里手填名称。";
+        tip.numberOfLines = 0;
+        tip.font = [UIFont systemFontOfSize:14];
+        tip.textColor = [UIColor secondaryLabelColor];
+        self.tableView.tableFooterView = tip;
+    } else {
+        self.tableView.tableFooterView = nil;
+    }
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.items.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    QPShortcutItem *it = self.items[(NSUInteger)ip.row];
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.text = it.name;
+    c.detailTextLabel.text = it.identifier.length ? it.identifier : @"(没有 identifier，只能按名字跑)";
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.detailTextLabel.font = [UIFont systemFontOfSize:11];
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    QPShortcutItem *it = self.items[(NSUInteger)ip.row];
+    if (self.onPick) self.onPick(it);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
 #pragma mark - 按钮编辑
 
 @interface QPButtonEditorViewController : UITableViewController
@@ -212,7 +263,9 @@ static NSArray<NSString *> *QPIconNames(void) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 4 : 3;
+    if (section != 0) return 3;
+    NSString *action = QPStr([self button], @"action", @"");
+    return [action isEqualToString:@"shortcut"] ? 5 : 4;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
@@ -272,6 +325,12 @@ static NSArray<NSString *> *QPIconNames(void) {
     NSMutableDictionary *b = [self button];
     if (!key || !b) return;
     b[key] = tf.text ?: @"";
+    // 手改名字就不再代表那个选中的快捷指令了，ID 必须跟着失效，
+    // 否则执行时会用旧 ID 反查到另一个名字，用户完全看不出为什么跑错。
+    if ([key isEqualToString:@"value"] &&
+        [QPStr(b, @"action", @"") isEqualToString:@"shortcut"]) {
+        [b removeObjectForKey:@"shortcutID"];
+    }
     [self commitAndRefresh];
 }
 
@@ -288,10 +347,15 @@ static NSArray<NSString *> *QPIconNames(void) {
                 return [self disclosureCellWithTitle:@"图标" detail:QPStr(b, @"symbol", @"(未设置)")];
             case 2:
                 return [self disclosureCellWithTitle:@"动作" detail:QPActionTitle(action)];
-            default:
+            case 3:
                 return [self textFieldCellWithTitle:@"值" key:@"value"
                                         placeholder:QPActionNeedsValue(action) ? @"bundleId 或 URL" : @""
                                             enabled:QPActionNeedsValue(action)];
+            default: {   // case 4: 只有 shortcut 才有这一行
+                NSString *sid = QPStr(b, @"shortcutID", @"");
+                NSString *detail = sid.length ? QPStr(b, @"value", @"(已选，未记下名字)") : @"未选择";
+                return [self disclosureCellWithTitle:@"从已安装快捷指令中选择" detail:detail];
+            }
         }
     }
 
@@ -340,6 +404,20 @@ static NSArray<NSString *> *QPIconNames(void) {
                 NSString *aid = QPActionIDs()[(NSUInteger)idx];
                 s.button[@"action"] = aid;
                 if (!QPActionNeedsValue(aid)) s.button[@"value"] = @"";
+                // 换了动作就别留着旧快捷指令 ID：它已经不属于这个按钮了。
+                if (![aid isEqualToString:@"shortcut"]) [s.button removeObjectForKey:@"shortcutID"];
+                [s commitAndRefresh];
+            };
+            [self.navigationController pushViewController:vc animated:YES];
+        } else if (ip.row == 4 && [QPStr(b, @"action", @"") isEqualToString:@"shortcut"]) {
+            QPShortcutPickerViewController *vc =
+                [[QPShortcutPickerViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            __weak typeof(self) ws = self;
+            vc.onPick = ^(QPShortcutItem *item) {
+                QPButtonEditorViewController *s = ws;
+                if (!s) return;
+                s.button[@"value"] = item.name ?: @"";
+                s.button[@"shortcutID"] = item.identifier ?: @"";
                 [s commitAndRefresh];
             };
             [self.navigationController pushViewController:vc animated:YES];

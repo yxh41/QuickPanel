@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.15"
+#define QP_VERSION "0.0.16"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -33,6 +33,9 @@ void QPLogSessionBegin(void);
 @property (nonatomic, copy) NSString *symbol;   // SF Symbol 名；空则用首字母兜底
 @property (nonatomic, copy) NSString *action;   // app / url / shortcut / respring / lock / flashlight / menu
 @property (nonatomic, copy) NSString *value;    // bundleId、URL、指令名等
+// 快捷指令选择器选出来的 workflow identifier。执行时先用它解析当前名字，
+// 读不到库再回落到 value —— 这样用户改了指令名也不至于立刻失效。
+@property (nonatomic, copy, nullable) NSString *shortcutID;
 // 子菜单：action = menu 时，点开显示这些子按钮（每项结构与主按钮相同，可再嵌套一层）。
 @property (nonatomic, copy) NSArray<QPButton *> *items;
 + (instancetype)buttonWithTitle:(NSString *)title

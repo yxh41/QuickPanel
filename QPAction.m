@@ -1,4 +1,5 @@
 #import "QPAction.h"
+#import "QPShortcutCatalog.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
@@ -146,7 +147,13 @@ static BOOL QPOpenApp(NSString *bundleID) {
     // 快捷指令：不链 WorkflowKit（SDK stub 坑），走 Shortcuts 的 URL scheme。
     // 🔴 name 必须 percent-encode：中文/空格/& 直接拼进去会被截成另一个动作名。
     if ([action isEqualToString:@"shortcut"]) {
+        // 选择器存了 ID 时，每次执行都用 ID 反查当前名字；用户改了快捷指令名也不用回来改配置。
+        // 查不到（快捷指令被删 / 库读不到）才回落到保存时的名字，走原有 URL scheme。
         NSString *name = value;
+        if (b.shortcutID.length) {
+            NSString *resolved = [QPShortcutCatalog resolvedNameForIdentifier:b.shortcutID fallback:value];
+            if (resolved.length) name = resolved;
+        }
         if (!name.length) {
             QPFailFeedback();
             return NO;

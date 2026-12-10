@@ -74,6 +74,10 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
         NSString *symbol = [bd[@"symbol"] isKindOfClass:[NSString class]] ? bd[@"symbol"] : @"";
         NSString *value  = [bd[@"value"] isKindOfClass:[NSString class]] ? bd[@"value"] : @"";
         QPButton *b = [QPButton buttonWithTitle:title symbol:symbol action:action value:value];
+        if ([bd[@"shortcutID"] isKindOfClass:[NSString class]]) {
+            NSString *sid = (NSString *)bd[@"shortcutID"];
+            if (sid.length) b.shortcutID = sid;
+        }
         id sub = bd[@"items"];
         if (depth < 1 && [sub isKindOfClass:[NSArray class]]) {
             NSArray<QPButton *> *items = QPParseButtons(sub, depth + 1);
