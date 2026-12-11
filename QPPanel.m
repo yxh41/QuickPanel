@@ -3,6 +3,7 @@
 #import "QPAction.h"
 #import "QPStore.h"
 #import "QPSettings.h"
+#import "QPAppIcon.h"
 
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
@@ -140,15 +141,13 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 - (void)configureWithButton:(QPButton *)b {
     _titleLabel.text = b.title;
-    UIImage *img = nil;
-    if (b.symbol.length) {
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightMedium];
-        img = [UIImage systemImageNamed:b.symbol withConfiguration:cfg];
-    }
+    // 🔴 图标只有一条解析路：手配的符号 > App 自己的图标 > nil（首字母兜底）。
+    //    面板和设置页共用 `QPResolvedButtonIcon`，两处各写一遍就会出现
+    //    「列表里是相机图标、面板上是个通用方块」。
+    UIImage *img = QPResolvedButtonIcon(b, 24.0);
     _iconView.image = img;
     _iconView.hidden = (img == nil);
-    // 图标名写错时别让格子变成一块空白：退回首字母。
+    // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
 

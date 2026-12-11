@@ -6,6 +6,62 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
+## 「打开 App」的图标就是那个 App 自己的图标（v0.0.31）
+
+以前配一个「打开 App」的按钮还得自己去图标页挑一个 SF Symbol —— 挑近了叫「像相机」，
+挑不准就是个通用方块。系统本来就有那张图，没有必要让用户猜。
+
+现在：**`action = app` 且 `symbol` 为空 ⇒ 用那个 bundleId 的 App 图标**。
+
+### 优先顺序只有一条
+
+| 情况 | 显示 |
+|---|---|
+| `symbol` 非空 | 用它（用户在图标页手选过，就是他的选择，不许替他改） |
+| `symbol` 为空 + 能取到 App 图标 | **App 自己的彩色图标** |
+| `symbol` 为空 + 取不到 | 退回符号兜底 / 首字母（见下），并照实说取不到 |
+
+图标页第一行是「自动 · 用 App 自己的图标」—— 它把符号字段清空。
+没有这一行，用户手选过一次之后就**永远回不到自动**了。
+「打开 App」类的模板（相机 / 计算器 / 自定义 App）的 symbol 也一并清空，
+所以新添加的按钮一落地就是真实图标。
+
+### 取图标：四条候选 + 签名校验，不赌单条
+
+私有入口在哪个系统版本上消失、参数被改成什么样，没法断言。所以写四条，逐条试：
+
+1. `UIImage +_applicationIconImageForBundleIdentifier:format:scale:` —— 一条就给出「已带圆角、尺寸正确」的图；
+2. `LSApplicationProxy -iconForInterfaceStyle:` —— 直接给 UIImage（iOS 13+）；
+3. `LSApplicationProxy -iconDataForVariant:` —— 给的是图片数据，自己 `imageWithData:`；
+4. `LSApplicationProxy -iconDataForVariant:withOptions:` —— 同上，另一个形状。
+
+**发消息之前先看签名**（`method_getTypeEncoding` 压成「只留类型字符」再比对）：
+
+```objc
+// 例：@24@0:8i16 ⇒ "@@:i"；@40@0:8@"NSString"16i24d32 ⇒ "@@:@id"
+if (sig.length != 4 || ![sig hasPrefix:@"@@:"] || !QPIsIntegerCode([sig characterAtIndex:3])) return NO;
+```
+
+🔴 为什么要这么麻烦：**猜错参数形状的代价不是异常，是 SIGSEGV** —— `@try` 兜不住，
+SpringBoard 当场没了。所以判得死板一点：形状不认识就当这条路不存在，宁可不取图标。
+`@try/@catch` 只兜「LaunchServices 抛异常」这一类，兜不了崩溃，两者不能互相替代。
+
+### 取不到时说什么
+
+- 面板格子：退回符号；符号也没有 ⇒ 显示标题首字母（和以前一致）。
+- 设置页列表：退回 `app.fill`。**不许留一个空徽章** —— 空徽章看起来像页面坏了。
+- 编辑页「图标」行：三种状态各一句话，不能混成一句 ——
+  `手动：xxx` / `自动 · 用 App 自己的图标` / `自动取不到：这个 App 的值对吗？`。
+  最后那句是给「bundleId 抄错了」这种情况的，用户看到它才知道该去查哪。
+- 每个 bundleId 每个进程只写一行日志：分清是「没走进这条路」还是「走到了但取不到」。
+
+### 两个实现细节
+
+- **缓存连"取不到"一起存**（`NSNull` 占位）：不然列表每刷新一次就再试四条私有路径一遍。
+- **彩色原图不能被染色**。App 图标套上模板色就是一块单色剪影，所以取到时一律
+  `imageWithRenderingMode:AlwaysOriginal`，徽章底色同时清空、图标铺满 30pt（圆角跟着徽章走）。
+  符号图反过来：它是模板渲染，必须走淡底 + 同色字形那一套。**两种渲染不能混进同一个字段。**
+
 ## 设置页统一了长相（v0.0.30）
 
 设置页原来每一行都是裸文字：标题 + 一行灰色副标题，靠 `UITableViewCellStyleSubtitle`

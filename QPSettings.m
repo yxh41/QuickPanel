@@ -5,6 +5,7 @@
 #import "QPShortcutCatalog.h"
 #import "QPShortcutRunner.h"
 #import "QPVolumeKeyTrigger.h"
+#import "QPAppIcon.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -77,16 +78,19 @@ static BOOL QPActionNeedsValue(NSString *aid) {
 }
 
 static NSArray<NSDictionary *> *QPButtonTemplates(void) {
+    // 🔴 「打开 App」类模板的 symbol 一律留空 = 自动用 App 自己的图标。
+    //    以前这里写 `camera.fill` / `square.grid.2x2`，看着挺像回事，但用户添加完
+    //    看到的还是通用符号 —— 手挑图标那一步根本不该存在。
     return @[
         @{ @"title": @"锁屏",     @"symbol": @"lock.fill",         @"action": @"lock",       @"value": @"" },
         @{ @"title": @"手电筒",   @"symbol": @"flashlight.on.fill", @"action": @"flashlight", @"value": @"" },
-        @{ @"title": @"相机",     @"symbol": @"camera.fill",       @"action": @"app",        @"value": @"com.apple.camera" },
-        @{ @"title": @"计算器",   @"symbol": @"square.grid.2x2",   @"action": @"app",        @"value": @"com.apple.calculator" },
+        @{ @"title": @"相机",     @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.camera" },
+        @{ @"title": @"计算器",   @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.calculator" },
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
         @{ @"title": @"快捷指令",   @"symbol": @"bolt.fill",        @"action": @"shortcut",   @"value": @"" },
         @{ @"title": @"子菜单",     @"symbol": @"list.bullet",      @"action": @"menu",       @"value": @"" },
-        @{ @"title": @"自定义 App", @"symbol": @"app.fill",        @"action": @"app",        @"value": @"" },
+        @{ @"title": @"自定义 App", @"symbol": @"",                @"action": @"app",        @"value": @"" },
         @{ @"title": @"自定义 URL", @"symbol": @"link",            @"action": @"url",        @"value": @"" },
     ];
 }
@@ -175,6 +179,8 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
 @property (nonatomic, copy) NSString *cellTitle;
 @property (nonatomic, copy) NSString *cellDetail;
 - (void)applySymbols:(NSArray<NSString *> *)symbols tint:(UIColor *)tint;
+/// App 图标这类**彩色原图**：不做淡色底、不染色、铺满整个徽章（图标自带圆角）。
+- (void)applyImage:(UIImage *)image;
 @end
 
 @implementation QPSettingCell {
@@ -182,6 +188,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     UIImageView *_glyph;
     UILabel *_title;
     UILabel *_detail;
+    BOOL _bleed;             // YES = 整图铺满（App 图标），NO = 淡色底上的字形
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
@@ -195,6 +202,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
         _badge.layer.cornerRadius = 8.0;
         // 圆角曲线：SDK 里叫 `kCACornerCurveContinuous`（不是 kCALayer…，写错直接编译不过）。
         _badge.layer.cornerCurve = kCACornerCurveContinuous;
+        _badge.clipsToBounds = YES;        // App 图标铺满时也要跟着圆角走
         _badge.userInteractionEnabled = NO;
         [self.contentView addSubview:_badge];
 
@@ -233,6 +241,17 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     _glyph.tintColor = t;
     _badge.backgroundColor = [t colorWithAlphaComponent:0.15];
     _badge.hidden = (img == nil);          // symbols 传 nil = 这一行是纯文字
+    _bleed = NO;
+    [self setNeedsLayout];
+}
+
+- (void)applyImage:(UIImage *)image {
+    if (!image) return;                    // 取不到就保持原有的符号徽章，不留空
+    _glyph.image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    _glyph.tintColor = nil;                // 彩色原图不能染色，染了就是一块单色剪影
+    _badge.backgroundColor = [UIColor clearColor];
+    _badge.hidden = NO;
+    _bleed = YES;
     [self setNeedsLayout];
 }
 
@@ -257,7 +276,10 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     CGFloat x = QPCellPad;
     if (!_badge.hidden) {
         _badge.frame = CGRectMake(x, round((h - QPCellBadge) / 2.0), QPCellBadge, QPCellBadge);
-        _glyph.frame = CGRectMake(7.0, 7.0, QPCellBadge - 14.0, QPCellBadge - 14.0);
+        // 整图模式铺满（App 图标自带圆角），符号模式留 7pt 内边距（15pt 字形）。
+        CGFloat inset = _bleed ? 0.0 : 7.0;
+        _glyph.frame = CGRectMake(inset, inset,
+                                  QPCellBadge - inset * 2.0, QPCellBadge - inset * 2.0);
         x += QPCellBadge + QPCellGap;
     }
     // 🔴 留给 accessory（开关/滑块/勾/箭头）的宽度到底有没有从 contentView 里扣掉，
@@ -338,6 +360,9 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 ///    错位的图标会指到别的行上，比没有图标糟得多。
 @property (nonatomic, copy) NSArray<NSString *> *details;
 @property (nonatomic, copy) NSArray<NSString *> *symbols;
+/// 可选：已经是**图**的图标（App 图标没法用符号名表达）。与 items 一一对应，
+/// 元素是 UIImage 或 NSNull（占位 = 这行没有图，回去看 symbols）。
+@property (nonatomic, copy) NSArray *images;
 /// 徽章 / 勾的颜色。默认蓝。
 @property (nonatomic, strong) UIColor *tint;
 - (instancetype)initWithTitle:(NSString *)title items:(NSArray<NSString *> *)items selected:(NSInteger)selected;
@@ -371,8 +396,15 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
     }
     NSString *title = self.items[row];
     NSString *detail = (row < self.details.count) ? self.details[row] : nil;
-    NSArray<NSString *> *syms = (row < self.symbols.count) ? @[ self.symbols[row] ] : nil;
+    id img = (row < self.images.count) ? self.images[row] : nil;
+    NSArray<NSString *> *syms = nil;
+    if ([img isKindOfClass:[UIImage class]]) {
+        syms = nil;                     // 有真图就不给符号名，否则徽章会先画一个圆圈再被盖掉
+    } else if (row < self.symbols.count) {
+        syms = @[ self.symbols[row] ];
+    }
     QPSettingCell *c = QPMakeCell(syms, self.tint, title, detail, NO, YES);
+    if ([img isKindOfClass:[UIImage class]]) [c applyImage:(UIImage *)img];
     c.accessoryType = (ip.row == self.selectedIndex) ? UITableViewCellAccessoryCheckmark
                                                      : UITableViewCellAccessoryNone;
     return c;
@@ -412,25 +444,38 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)QPIconNames().count;
+    // 第 0 行是「自动」：符号字段清空 ⇒ 「打开 App」用它自己的图标。
+    return (NSInteger)QPIconNames().count + 1;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    NSString *name = QPIconNames()[(NSUInteger)ip.row];
+    c.tintColor = QPTintLook();
+
+    if (ip.row == 0) {
+        // 🔴 这一行不是"再一个图标"，而是**取消手选**：值为空串，和「没配」是同一件事。
+        //    没有它，用户配了符号之后就没有任何回到「自动」的入口了。
+        c.textLabel.text = @"自动 · 用 App 自己的图标";
+        c.imageView.image = QPSymbolFirst(@[ @"wand.and.stars", @"sparkles" ], 20.0);
+        c.imageView.tintColor = [UIColor labelColor];
+        c.accessoryType = (self.current.length == 0) ? UITableViewCellAccessoryCheckmark
+                                                     : UITableViewCellAccessoryNone;
+        return c;
+    }
+
+    NSString *name = QPIconNames()[(NSUInteger)ip.row - 1];
     c.textLabel.text = name;
     // 20pt：既看得出是什么图形，又不至于挤成一团（名字本身也要看得清）。
     c.imageView.image = QPSymbolFirst(@[ name ], 20.0);
     c.imageView.tintColor = [UIColor labelColor];
-    BOOL on = [name isEqualToString:self.current];
-    c.accessoryType = on ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    c.tintColor = QPTintLook();
+    c.accessoryType = [name isEqualToString:self.current] ? UITableViewCellAccessoryCheckmark
+                                                          : UITableViewCellAccessoryNone;
     return c;
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    self.current = QPIconNames()[(NSUInteger)ip.row];
+    self.current = (ip.row == 0) ? @"" : QPIconNames()[(NSUInteger)ip.row - 1];
     [tv reloadData];
     if (self.onPick) self.onPick(self.current);
     [self.navigationController popViewControllerAnimated:YES];
@@ -864,6 +909,12 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        // 这一句是「自动图标」唯一的说明位：图标页第一行「自动」把它讲清楚太远了，
+        // 用户改动作时就得知道「不用挑图标」。
+        return @"「打开 App」这一类不填图标就用 App 自己的图标；想换回符号图标，去图标页选一个"
+               @"（第一行「自动」= 清空符号、改回跟随 App）。";
+    }
     if (section == [self itemsSection] && [self showsItemsSection]) {
         return @"点一行编辑子项；子项只能一层（子项里不能再套子项）。改完不用 respring，下次拉出面板就生效。";
     }
@@ -944,8 +995,24 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             case 1: {
                 // 这一行的徽章就是按钮**当前**的图标：改完立刻看见，不用回面板确认。
                 NSString *sym = QPStr(b, @"symbol", @"");
-                return QPMakeCell(@[ sym, @"photo.fill" ], actTint, @"图标",
-                                  sym.length ? sym : @"(未设置，面板上显示首字母)", YES, YES);
+                NSString *bid = QPStr(b, @"value", @"");
+                BOOL isApp = [action isEqualToString:@"app"] && bid.length;
+                UIImage *appIcon = (!sym.length && isApp) ? [QPAppIcon iconForBundleIdentifier:bid] : nil;
+                // 🔴 副标题必须说清「这个图标是哪来的」，三种状态不能混成一句话：
+                //    手选的 / 自动取到的 / 自动但取不到（多半是 bundleId 写错，得让他去查）。
+                NSString *detail = nil;
+                if (sym.length) {
+                    detail = [NSString stringWithFormat:@"手动：%@", sym];
+                } else if (appIcon) {
+                    detail = @"自动 · 用 App 自己的图标";
+                } else if (isApp) {
+                    detail = @"自动取不到：这个 App 的值对吗？";
+                } else {
+                    detail = @"(未设置，面板上显示首字母)";
+                }
+                QPSettingCell *cell = QPMakeCell(@[ sym, @"photo.fill" ], actTint, @"图标", detail, YES, YES);
+                if (appIcon) [cell applyImage:appIcon];
+                return cell;
             }
             case 2:
                 return QPMakeCell(QPSymbolsForAction(action), actTint, @"动作",
@@ -1398,10 +1465,17 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                         ? [NSString stringWithFormat:@"子菜单 · %lu 项", (unsigned long)sub.count]
                         : @"子菜单 · 还没有子项（点开没反应）";
                 }
-                // 徽章直接用按钮**自己**的图标：列表和面板长得一样，改错了一眼能看出来。
+                // 徽章：没手配符号的「打开 App」直接用 App 自己的图标，其余用符号/动作色。
                 NSString *sym = QPStr(b, @"symbol", @"");
-                return QPMakeCell(@[ sym, @"app.fill" ], QPTintForAction(action),
-                                  QPStr(b, @"title", @"(无标题)"), detail, YES, YES);
+                QPSettingCell *cell = QPMakeCell(@[ sym, @"app.fill" ], QPTintForAction(action),
+                                                QPStr(b, @"title", @"(无标题)"), detail, YES, YES);
+                // 🔴 只在 symbol 为空时才接管：用户在图标页手选过符号就是他的选择，
+                //    替他把符号换成 App 图标 = 「配了却不生效」。
+                if (!sym.length && [action isEqualToString:@"app"] && value.length) {
+                    UIImage *icon = [QPAppIcon iconForBundleIdentifier:value];
+                    if (icon) [cell applyImage:icon];     // 取不到就保持 app.fill，不留空
+                }
+                return cell;
             }
             return QPMakeCell(@[ @"plus.circle.fill" ], QPTintAdd(), @"添加按钮",
                               @"从模板里挑一个，再改它的值", NO, YES);
@@ -1584,23 +1658,34 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 
     // 「添加」：给一组模板，避免让用户从空白字典开始填
     // 模板行 = 图标 + 名字 + 「动作 · 值」：挑的时候就看得见它带着什么参数。
+    // 🔴 图标走 `QPResolvedButtonIcon`：相机/计算器这两行会直接显示那两个 App 的真实图标，
+    //    用户在挑模板这一步就能确认「点的是哪个 App」。
     NSArray<NSDictionary *> *tpls = QPButtonTemplates();
     NSMutableArray<NSString *> *titles = [NSMutableArray array];
     NSMutableArray<NSString *> *details = [NSMutableArray array];
     NSMutableArray<NSString *> *syms = [NSMutableArray array];
+    NSMutableArray *imgs = [NSMutableArray array];
     for (NSDictionary *t in tpls) {
         [titles addObject:t[@"title"] ?: @"(无标题)"];
         NSString *v = t[@"value"];
         NSString *d = v.length ? [NSString stringWithFormat:@"%@ · %@", t[@"action"], v]
                                : (t[@"action"] ?: @"");
         [details addObject:d];
-        [syms addObject:t[@"symbol"] ?: @"circle.fill"];
+        [syms addObject:t[@"symbol"] ?: @""];
+        // 🔴 这一列只放**真图**：符号是模板渲染（单色 + 淡底徽章），App 图标是彩色原图（铺满），
+        //    两者不能混进同一个字段 —— 把符号图当原图铺上徽章，会变成一个没有底的黑色剪影。
+        BOOL wantsAppIcon = ([t[@"symbol"] length] == 0 &&
+                             [t[@"action"] isEqualToString:@"app"] &&
+                             [t[@"value"] length] > 0);
+        UIImage *appIcon = wantsAppIcon ? [QPAppIcon iconForBundleIdentifier:t[@"value"]] : nil;
+        [imgs addObject:(appIcon ?: (id)[NSNull null])];
     }
     QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"添加按钮"
                                                                         items:titles
                                                                      selected:-1];
     vc.details = details;
     vc.symbols = syms;
+    vc.images = imgs;
     vc.tint = QPTintAdd();
     __weak typeof(self) ws = self;
     vc.onPick = ^(NSInteger idx) {

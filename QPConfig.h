@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.30"
+#define QP_VERSION "0.0.31"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。

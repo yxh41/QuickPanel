@@ -1,6 +1,6 @@
 Package: com.yxh41.quickpanel
 Name: QuickPanel
-Version: 0.0.30
+Version: 0.0.31
 Architecture: iphoneos-arm64e
 Description: 快捷面板（iOS 16 roothide）：下拉唤出可自定义的功能网格
 Maintainer: yxh41
