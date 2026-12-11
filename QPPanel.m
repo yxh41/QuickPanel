@@ -9,7 +9,10 @@ static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
 static const CGFloat QPInset      = 14.0;
 /// 子菜单返回条的高度。只在「进了子菜单」时占位 —— 根层不占，卡片不多出一块空白。
-static const CGFloat QPMenuHeaderHeight = 38.0;
+/// 44 而不是 38：返回键是个 30pt 的圆，上下各留 7pt 呼吸位，挤在 38 里会贴到卡片边。
+static const CGFloat QPMenuHeaderHeight = 44.0;
+/// 返回圆按钮的直径。**布局和圆角都用它**，各写一个数就会「改了大小、圆角没跟着变」。
+static const CGFloat QPMenuBackSize = 30.0;
 
 #pragma mark - 弹出动画档位
 
@@ -285,17 +288,38 @@ static const CGFloat QPCellIconSide = 30.0;
     [_card addSubview:_menuHeader];
 
     _menuBack = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_menuBack setTitle:@"‹ 返回" forState:UIControlStateNormal];
-    _menuBack.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    // 🔴 返回入口做成「圆形图标按钮 + 居中标题」，而不是一行 `‹ 返回` 文字：
+    //    文字按钮在卡片里会跟标题连成一整条，看着像一行标签；
+    //    圆形按钮有固定形状，标题才能在中间站住，两者一眼分得开。
+    UIImageSymbolConfiguration *backCfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+    [_menuBack setImage:[UIImage systemImageNamed:@"chevron.left" withConfiguration:backCfg]
+               forState:UIControlStateNormal];
+    _menuBack.tintColor = [UIColor labelColor];
+    // 和格子（0.5 白 0.16 透明度）同一套底：颜色写死就会在深色壁纸上看不出边。
+    _menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.14];
+    _menuBack.layer.cornerRadius = QPMenuBackSize / 2.0;
+    _menuBack.layer.cornerCurve = kCACornerCurveContinuous;
+    _menuBack.clipsToBounds = YES;
     [_menuBack addTarget:self action:@selector(handleMenuBack:) forControlEvents:UIControlEventTouchUpInside];
+    // 按下 / 抬起都给一点形变：面板里所有可点元素都会「按下去」，只有这个不动会显得死。
+    [_menuBack addTarget:self action:@selector(handleMenuBackPress:) forControlEvents:UIControlEventTouchDown];
+    [_menuBack addTarget:self action:@selector(handleMenuBackRelease:)
+                forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                                 UIControlEventTouchCancel];
+    // 只有图标没有文字 ⇒ 读屏会念成一串空白。这里只改「念什么」，不碰外观。
+    _menuBack.accessibilityLabel = @"返回";
+    _menuBack.accessibilityHint = @"回到上一层按钮";
     [_menuHeader addSubview:_menuBack];
 
     _menuTitle = [[UILabel alloc] init];
-    _menuTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _menuTitle.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     _menuTitle.textColor = [UIColor labelColor];
-    _menuTitle.textAlignment = NSTextAlignmentLeft;
+    _menuTitle.textAlignment = NSTextAlignmentCenter;
+    _menuTitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    // 名字长（用户自己起的）先缩一点，实在放不下才截断 —— 截断比缩成一团字更清楚。
     _menuTitle.adjustsFontSizeToFitWidth = YES;
-    _menuTitle.minimumScaleFactor = 0.75;
+    _menuTitle.minimumScaleFactor = 0.8;
     [_menuHeader addSubview:_menuTitle];
 
     _menuSep = [[UIView alloc] init];
@@ -376,6 +400,29 @@ static const CGFloat QPCellIconSide = 30.0;
         [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [fb impactOccurred];
     [self popMenu];
+}
+
+/// 返回键按下 / 抬起的形变。用 `transform` 而不是改 frame：shape 变了布局就跟着抖。
+- (void)handleMenuBackPress:(id)sender {
+    [UIView animateWithDuration:0.12
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_menuBack.transform = CGAffineTransformMakeScale(0.9, 0.9);
+        self->_menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.26];
+    } completion:nil];
+}
+
+- (void)handleMenuBackRelease:(id)sender {
+    [UIView animateWithDuration:0.18
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_menuBack.transform = CGAffineTransformIdentity;
+        self->_menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.14];
+    } completion:nil];
 }
 
 - (void)pushMenu:(QPButton *)menu {
@@ -531,12 +578,21 @@ static const CGFloat QPCellIconSide = 30.0;
 
     _menuHeader.hidden = (header < 1);
     _menuHeader.frame = CGRectMake(0, 0, size.width, header);
-    const CGFloat rowH = 26.0;
-    const CGFloat backW = 62.0;
-    _menuBack.frame = CGRectMake(8, (header - rowH) / 2.0, backW, rowH);
-    _menuTitle.frame = CGRectMake(backW + 14, (header - rowH) / 2.0,
-                                  MAX(0, size.width - backW - 22), rowH);
-    _menuSep.frame = CGRectMake(0, MAX(0, header - 0.5), size.width, 0.5);
+
+    // 返回圆按键：竖直居中，左边距与网格同一套 QPInset（和格子左沿对齐才不显歪）。
+    _menuBack.frame = CGRectMake(QPInset, (header - QPMenuBackSize) / 2.0,
+                                 QPMenuBackSize, QPMenuBackSize);
+
+    // 🔴 标题居中 = **左右让出同样的宽度**。只让左边（返回键那一侧）会让标题整体偏右，
+    //    看着像没对齐。窄卡片（侧边竖排）上让出的宽度还要缩水，否则标题只剩一条缝。
+    CGFloat reserve = QPInset + QPMenuBackSize + 10.0;
+    CGFloat side = MIN(reserve, MAX(QPInset, (size.width - 120.0) / 2.0));
+    _menuTitle.frame = CGRectMake(side, 0, MAX(0, size.width - side * 2.0), header);
+
+    // 分隔线内缩 + 真·发丝线：通栏的 1pt 线在大圆角卡片里像被「截断」，内缩才像分隔。
+    CGFloat hair = 1.0 / MAX(1.0, [UIScreen mainScreen].scale);
+    _menuSep.frame = CGRectMake(QPInset, MAX(0, header - hair),
+                                MAX(0, size.width - QPInset * 2.0), hair);
 
     _collection.frame = CGRectMake(0, header, size.width, MAX(0, size.height - header));
     // 内容比可见区高才允许滚动。`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
