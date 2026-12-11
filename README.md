@@ -26,7 +26,7 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 「打开 App」类的模板（相机 / 计算器 / 自定义 App）的 symbol 也一并清空，
 所以新添加的按钮一落地就是真实图标。
 
-### 取图标：五条候选 + 签名校验，不赌单条
+### 取图标：五条候选 + 两条 proxy 来源 + 签名校验，不赌单条
 
 私有入口在哪个系统版本上消失、参数被改成什么样，没法断言。所以写五条，逐条试：
 
@@ -40,8 +40,17 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 而「打开 App」本来就靠 LaunchServices，所以这条路的前提一定成立。系统把图标服务整套换掉时，
 它是最后一个还站得住的候选（代价：可能只有 60x60 的平铺图，纯 `Assets.car` 的新 App 里没有 png）。
 
-`format` 和 `variant` 这种**整数枚举**会试几个取值（`2/0/1`、`2/1/0/3`）：
+**proxy 也有两条来源**，顺序有依据（不是随手排的）：
+
+1. `+[LSApplicationProxy applicationProxyForIdentifier:]` —— Apple Wiki 记录的**现代**形状；
+   那份文档里 LSApplicationProxy 只剩 `localizedName` / `bundleURL` / `containerURL` 这些属性，
+   一个 icon 方法都没有 —— 这本身就是「图标不在 proxy 上」的一条旁证；
+2. `[LSApplicationWorkspace defaultWorkspace] -applicationForBundleIdentifier:` —— **旧**形状，
+   新系统上被删掉完全可能。
+
+`format` 和 `variant` 这种**整数枚举**会试几个取值（`10/2/0/1`、`2/1/0/3`）：
 参数形状已经过签名门，换取值是有界枚举，不是"再猜一遍形状"。
+`format:10` 是社区片段里实际取到微信图标用的值（老的写法是 2）。
 
 **发消息之前先看签名**（`method_getTypeEncoding` 压成「只留类型字符」再比对）：
 

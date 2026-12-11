@@ -171,18 +171,24 @@ static NSString *QPDescIconMethods(Class cls) {
 static void QPLogIconProbe(NSString *bundleId) {
     Method m1 = class_getInstanceMethod(object_getClass([UIImage class]),
                 NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:"));
+
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    Method clsAppM = proxyCls ? class_getClassMethod(proxyCls, NSSelectorFromString(@"applicationProxyForIdentifier:")) : NULL;
+
     Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
     SEL dwSel = NSSelectorFromString(@"defaultWorkspace");
     Method dwM = wsCls ? class_getClassMethod(wsCls, dwSel) : NULL;
     id ws = QPAcceptsNoArg(dwM) ? ((id (*)(id, SEL))objc_msgSend)(wsCls, dwSel) : nil;
-
     SEL appSel = NSSelectorFromString(@"applicationForBundleIdentifier:");
     Method appM = ws ? class_getInstanceMethod(object_getClass(ws), appSel) : NULL;
-    id proxy = QPAcceptsOneObject(appM) ? ((id (*)(id, SEL, id))objc_msgSend)(ws, appSel, bundleId) : nil;
 
-    QPLog(@"[icon] 诊断 %@ | UIImage.icon=%@ | WS=%@ dw=%@ | app=%@ | proxy=%@ | ISIcon=%@",
+    id proxy = QPLoadProxy(bundleId);
+
+    QPLog(@"[icon] 诊断 %@ | UIImage.icon=%@ | LSProxy=%@ +appProxy=%@ | WS=%@ dw=%@ app=%@ | proxy=%@ | ISIcon=%@",
           bundleId,
           QPSig4(m1),
+          proxyCls ? @"有" : @"没有",
+          QPSig4(clsAppM),
           wsCls ? @"有" : @"没有",
           QPSig4(dwM),
           QPSig4(appM),
@@ -191,8 +197,11 @@ static void QPLogIconProbe(NSString *bundleId) {
 
     if (proxy) {
         QPLog(@"[icon] 诊断 %@ 类里带 icon 的方法：%@", bundleId, QPDescIconMethods(object_getClass(proxy)));
+        QPLog(@"[icon] 诊断 %@ bundleURL=%@", bundleId,
+              QPAcceptsNoArg(class_getInstanceMethod(object_getClass(proxy), NSSelectorFromString(@"bundleURL")))
+                  ? @"有" : @"没有");
     } else if (wsCls) {
-        QPLog(@"[icon] 诊断 WS 里带 icon 的方法：%@", bundleId ? QPDescIconMethods(wsCls) : @"");
+        QPLog(@"[icon] 诊断 WS 里带 icon 的方法：%@", QPDescIconMethods(wsCls));
     }
 }
 
@@ -204,31 +213,47 @@ static void QPLogIconProbe(NSString *bundleId) {
 ///    没法在没有反汇编的情况下断言。**逐条签名校验 + 逐条失败继续**，
 ///    比赌一条稳；而且失败只是「图标变回首字母」，不会崩、不会假成功。
 ///    真的四条都不通，调用方会收到 nil，界面照实说「自动取不到」。
+/// 拿这个 bundle 的 LSApplicationProxy。**两条来源都试**。
+///
+/// 🔴 顺序是有依据的，不是我随手排的：
+///    `+[LSApplicationProxy applicationProxyForIdentifier:]` 是 Apple Wiki 记录的**现代**形状
+///    （那份文档里 LSApplicationProxy 只剩下 localizedName / bundleURL / containerURL 这些属性，
+///    一个 icon 方法都没有）；workspace 的 `-applicationForBundleIdentifier:` 是**旧**形状。
+///    旧形状在新系统上被删掉完全可能 —— 那正是 v0.0.31 四条路全灭的头号嫌疑。
+static id QPLoadProxy(NSString *bundleId) {
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    SEL clsSel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (proxyCls && QPAcceptsOneObject(class_getClassMethod(proxyCls, clsSel))) {
+        id p = ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, clsSel, bundleId);
+        if (p) return p;
+    }
+
+    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL dwSel = NSSelectorFromString(@"defaultWorkspace");
+    if (!QPAcceptsNoArg(class_getClassMethod(wsCls, dwSel))) return nil;
+    id ws = ((id (*)(id, SEL))objc_msgSend)(wsCls, dwSel);
+    if (!ws) return nil;
+    SEL appSel = NSSelectorFromString(@"applicationForBundleIdentifier:");
+    if (!QPAcceptsOneObject(class_getInstanceMethod(object_getClass(ws), appSel))) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(ws, appSel, bundleId);
+}
+
 static UIImage *QPLoadAppIcon(NSString *bundleId) {
     // ① UIKit 的类方法：一条就给出「已带圆角、尺寸正确」的 App 图标。
-    //    format 只是个整数枚举，形状已经过签名门 ⇒ 换几个取值试是安全的、有界的，
-    //    不是「再猜一遍参数形状」。
+    //    format 只是个整数枚举，形状已经过签名门 ⇒ 换取值试是安全、有界的枚举，
+    //    不是「再猜一遍参数形状」。10 是社区片段里实际取到微信图标用的值；2/0/1 是老写法。
     Class uiCls = [UIImage class];
     SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     Method m1 = class_getInstanceMethod(object_getClass(uiCls), s1);   // 类方法在元类上
     if (QPAcceptsIdIntDouble(m1)) {
-        for (NSNumber *fmt in @[ @2, @0, @1 ]) {
+        for (NSNumber *fmt in @[ @10, @2, @0, @1 ]) {
             id img = ((id (*)(id, SEL, id, int, double))objc_msgSend)(uiCls, s1, bundleId, fmt.intValue, 2.0);
             if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
         }
     }
 
-    // ②③④ 走 LaunchServices：先拿到这个 bundle 的 proxy，再按三种形状问它要图标。
-    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-    if (!wsCls) return nil;
-    SEL wsSel = NSSelectorFromString(@"defaultWorkspace");
-    if (!QPAcceptsNoArg(class_getClassMethod(wsCls, wsSel))) return nil;
-    id ws = ((id (*)(id, SEL))objc_msgSend)(wsCls, wsSel);
-    if (!ws) return nil;
-
-    SEL appSel = NSSelectorFromString(@"applicationForBundleIdentifier:");
-    if (!QPAcceptsOneObject(class_getInstanceMethod(object_getClass(ws), appSel))) return nil;
-    id proxy = ((id (*)(id, SEL, id))objc_msgSend)(ws, appSel, bundleId);
+    // ②③④⑤ 先拿 proxy（两条来源），再按三种形状问它要图标，最后退到读 bundle 里的文件。
+    id proxy = QPLoadProxy(bundleId);
     if (!proxy) return nil;             // bundleId 不存在（App 没装 / 写错）—— 后面几条也都没戏
     Class proxyCls = object_getClass(proxy);
 
