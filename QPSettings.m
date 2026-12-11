@@ -95,8 +95,12 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
     ];
 }
 
-/// 只在 iOS 16 上确认存在的名字。写错的名字不会崩（`systemImageNamed:` 返回 nil），
-/// 但会在面板上显示成首字母兜底，所以不往里塞没验证过的。
+/// 图标候选清单。
+///
+/// 🔴 这份清单是**写死**的，能力由系统版本决定 —— 里面必然有几个名字在某些系统上没有
+///    （用户报的现象：「选图标里有两个没有图标，只有文字」）。
+///    原来那句「只在 iOS 16 上确认存在的名字」是**假的自证**：我们根本没有在设备上逐个验过。
+///    ⇒ 真正能用的那份由 `QPIconNamesUsable()` 在运行期筛出来，清单本身只是候选。
 static NSArray<NSString *> *QPIconNames(void) {
     return @[ @"flashlight.on.fill", @"lock.fill", @"lock.open.fill", @"gear", @"camera.fill",
               @"square.grid.2x2", @"arrow.clockwise", @"wifi", @"bluetooth", @"airplane",
@@ -107,6 +111,34 @@ static NSArray<NSString *> *QPIconNames(void) {
               @"gamecontroller.fill", @"photo.fill", @"video.fill", @"mic.fill",
               @"speaker.wave.2.fill", @"location.fill", @"shield.fill", @"icloud.fill",
               @"doc.fill", @"trash.fill", @"link", @"bell.fill", @"person.fill" ];
+}
+
+/// 本机**真的能画出来**的候选符号。
+///
+/// 🔴 为什么必须运行期筛：取不到的符号有两个后果 —— 列表里那一行只剩文字（用户报的就是这个），
+///    以及选中之后面板上那格变成首字母。两种都长得像「功能坏了」。
+///    筛掉之后少一行，但每一行都有图、都能用。
+/// 取不到的名字会打一行日志（每进程一次）：下次有人说「少了几个图标」，这行就能对上号。
+static NSArray<NSString *> *QPIconNamesUsable(void) {
+    static NSArray<NSString *> *usable;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSString *> *ok = [NSMutableArray array];
+        NSMutableArray<NSString *> *missing = [NSMutableArray array];
+        for (NSString *name in QPIconNames()) {
+            // 存在性判断用**不带配置**的形式：带 pointSize/weight 的配置是给渲染用的，
+            // 拿它当「有没有这个符号」的判据会多一层与本事无关的变量。
+            if ([UIImage systemImageNamed:name]) [ok addObject:name];
+            else [missing addObject:name];
+        }
+        if (missing.count) {
+            QPLog(@"[icon] 本机没有这些符号，已从候选里剔除：%@",
+                  [missing componentsJoinedByString:@", "]);
+        }
+        // 一个都不剩 ⇒ 「取符号」这条路整体坏了，此时别把列表清空（空列表比不全更糟）。
+        usable = ok.count ? ok : QPIconNames();
+    });
+    return usable;
 }
 
 #pragma mark - 统一的行样式（v0.0.30）
@@ -134,6 +166,11 @@ static UIImage *QPSymbolFirst(NSArray<NSString *> *names, CGFloat pt) {
         UIImage *img = [UIImage systemImageNamed:n withConfiguration:cfg];
         if (img) return img;
     }
+    // 🔴 传了候选却一个都取不到（手改 plist 写错名字 / 系统没有这个符号）⇒
+    //    返一个**看得见的兜底形状**，而不是 nil。徽章留空在界面上读不出来
+    //    「这行本该有个图标」，只会让人以为行坏了。
+    //    ⛔ 传空数组仍然返回 nil —— 那才是「这一行就是纯文字」的正规表达（`QPMakeCell(nil, …)`）。
+    if (names.count) return [UIImage systemImageNamed:@"circle.dashed" withConfiguration:cfg];
     return nil;
 }
 
@@ -447,7 +484,7 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     // 第 0 行是「自动」：符号字段清空 ⇒ 「打开 App」用它自己的图标。
-    return (NSInteger)QPIconNames().count + 1;
+    return (NSInteger)QPIconNamesUsable().count + 1;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -465,7 +502,7 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
         return c;
     }
 
-    NSString *name = QPIconNames()[(NSUInteger)ip.row - 1];
+    NSString *name = QPIconNamesUsable()[(NSUInteger)ip.row - 1];
     c.textLabel.text = name;
     // 20pt：既看得出是什么图形，又不至于挤成一团（名字本身也要看得清）。
     c.imageView.image = QPSymbolFirst(@[ name ], 20.0);
@@ -477,7 +514,10 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    self.current = (ip.row == 0) ? @"" : QPIconNames()[(NSUInteger)ip.row - 1];
+    // 🔴 行号 → 名字必须用**同一份**清单（筛过的）。用未筛的那份，
+    //    少一个符号之后每一行都会**错位一格** —— 点「wifi」结果配上「bluetooth」，
+    //    而且界面上看不出来（打勾也对不上）。
+    self.current = (ip.row == 0) ? @"" : QPIconNamesUsable()[(NSUInteger)ip.row - 1];
     [tv reloadData];
     if (self.onPick) self.onPick(self.current);
     [self.navigationController popViewControllerAnimated:YES];
