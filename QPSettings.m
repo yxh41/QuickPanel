@@ -597,40 +597,42 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
     return self.fromCache ? @"来自缓存（设置 App 刷新）" : @"已安装";
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    c.detailTextLabel.font = [UIFont systemFontOfSize:11];
-    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    // 第 0 组和设置页一样是「图标 + 标题 + 副标题」；快捷指令名那一组不带图标，矮一点。
+    return (ip.section == 0) ? QPCellRowTall : QPCellRowShort;
+}
 
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.section == 0) {
         if (ip.row == 0) {
-            c.textLabel.text = @"刷新列表（打开一次设置 App）";
-            c.detailTextLabel.text = [QPShortcutCatalog cacheNote] ?: @"还没刷新过";
-        } else if (ip.row == 1) {
-            NSArray<QPShortcutItem *> *clip = self.clipItems;
-            c.textLabel.text = @"从剪贴板导入名字…";
-            c.detailTextLabel.text = clip.count
-                ? [NSString stringWithFormat:@"剪贴板里有 %lu 行：%@",
-                   (unsigned long)clip.count, QPShortcutPreviewText(clip)]
-                : @"剪贴板里没有名字时会告诉你怎么准备";
-        } else if (ip.row == 2) {
-            c.textLabel.text = @"手动输入名称…";
-            c.detailTextLabel.text = @"只加一条";
-        } else {
-            c.textLabel.text = @"读取诊断…";
-            c.detailTextLabel.text = @"看是哪种原因读不到（可复制）";
+            return QPMakeCell(@[ @"arrow.clockwise" ], QPTintTrigger(), @"刷新列表（打开一次设置 App）",
+                              [QPShortcutCatalog cacheNote] ?: @"还没刷新过", YES, YES);
         }
-        return c;
+        if (ip.row == 1) {
+            NSArray<QPShortcutItem *> *clip = self.clipItems;
+            return QPMakeCell(@[ @"doc.on.clipboard", @"doc.on.doc" ], QPTintTrigger(),
+                              @"从剪贴板导入名字…",
+                              clip.count
+                                  ? [NSString stringWithFormat:@"剪贴板里有 %lu 行：%@",
+                                     (unsigned long)clip.count, QPShortcutPreviewText(clip)]
+                                  : @"剪贴板里没有名字时会告诉你怎么准备", YES, YES);
+        }
+        if (ip.row == 2) {
+            return QPMakeCell(@[ @"keyboard", @"textformat" ], QPTintTrigger(),
+                              @"手动输入名称…", @"只加一条", YES, YES);
+        }
+        return QPMakeCell(@[ @"stethoscope", @"magnifyingglass" ], QPTintTrigger(),
+                          @"读取诊断…", @"看是哪种原因读不到（可复制）", YES, YES);
     }
 
+    // 快捷指令名没有图标可给（名字是用户自己起的），保持纯文字，别硬塞一个通用图标。
     QPShortcutItem *it = self.items[(NSUInteger)ip.row];
-    c.accessoryType = UITableViewCellAccessoryNone;
-    c.textLabel.text = it.name;
-    c.detailTextLabel.text = it.identifier.length
-        ? it.identifier
-        : (self.fromPasteboard ? @"(剪贴板里没有 ID，按名字跑)" : @"(没有 identifier，只能按名字跑)");
-    return c;
+    return QPMakeCell(nil, QPTintTrigger(), it.name,
+                      it.identifier.length
+                          ? it.identifier
+                          : (self.fromPasteboard ? @"(剪贴板里没有 ID，按名字跑)"
+                                                 : @"(没有 identifier，只能按名字跑)"),
+                      NO, YES);
 }
 
 - (void)openShortcutsApp {
