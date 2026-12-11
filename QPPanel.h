@@ -45,6 +45,15 @@ typedef NS_ENUM(NSInteger, QPAnchor) {
 
 #pragma mark - 面板外触摸（给 `-[UIWindow sendEvent:]` 钩子用）
 
+// 🔴🔴 `.xm` 是按 **Objective-C++** 编的，`.m` 是按 C 编的：同一个 C 函数在两边
+//    符号名不同（C++ 会 mangling），链接期表现是
+//      "QPHandleOutsideTouch(UIEvent*)", referenced from: _logos_method$…$sendEvent$(…)
+//      NOTE: found '_QPHandleOutsideTouch' in QPPanel.m.o, declaration possibly missing 'extern "C"'
+//    ⇒ **任何要在 Tweak.xm 里调的头文件 C 函数，一律套 extern "C"**（QPConfig.h 的 QPLog 就是先例）。
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /// 面板现在开着吗。**热路径专用**：一个 C 函数 + 一个布尔，不走消息。
 BOOL QPIsPanelOpen(void);
 
@@ -61,5 +70,9 @@ BOOL QPIsPanelWindow(id window);
 ///    SpringBoard 收不到 ⇒ 那种场景下点外面仍然不收起。主页 / 锁屏 / 应用切换器
 ///    这些跑到 SpringBoard 自己的界面都正常。
 BOOL QPHandleOutsideTouch(UIEvent *event);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END

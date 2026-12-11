@@ -23,6 +23,12 @@ NS_ASSUME_NONNULL_BEGIN
 ///
 /// 🔴 面板格子和设置页列表**都走这一条**：两处各写一遍的下场是
 ///    「列表里是相机、面板上是个通用方块」，而且这种不一致没人会去核对。
+// 🔴 下面三支是 C 函数：`.xm` 按 ObjC++ 编、`.m` 按 C 编 ⇒ 不套 extern "C" 就是链接期
+//    "declaration possibly missing 'extern \"C\"'"。目前没人在 Tweak.xm 里用，照样套上免得下次踩。
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 UIImage * _Nullable QPResolvedButtonIcon(QPButton * _Nullable b, CGFloat pt);
 
 /// 同上，但**由解析器自己告诉你**「这张图是 App 图标吗」。
@@ -38,5 +44,9 @@ UIImage * _Nullable QPResolvedButtonIconEx(QPButton * _Nullable b, CGFloat pt, B
 /// 要更接近系统图标（≈22.4% 的 squircle）就只改 `QPAppIcon.m` 里那个比例常量，
 /// **别在调用点写自己的数值**。
 CGFloat QPAppIconCornerRadius(CGFloat side);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
