@@ -101,6 +101,10 @@ static UIWindowScene *QPActiveWindowScene(void) {
 
 #pragma mark - 一个格子
 
+/// 格子里图标的边长。**布局和圆角都要用它** —— 两处各写一个 30 就会出现
+/// 「改了图标大小、圆角半径没跟着变」。
+static const CGFloat QPCellIconSide = 30.0;
+
 @interface QPCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -135,7 +139,7 @@ static UIWindowScene *QPActiveWindowScene(void) {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
     CGFloat h = self.contentView.bounds.size.height;
-    _iconView.frame = CGRectMake((w - 30) / 2.0, 13, 30, 30);
+    _iconView.frame = CGRectMake((w - QPCellIconSide) / 2.0, 13, QPCellIconSide, QPCellIconSide);
     _titleLabel.frame = CGRectMake(6, h - 27, w - 12, 16);
 }
 
@@ -144,9 +148,20 @@ static UIWindowScene *QPActiveWindowScene(void) {
     // 🔴 图标只有一条解析路：手配的符号 > App 自己的图标 > nil（首字母兜底）。
     //    面板和设置页共用 `QPResolvedButtonIcon`，两处各写一遍就会出现
     //    「列表里是相机图标、面板上是个通用方块」。
-    UIImage *img = QPResolvedButtonIcon(b, 24.0);
+    //
+    // 🔴 圆角只给 **App 图标**切，符号图不切：
+    //    App 图标是 bundle 里的直角 png（iOS 的圆角是渲染时加的遮罩，不在图里），
+    //    不切就是方块；SF Symbol 本来就是带透明底的字形，套遮罩只会白算一遍图层，
+    //    而且万一以后换成自己画的图，那个 0 半径还会把边角切掉。
+    //    「这张图是不是 App 图标」由解析器自己回答，别在这里按 action/symbol 再猜一遍。
+    BOOL isAppIcon = NO;
+    UIImage *img = QPResolvedButtonIconEx(b, QPCellIconSide - 6.0, &isAppIcon);
     _iconView.image = img;
     _iconView.hidden = (img == nil);
+    // 格子是复用的：符号格 → App 格很正常，所以每次都得重设，不能只在 isAppIcon 时设。
+    _iconView.clipsToBounds = isAppIcon;
+    _iconView.layer.cornerCurve = kCACornerCurveContinuous;   // 圆角走 iOS 的连续曲率，不是正圆角
+    _iconView.layer.cornerRadius = isAppIcon ? QPAppIconCornerRadius(QPCellIconSide) : 0.0;
     // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }

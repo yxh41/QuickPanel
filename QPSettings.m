@@ -199,7 +199,9 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
         self.detailTextLabel.hidden = YES;
 
         _badge = [[UIView alloc] initWithFrame:CGRectZero];
-        _badge.layer.cornerRadius = 8.0;
+        // 圆角半径只认 `QPAppIconCornerRadius` 一处来源（30pt ↔ 8pt）：
+        // 顺手写个 8.0 在这里，改比例那天面板和设置页就会一个圆一个方。
+        _badge.layer.cornerRadius = QPAppIconCornerRadius(QPCellBadge);
         // 圆角曲线：SDK 里叫 `kCACornerCurveContinuous`（不是 kCALayer…，写错直接编译不过）。
         _badge.layer.cornerCurve = kCACornerCurveContinuous;
         _badge.clipsToBounds = YES;        // App 图标铺满时也要跟着圆角走

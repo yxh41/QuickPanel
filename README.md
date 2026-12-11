@@ -100,6 +100,41 @@ v0.0.31 装到真机上，`com.apple.camera` / `com.apple.calculator` 这种**�
   `imageWithRenderingMode:AlwaysOriginal`，徽章底色同时清空、图标铺满 30pt（圆角跟着徽章走）。
   符号图反过来：它是模板渲染，必须走淡底 + 同色字形那一套。**两种渲染不能混进同一个字段。**
 
+## App 图标的圆角：同一个图标在设置页是圆的、在面板上是方的（v0.0.34）
+
+v0.0.33 之后图标能取到了，但面板上全是**直角方块**，设置页里同一个图标却是圆角。
+
+### 原因在图片本身
+
+bundle 里的 `AppIcon*.png` 是**直角方图** —— iOS 的圆角不是画在图里的，是 SpringBoard 渲染时
+用遮罩加上去的。所以「直接读 `.app` 里的 png」这条兜底拿回来的原图天生就是方的。
+
+设置页看起来是圆的，不是因为它的图圆，而是因为那个 30pt 徽章本来就有
+`cornerRadius` + `clipsToBounds`，顺手把铺满的图标裁圆了。面板上的 `iconView` 是个裸
+`UIImageView`，没有任何遮罩 ⇒ 原样显示成方块。
+
+**两个地方显示的是同一张图，只是一个被裁过、一个没裁。**
+
+### 修法：圆角只认一处来源
+
+- `QPAppIconCornerRadius(side)`：比例 **30pt ↔ 8pt**，和设置页徽章同一个数。
+  设置页徽章半径改成调这个函数，不再写 `8.0` 字面量 —— 两处写两个魔数，改比例那天必然一个圆一个方。
+- 面板 `configureWithButton:` 里给 `iconView` 设 `cornerRadius` + `clipsToBounds`，
+  并且 `cornerCurve = kCACornerCurveContinuous`（iOS 图标是连续曲率的 squircle，不是正圆角）。
+- 格子尺寸用 `QPCellIconSide` 一个常量（布局和圆角都用它），不再到处写 `30`。
+- 想更贴近系统图标（半径约边长 22.4%，比现在的 26.7% 紧一点）⇒ 只改 `QPAppIcon.m` 里
+  `QPAppIconCornerRatio` 一处，两个显示端一起跟上。
+
+### 两个不能省的判断
+
+- 🔴 **只给 App 图标切圆角，符号图不切**。SF Symbol 是带透明底的字形，套遮罩只会白加一层图层。
+- 🔴 **「这张图是不是 App 图标」由解析器回答**，不在调用点另写
+  `symbol.length == 0 && action == "app"`。那是第二份优先级判定，一旦和解析器不同源就会出现
+  「按 App 图标去切圆角、实际画的是符号」—— 真实情形是符号名手滑写错，这一格其实回落到 App 图标了。
+  所以解析入口拆成 `QPResolvedButtonIconEx(b, pt, &isAppIcon)`，旧函数是它的无 out 参数包装。
+- 🔴 **格子是复用的**：符号格 → App 格很常见，所以 `clipsToBounds` / `cornerRadius` 每次都要重设，
+  不能只在「是 App 图标」时设一次（那样切过一次的格子在显示符号时还留着旧遮罩）。
+
 ## 设置页统一了长相（v0.0.30）
 
 设置页原来每一行都是裸文字：标题 + 一行灰色副标题，靠 `UITableViewCellStyleSubtitle`

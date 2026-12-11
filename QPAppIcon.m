@@ -1,6 +1,7 @@
 #import "QPAppIcon.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <math.h>          // round()：显式写，别指望 CoreGraphics 顺手带进来
 
 #pragma mark - 缓存
 
@@ -327,7 +328,18 @@ static UIImage *QPLoadAppIcon(NSString *bundleId) {
 
 @end
 
-UIImage *QPResolvedButtonIcon(QPButton *b, CGFloat pt) {
+/// App 图标的圆角比例：30pt ↔ 8pt，与设置页左徽章同一个数。
+/// 🔴 只在这里定义一次。两个显示端各写一个魔数 ⇒ 迟早一个圆一个方
+///    （v0.0.33 就是这样：设置页徽章 8pt 圆角，面板裸 UIImageView 零圆角）。
+static const CGFloat QPAppIconCornerRatio = 8.0 / 30.0;
+
+CGFloat QPAppIconCornerRadius(CGFloat side) {
+    if (side <= 0.0) return 0.0;
+    return round(side * QPAppIconCornerRatio);
+}
+
+UIImage *QPResolvedButtonIconEx(QPButton *b, CGFloat pt, BOOL *outIsAppIcon) {
+    if (outIsAppIcon) *outIsAppIcon = NO;
     if (!b) return nil;
 
     // ① 手配了符号 ⇒ 用手配的那个。图标选择页第一行「自动」就是把这个字段清空。
@@ -343,7 +355,14 @@ UIImage *QPResolvedButtonIcon(QPButton *b, CGFloat pt) {
     if ([b.action isEqualToString:@"app"] && b.value.length) {
         UIImage *icon = [QPAppIcon iconForBundleIdentifier:b.value];
         // 🔴 原图渲染：App 图标是彩色的，套上模板色会变成一个单色剪影。
-        if (icon) return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (icon) {
+            if (outIsAppIcon) *outIsAppIcon = YES;      // 由这里说了算，调用方别再自己猜
+            return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
     }
     return nil;
+}
+
+UIImage *QPResolvedButtonIcon(QPButton *b, CGFloat pt) {
+    return QPResolvedButtonIconEx(b, pt, NULL);
 }
