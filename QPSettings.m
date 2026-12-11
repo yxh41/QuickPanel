@@ -193,7 +193,8 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
 
         _badge = [[UIView alloc] initWithFrame:CGRectZero];
         _badge.layer.cornerRadius = 8.0;
-        _badge.layer.cornerCurve = kCALayerCornerCurveContinuous;
+        // 圆角曲线：SDK 里叫 `kCACornerCurveContinuous`（不是 kCALayer…，写错直接编译不过）。
+        _badge.layer.cornerCurve = kCACornerCurveContinuous;
         _badge.userInteractionEnabled = NO;
         [self.contentView addSubview:_badge];
 
