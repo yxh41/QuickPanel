@@ -190,6 +190,12 @@ static NSString *gQPShortcutStatus = nil;
 // 否则永远只能看到一句「没认到表」然后继续猜。
 static NSString *gQPShortcutTableReport = nil;
 
+/// 「删掉了还留在列表里」这一条的现场：哪些列像删除标记、按它们排掉了几行。
+/// 只在库里读到东西时才写，诊断页把它念出来 —— 下次要改过滤条件，靠这句话，不靠猜列名。
+static NSString *gQPShortcutFilterReport = nil;
+/// 每个可疑列的逐列计数（一行一列）。上面那句是结论，这一段是证据。
+static NSString *gQPShortcutFilterDetail = nil;
+
 /// 表名打分：越大越可能是「用户的快捷指令」表。
 /// 🔴 真机踩过：`ZAUTOSHORTCUTSPREFERENCES` 也含 SHORTCUT，但装的是自动化/受信任偏好，
 ///    里面没有用户快捷指令。只按「表名含 SHORTCUT」挑就会挑到它、然后报 0 条。
@@ -220,6 +226,39 @@ static NSInteger QPShortcutTableScore(NSString *table) {
 
 /// 名字列：先认精确名，再退到「含 NAME」。
 /// 🔴 `ZAPPNAME` 也含 NAME，但语义是宿主 App 名 ⇒ 精确名必须排在包含匹配之前。
+/// 这一列像不像「删除 / 移出库」的标记。
+///
+/// 🔴 用户报过：**删掉的快捷指令还留在列表里**。原来只认 `ZDELETED` / `ZTOMBSTONE` 两个名字，
+///    列名对不上就等于**完全没过滤** —— 而「没过滤」和「过滤了但没命中」在界面上长得一样。
+/// ⇒ 改成按语义认一批（DELET / TOMBSTON / TRASH / ARCHIV / REMOVED），
+///    并且下面有闸门：如果这些列会把**所有行**都排掉，说明它们根本不是删除标记，放弃过滤。
+static BOOL QPShortcutColumnLooksLikeDeletionFlag(NSString *col) {
+    NSString *u = col.uppercaseString;
+    // CoreData 的三件套跟业务无关，别误伤
+    if ([u isEqualToString:@"Z_PK"] || [u isEqualToString:@"Z_ENT"] || [u isEqualToString:@"Z_OPT"]) {
+        return NO;
+    }
+    for (NSString *k in @[@"DELET", @"TOMBSTON", @"TRASH", @"ARCHIV", @"REMOVED"]) {
+        if ([u containsString:k]) return YES;
+    }
+    return NO;
+}
+
+/// 这些列「看着可疑」但不进过滤条件，只写进诊断：确认过再说，别先动结果。
+static BOOL QPShortcutColumnWorthReporting(NSString *col) {
+    if (QPShortcutColumnLooksLikeDeletionFlag(col)) return YES;
+    NSString *u = col.uppercaseString;
+    for (NSString *k in @[@"HIDDEN", @"VISIBLE", @"ORDER", @"SORTINDEX", @"USAGECOUNT", @"LASTMODIFIED"]) {
+        if ([u containsString:k]) return YES;
+    }
+    return NO;
+}
+
+static NSUInteger QPShortcutCountRows(QPSQLite3 *db, NSString *sql) {
+    NSArray<NSString *> *r = QPShortcutQueryStrings(db, sql, 0);
+    return r.count ? (NSUInteger)[r.firstObject integerValue] : 0;
+}
+
 static NSString *QPShortcutPickNameColumn(NSArray<NSString *> *cols) {
     for (NSString *want in @[@"ZNAME", @"ZWFNAME", @"ZDISPLAYNAME", @"ZTITLE"]) {
         for (NSString *c in cols) {
@@ -346,6 +385,7 @@ static NSDictionary *QPShortcutPickTable(QPSQLite3 *db, NSString **report) {
 
 static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **reason) {
     NSMutableArray<QPShortcutItem *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenNames = [NSMutableSet set];
     if (!path.length || !QPShortcutLoadSQLite()) {
         if (reason) *reason = @"libsqlite3 加载失败";
         return out;
@@ -386,20 +426,71 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **re
         NSString *idCol = info[@"id"];
         NSArray<NSString *> *cols = info[@"cols"];
 
-        NSMutableArray<NSString *> *wheres = [NSMutableArray array];
+        // ── 删除标记：先认列，再看数，最后才决定要不要按它排掉 ──────────────────
+        NSString *qt = QPShortcutQuoteIdent(table);
+        NSMutableArray<NSString *> *flagCols = [NSMutableArray array];
         for (NSString *c in cols) {
-            NSString *u = c.uppercaseString;
-            if ([u isEqualToString:@"ZDELETED"] || [u isEqualToString:@"ZTOMBSTONE"]) {
-                NSString *q = QPShortcutQuoteIdent(c);
-                [wheres addObject:[NSString stringWithFormat:@"(%@ IS NULL OR %@ = 0)", q, q]];
-            }
+            if (QPShortcutColumnLooksLikeDeletionFlag(c)) [flagCols addObject:c];
         }
+
+        NSUInteger totalRows =
+            QPShortcutCountRows(db, [NSString stringWithFormat:@"SELECT COUNT(*) FROM %@", qt]);
+
+        NSMutableArray<NSString *> *wheres = [NSMutableArray array];
+        for (NSString *c in flagCols) {
+            NSString *q = QPShortcutQuoteIdent(c);
+            [wheres addObject:[NSString stringWithFormat:@"(%@ IS NULL OR %@ = 0)", q, q]];
+        }
+        NSString *whereSQL = wheres.count
+            ? [@" WHERE " stringByAppendingString:[wheres componentsJoinedByString:@" AND "]]
+            : @"";
+
+        NSUInteger liveRows = totalRows;
+        if (wheres.count) {
+            liveRows = QPShortcutCountRows(db, [NSString stringWithFormat:
+                                                @"SELECT COUNT(*) FROM %@%@", qt, whereSQL]);
+        }
+
+        // 🔴 闸门：如果把**所有行**都排掉了，说明这些列不是删除标记（或者语义反了）。
+        //    这时候宁可把「删掉的几条」也显示出来，也不能交一个空列表 ——
+        //    空列表长得像「这个功能坏了」，比多几条更糟。放弃过滤这件事要留痕。
+        if (wheres.count && totalRows > 0 && liveRows == 0) {
+            gQPShortcutFilterReport = [NSString stringWithFormat:
+                @"标记列 %@ 会把全部 %lu 行都排掉 ⇒ 已放弃过滤（它们不是删除标记）",
+                [flagCols componentsJoinedByString:@"/"], (unsigned long)totalRows];
+            whereSQL = @"";
+            liveRows = totalRows;
+        } else if (wheres.count) {
+            gQPShortcutFilterReport = [NSString stringWithFormat:
+                @"%lu 行 − 标记 %@ 排掉 %lu 行 = %lu 条",
+                (unsigned long)totalRows, [flagCols componentsJoinedByString:@"/"],
+                (unsigned long)(totalRows - liveRows), (unsigned long)liveRows];
+        } else {
+            gQPShortcutFilterReport = [NSString stringWithFormat:
+                @"表 %@ 里没有任何 DELET/TOMBSTON/TRASH/ARCHIV/REMOVED 列 ⇒ 删除状态不在这张表上",
+                table];
+        }
+
+        // 逐列证据：每个可疑列有几行非零。诊断页的「删除标记」段就是这一段，
+        // 下一次要改过滤条件只看这里，不用再猜列名。
+        NSMutableString *detail = [NSMutableString string];
+        [detail appendFormat:@"表 %@：%lu 行，过滤后 %lu 条\n", table,
+         (unsigned long)totalRows, (unsigned long)liveRows];
+        [detail appendFormat:@"  列：%@\n", [cols componentsJoinedByString:@", "]];
+        for (NSString *c in cols) {
+            if (!QPShortcutColumnWorthReporting(c)) continue;
+            NSString *q = QPShortcutQuoteIdent(c);
+            NSUInteger nz = QPShortcutCountRows(db, [NSString stringWithFormat:
+                @"SELECT COUNT(*) FROM %@ WHERE %@ IS NOT NULL AND %@ <> 0", qt, q, q]);
+            [detail appendFormat:@"  %@：非零 %lu 行%@\n", c, (unsigned long)nz,
+             QPShortcutColumnLooksLikeDeletionFlag(c) ? @"（参与过滤）" : @"（只看，不参与过滤）"];
+        }
+        if (!detail.length) detail = nil;
+        gQPShortcutFilterDetail = detail;
 
         NSString *sql = [NSString stringWithFormat:@"SELECT %@, %@ FROM %@%@ ORDER BY %@",
                          QPShortcutQuoteIdent(nameCol), QPShortcutQuoteIdent(idCol),
-                         QPShortcutQuoteIdent(table),
-                         wheres.count ? [@" WHERE " stringByAppendingString:
-                                        [wheres componentsJoinedByString:@" AND "]] : @"",
+                         qt, whereSQL,
                          QPShortcutQuoteIdent(nameCol)];
 
         QPSQLiteStmt *st = NULL;
@@ -408,6 +499,11 @@ static NSArray<QPShortcutItem *> *QPShortcutReadDB(NSString *path, NSString **re
                 NSString *name = QPShortcutStmtText(st, 0);
                 NSString *ident = QPShortcutStmtText(st, 1);
                 if (!name.length) continue;
+                // 同名只留一条：改名/同步残留会让同一个名字出现两行，而执行层本来就是
+                // 「有 UUID 按 UUID 跑、没有就按名字跑」⇒ 同名两条对用户毫无意义，
+                // 只会让选择器里出现两个一模一样、点哪个都一样的结果。
+                if ([seenNames containsObject:name]) continue;
+                [seenNames addObject:name];
                 QPShortcutItem *it = [[QPShortcutItem alloc] init];
                 it.name = name;
                 it.identifier = ident ?: @"";
@@ -468,6 +564,8 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
 
 + (NSArray<QPShortcutItem *> *)shortcutsFromDatabase {
     gQPShortcutStatus = nil;
+    gQPShortcutFilterReport = nil;
+    gQPShortcutFilterDetail = nil;
     if (gQPShortcutDBUsable == 0) {
         // 本进程已被证伪，别反复去 open 一个必被拒的文件。
         gQPShortcutStatus = @"本进程读不到库（已确认）";
@@ -577,13 +675,18 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
         wrote = [arr writeToFile:QPShortcutCachePath atomically:YES];
     }
 
+    // 🔴 顺序要求：先把诊断文本生成出来，它内部会**再读一次库**、把「删除标记」那段刷成最新；
+    //    然后才拼头部。反过来就会把上一轮的过滤结论写进这一轮的文件。
+    NSString *diag = [self diagnosticsText];
+
     NSString *note = [NSString stringWithFormat:
-        @"刷新时间: %@\n读到条数: %lu\n写缓存: %@\n缓存路径: %@\n原因: %@\n\n%@",
+        @"刷新时间: %@\n读到条数: %lu\n写缓存: %@\n删除标记: %@\n缓存路径: %@\n原因: %@\n\n%@",
         [NSDate date], (unsigned long)list.count,
         wrote ? @"成功" : (list.count ? @"失败" : @"跳过（读到 0 条，保留旧缓存）"),
+        gQPShortcutFilterReport ?: @"(无)",
         QPShortcutCachePath,
         gQPShortcutStatus ?: @"(无，说明读到了)",
-        [self diagnosticsText]];
+        diag];
     [note writeToFile:QPShortcutDiagPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
@@ -653,6 +756,16 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
                                                   : @"  （本进程读不到库；设置 App 侧写的记录见下）"];
 
     [lines addObject:@""];
+    [lines addObject:@"【删除标记】（「删掉了还在列表里」这一条看这里）"];
+    [lines addObject:[NSString stringWithFormat:@"结论：%@",
+                      gQPShortcutFilterReport ?: @"（本进程没读到库，所以没有这一段的现场）"]];
+    if (gQPShortcutFilterDetail.length) {
+        for (NSString *ln in [gQPShortcutFilterDetail componentsSeparatedByString:@"\n"]) {
+            if (ln.length) [lines addObject:ln];
+        }
+    }
+
+    [lines addObject:@""];
     [lines addObject:@"【结论】"];
     NSUInteger direct = [self shortcutsFromDatabase].count;
     NSString *why = direct ? @"读到了" : (gQPShortcutStatus.length ? gQPShortcutStatus : @"没有原因（异常）");
@@ -665,15 +778,16 @@ static NSString *QPShortcutPrefKeys(NSString *domain) {
     NSUInteger cached = [self cachedShortcuts].count;
 
     // 设置 App 那侧的读数：这才是真正决定成败的一行。
-    // 🔴 只取**前 2 行**（刷新时间 / 读到条数）。取整份会让「这份文件里嵌上一份文件」
-    //    随每次刷新不断变长；只取固定的摘要行 ⇒ 每次生成的文件大小恒定。
+    // 🔴 只取**固定前 6 行**（刷新时间 / 读到条数 / 写缓存 / 删除标记 / 缓存路径 / 原因）。
+    //    取整份会让「这份文件里嵌上一份文件」随每次刷新不断变长；只取固定的摘要行 ⇒
+    //    每次生成的文件大小恒定。**加头部行时这个数字要跟着改**，否则新加的那行看不见。
     NSString *side = [NSString stringWithContentsOfFile:QPShortcutDiagPath
                                                encoding:NSUTF8StringEncoding
                                                   error:NULL];
     if (side.length) {
         NSArray<NSString *> *sideLines = [side componentsSeparatedByString:@"\n"];
         NSArray<NSString *> *head = [sideLines subarrayWithRange:
-                                     NSMakeRange(0, MIN(2, sideLines.count))];
+                                     NSMakeRange(0, MIN(6, sideLines.count))];
         [lines addObject:@"设置 App 侧摘要："];
         [lines addObject:[head componentsJoinedByString:@"\n"]];
     } else {
