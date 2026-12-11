@@ -276,7 +276,9 @@ static BOOL QPStatusPullActive = NO;
 %hook UIWindow
 
 - (void)sendEvent:(UIEvent *)event {
-    if (!QPIsPanelWindow(self) && QPHandleOutsideTouch(event)) {
+    // 🔴 第二个条件交给 QPHandleOutsideTouch 内部判：键盘 / 文本效果层这些窗口
+    //    「不属于我们、但属于这次交互」，必须放行（不然点键盘就等于点面板外）。
+    if (!QPIsPanelWindow(self) && QPHandleOutsideTouch(event, self)) {
         return;        // 这一串触摸已被消费：面板关了，也不再传给下面的窗口
     }
     %orig;

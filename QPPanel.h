@@ -63,13 +63,17 @@ BOOL QPIsPanelWindow(id window);
 /// 面板外来了触摸：收起面板，并**吞掉这一串触摸**。
 /// 返回 YES = 这串触摸已被处理，调用方**不要**再把事件交下去（否则会顺带点到桌面图标）。
 ///
+/// `window` = 收到这批事件的窗口（就是 `sendEvent:` 的 `self`）。它用来排除
+/// **键盘 / 文本效果层**这类「不属于我们这个窗口、但属于这次交互」的窗口 ——
+/// 键盘是独立窗口，只按「不是面板窗口」判断的话，一点键盘就会被当成点面板外。
+///
 /// 🔴 为什么只能在「窗口事件层」知道面板外有人点：
 ///    v0.0.25 之后面板窗口**只占卡片矩形**（窗口盖住的地方就是死区，`pointInside:` 救不回来），
 ///    所以面板外的触摸**根本不进我们的窗口**。想看别人窗口上的触摸，只能挂 `sendEvent:`。
 /// 🔴 代价（必须承认）：前台是**别的 App** 时，面板外的触摸由那个 App 进程接收，
 ///    SpringBoard 收不到 ⇒ 那种场景下点外面仍然不收起。主页 / 锁屏 / 应用切换器
 ///    这些跑到 SpringBoard 自己的界面都正常。
-BOOL QPHandleOutsideTouch(UIEvent *event);
+BOOL QPHandleOutsideTouch(UIEvent *event, id window);
 
 #ifdef __cplusplus
 }

@@ -1029,6 +1029,12 @@ static UIWindow *gQPPanelWindow = nil;
     [_panel syncScreenMetrics];
     // 再铺一次：`screenBounds` 刚被刷新过，建窗之后转过屏的话上一次铺的是旧矩形。
     [self expandWindowToScreen];
+    // 🔴 上一次是在**设置页里**被收起的（比如点面板外、或者别的原因 hide），
+    //    这次一展开就会直接停在设置页、还带着键盘 ⇒「一叫面板就只弹键盘」。
+    //    展开前先把它收掉，永远从按钮列表开始 —— 和 `_menuPath` 每次清空同一个道理。
+    if (_panel.presentedViewController) {
+        [_panel dismissViewControllerAnimated:NO completion:nil];
+    }
     [_panel refreshWithConfig:[QPConfig shared] anchor:resolved];
 
     __weak typeof(self) weakSelf = self;
@@ -1057,6 +1063,10 @@ static UIWindow *gQPPanelWindow = nil;
 - (void)hide {
     if (!gQPPanelOpen) return;
     gQPPanelOpen = NO;
+    // 🔴 收起前先结束编辑。键盘是**独立窗口**，面板窗口一隐藏它不会自己走 ——
+    //    表现就是「面板没了、键盘还杵在那儿，再叫面板一叫就只弹键盘」。
+    //    结束编辑 = 有人还在当第一响应者就让它退位，键盘窗口才会跟着收。
+    [_window endEditing:YES];
     // 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
     [self expandWindowToScreen];
     __weak typeof(self) weakSelf = self;
@@ -1113,7 +1123,31 @@ static BOOL QPAnyTouchBegan(UIEvent *event) {
     return NO;
 }
 
-BOOL QPHandleOutsideTouch(UIEvent *event) {
+/// 这个窗口是不是**文本输入**用的窗口（键盘 / 文本效果层）。
+///
+/// 🔴🔴 键盘是**独立窗口**（类名 `UIRemoteKeyboardWindow`，内容由单独的键盘进程渲染），
+///    它既不是我们的面板窗口，又比面板窗口层级高 ⇒ 只按「不是面板窗口就是面板外」判断，
+///    一点键盘就等于「点面板外面」，面板当场收起。
+///    v0.0.36 真机症状：长按改名称 → 键盘一弹 → 点一下键盘面板就没了，
+///    而键盘那个窗口不跟着走 ⇒「再叫面板一叫就只剩键盘」。
+/// 🔴 这类窗口的共同点：**不属于我们这个窗口，但属于这次交互**。
+///    以后面板里再出现系统弹出的独立窗口（选择器、系统弹窗），都归到这一条里。
+static BOOL QPIsTextInputWindow(id window) {
+    static Class kbdCls, fxCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kbdCls = NSClassFromString(@"UIRemoteKeyboardWindow");   // 键盘本体
+        fxCls  = NSClassFromString(@"UITextEffectsWindow");      // 放大镜 / 编辑菜单 / 自动填充
+    });
+    if (kbdCls && [window isKindOfClass:kbdCls]) return YES;
+    if (fxCls && [window isKindOfClass:fxCls]) return YES;
+    // 类名兜底：系统换过名字、或将来冒出别的键盘窗口类时，别又变成「点键盘就收起」。
+    NSString *name = NSStringFromClass([window class]);
+    if (!name.length) return NO;
+    return [name containsString:@"Keyboard"] || [name containsString:@"TextEffects"];
+}
+
+BOOL QPHandleOutsideTouch(UIEvent *event, id window) {
     // 最常见的形态就是这一句：面板关着 ⇒ 一个布尔判断就返回，别去碰 UIEvent。
     if (!gQPSwallowTouch && !gQPPanelOpen) return NO;
     if (!event || event.type != UIEventTypeTouches) return NO;
@@ -1129,7 +1163,11 @@ BOOL QPHandleOutsideTouch(UIEvent *event) {
     // ② 面板展开之前就按下的那根手指，它的后续事件一律不管（见 QPAnyTouchBegan 的注释）。
     if (!QPAnyTouchBegan(event)) return NO;
 
-    // ③ 新按下的手指、又不在面板窗口上 ⇒ 这才是「点面板外面」：收起面板。
+    // ③ 键盘 / 文本效果层：不属于我们这个窗口，但属于这次交互 ⇒ **不算**面板外。
+    //    放行（返回 NO），键盘照常收到这次点击。
+    if (QPIsTextInputWindow(window)) return NO;
+
+    // ④ 新按下的手指、又不在面板窗口上 ⇒ 这才是「点面板外面」：收起面板。
     //    吞掉是刻意的 —— 面板外那一下只负责「关掉面板」，不顺带点到下面的东西。
     gQPSwallowTouch = YES;
     QPLog(@"[panel] 面板外触摸 ⇒ 收起（这一串触摸一并吞掉，不点到底下的图标）");
