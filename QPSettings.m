@@ -51,6 +51,12 @@ static NSString *QPAnchorTitle(NSString *aid) {
     return @"自动 · 跟着触发来源";
 }
 
+/// 与 `QPAnchorIDs()` **一一对应**的符号名（顺序必须跟着改，否则图标会指错行）。
+static NSArray<NSString *> *QPAnchorSymbols(void) {
+    return @[ @"arrow.triangle.2.circlepath", @"arrow.down.to.line", @"arrow.up.to.line",
+              @"arrow.left.to.line", @"arrow.right.to.line" ];
+}
+
 static NSArray<NSString *> *QPActionIDs(void) {
     return @[ @"app", @"url", @"shortcut", @"menu", @"lock", @"flashlight", @"respring" ];
 }
@@ -99,6 +105,215 @@ static NSArray<NSString *> *QPIconNames(void) {
               @"doc.fill", @"trash.fill", @"link", @"bell.fill", @"person.fill" ];
 }
 
+#pragma mark - 统一的行样式（v0.0.30）
+
+/// 行高只给两个常量，**不做按字数的行高计算**。
+/// 徽章 30 + 标题 17pt（最多两行）+ 副标题 13pt（最多两行）= 最高 54pt，64 放得下。
+/// 🔴 一旦开始按字数估行高，就会掉进「宽度估不准 ⇒ 文字被切掉一半」的坑里：
+///    中英混排（"App · com.apple.camera"）按字数估宽差得很远。
+static const CGFloat QPCellRowTall  = 64.0;   // 标题 + 副标题
+static const CGFloat QPCellRowShort = 52.0;   // 只有一行字
+static const CGFloat QPCellPad      = 16.0;
+static const CGFloat QPCellBadge    = 30.0;
+static const CGFloat QPCellGap      = 12.0;
+
+/// 取这台系统真有的第一个符号名。
+/// 🔴 名字写错时 `systemImageNamed:` 只返回 nil（不会崩），界面上的结果是「一个空徽章」——
+///    看起来像页面出了 bug，用户没法判断是缺图还是没设置。所以每个位置都给 2~3 个候选，
+///    由下一个补上；`QPMakeCell` 还会把 `circle.fill` 当最后一个保底。
+static UIImage *QPSymbolFirst(NSArray<NSString *> *names, CGFloat pt) {
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:pt
+                                                        weight:UIImageSymbolWeightSemibold];
+    for (NSString *n in names) {
+        if (![n isKindOfClass:[NSString class]] || !n.length) continue;
+        UIImage *img = [UIImage systemImageNamed:n withConfiguration:cfg];
+        if (img) return img;
+    }
+    return nil;
+}
+
+static UIColor *QPTintLook(void)      { return [UIColor systemBlueColor]; }
+static UIColor *QPTintPop(void)       { return [UIColor systemPurpleColor]; }
+static UIColor *QPTintTrigger(void)   { return [UIColor systemOrangeColor]; }
+static UIColor *QPTintLandscape(void) { return [UIColor systemTealColor]; }
+static UIColor *QPTintButtons(void)   { return [UIColor systemIndigoColor]; }
+static UIColor *QPTintAdd(void)       { return [UIColor systemGreenColor]; }
+static UIColor *QPTintDanger(void)    { return [UIColor systemRedColor]; }
+static UIColor *QPTintNeutral(void)   { return [UIColor systemGrayColor]; }
+
+/// 按钮行按**动作**染色：同一个动作在面板上是什么感觉，列表里就是什么颜色。
+static UIColor *QPTintForAction(NSString *action) {
+    if ([action isEqualToString:@"app"])        return [UIColor systemBlueColor];
+    if ([action isEqualToString:@"url"])        return [UIColor systemTealColor];
+    if ([action isEqualToString:@"shortcut"])   return [UIColor systemOrangeColor];
+    if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
+    if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
+    if ([action isEqualToString:@"respring"])   return [UIColor systemRedColor];
+    return [UIColor systemGrayColor];           // lock / 还没设置动作
+}
+
+/// 动作 ⇒ 候选符号。顺序 = 优先命中，最后一个允许不存在（`QPMakeCell` 会再兜一层）。
+static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
+    if ([action isEqualToString:@"app"])        return @[ @"app.fill", @"square.grid.2x2" ];
+    if ([action isEqualToString:@"url"])        return @[ @"link", @"globe" ];
+    if ([action isEqualToString:@"shortcut"])   return @[ @"bolt.fill", @"list.bullet" ];
+    if ([action isEqualToString:@"menu"])       return @[ @"list.bullet", @"square.grid.2x2" ];
+    if ([action isEqualToString:@"lock"])       return @[ @"lock.fill" ];
+    if ([action isEqualToString:@"flashlight"]) return @[ @"flashlight.on.fill", @"sun.max.fill" ];
+    if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
+    return @[ @"questionmark.circle" ];
+}
+
+/// 设置页里「标题 + 副标题」这一类行的唯一长相：
+/// 左边一个圆角图标徽章（淡色底 + 同色字形），右边两行字。
+///
+/// 🔴 为什么不用 `UITableViewCellStyleSubtitle` 自带的 `imageView`：
+///    它给的是一张裸图（没有底色、颜色跟着继承），既不能按分组染色，
+///    也没法把「按钮自己的图标」和「这一行是什么设置」区分开。
+@interface QPSettingCell : UITableViewCell
+@property (nonatomic, copy) NSString *cellTitle;
+@property (nonatomic, copy) NSString *cellDetail;
+- (void)applySymbols:(NSArray<NSString *> *)symbols tint:(UIColor *)tint;
+@end
+
+@implementation QPSettingCell {
+    UIView *_badge;
+    UIImageView *_glyph;
+    UILabel *_title;
+    UILabel *_detail;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    // 🔴 固定用 Default：下面两行 label 自己画，Subtitle 自带的两个不用（不是隐藏那么简单，
+    //    Subtitle 的 label 还会参与它自己的布局，留着就是两套坐标打架）。
+    if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid])) {
+        self.textLabel.hidden = YES;
+        self.detailTextLabel.hidden = YES;
+
+        _badge = [[UIView alloc] initWithFrame:CGRectZero];
+        _badge.layer.cornerRadius = 8.0;
+        _badge.layer.cornerCurve = kCALayerCornerCurveContinuous;
+        _badge.userInteractionEnabled = NO;
+        [self.contentView addSubview:_badge];
+
+        _glyph = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _glyph.contentMode = UIViewContentModeScaleAspectFit;
+        [_badge addSubview:_glyph];
+
+        _title = [[UILabel alloc] initWithFrame:CGRectZero];
+        _title.font = [UIFont systemFontOfSize:17.0];
+        _title.textColor = [UIColor labelColor];
+        _title.numberOfLines = 2;
+        [self.contentView addSubview:_title];
+
+        _detail = [[UILabel alloc] initWithFrame:CGRectZero];
+        _detail.font = [UIFont systemFontOfSize:13.0];
+        _detail.textColor = [UIColor secondaryLabelColor];
+        _detail.numberOfLines = 2;
+        [self.contentView addSubview:_detail];
+    }
+    return self;
+}
+
+- (void)applySymbols:(NSArray<NSString *> *)symbols tint:(UIColor *)tint {
+    UIColor *t = tint ?: QPTintLook();
+    UIImage *img = nil;
+    if (symbols) {
+        NSMutableArray<NSString *> *cand = [NSMutableArray array];
+        for (NSString *n in symbols) {
+            if ([n isKindOfClass:[NSString class]] && n.length) [cand addObject:n];
+        }
+        // 保底：宁可图标不精准，也不要一个空徽章（空徽章看起来像页面坏了）。
+        [cand addObject:@"circle.fill"];
+        img = QPSymbolFirst(cand, 15.0);
+    }
+    _glyph.image = img;
+    _glyph.tintColor = t;
+    _badge.backgroundColor = [t colorWithAlphaComponent:0.15];
+    _badge.hidden = (img == nil);          // symbols 传 nil = 这一行是纯文字
+    [self setNeedsLayout];
+}
+
+- (void)setCellTitle:(NSString *)t {
+    _cellTitle = [t copy];
+    _title.text = _cellTitle;
+    [self setNeedsLayout];
+}
+
+- (void)setCellDetail:(NSString *)d {
+    _cellDetail = [d copy];
+    _detail.text = _cellDetail;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.contentView.bounds;
+    CGFloat h = b.size.height;
+    if (h < 1 || b.size.width < 1) return;
+
+    CGFloat x = QPCellPad;
+    if (!_badge.hidden) {
+        _badge.frame = CGRectMake(x, round((h - QPCellBadge) / 2.0), QPCellBadge, QPCellBadge);
+        _glyph.frame = CGRectMake(7.0, 7.0, QPCellBadge - 14.0, QPCellBadge - 14.0);
+        x += QPCellBadge + QPCellGap;
+    }
+    CGFloat tw = MAX(20.0, b.size.width - x - QPCellPad);
+
+    // 用 sizeThatFits 拿真实行数（numberOfLines 已经把上限压在 2 行），再竖排居中。
+    CGFloat th = ceil([_title sizeThatFits:CGSizeMake(tw, CGFLOAT_MAX)].height);
+    CGFloat dh = 0;
+    if (_detail.text.length) {
+        dh = ceil([_detail sizeThatFits:CGSizeMake(tw, CGFLOAT_MAX)].height);
+    }
+    CGFloat total = th + (dh > 0 ? 3.0 + dh : 0);
+    CGFloat y = round((h - total) / 2.0);
+    if (y < 2.0) y = 2.0;                  // 内容比格子高时也不往上溢出（宁可下边切一点）
+    _title.frame = CGRectMake(x, y, tw, th);
+    _detail.frame = CGRectMake(x, y + th + 3.0, tw, dh);
+}
+
+@end
+
+/// 设置页所有「标题 + 副标题」行的唯一构造点。
+/// - `symbols` 传 nil = 这一行不带图标（纯文字列表用）；
+/// - `detail` 传 nil = 只有一行字（行高该用 `QPCellRowShort`）。
+/// 🔴 传进来的符号名允许「这台系统没有」：逐个候选试，最后兜 `circle.fill`。
+static QPSettingCell *QPMakeCell(NSArray<NSString *> *symbols,
+                                 UIColor *tint,
+                                 NSString *title,
+                                 NSString *detail,
+                                 BOOL disclose,
+                                 BOOL selectable) {
+    QPSettingCell *c = [[QPSettingCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                           reuseIdentifier:nil];
+    c.cellTitle = title;
+    c.cellDetail = detail;
+    [c applySymbols:symbols tint:tint];
+    c.selectionStyle = selectable ? UITableViewCellSelectionStyleDefault
+                                  : UITableViewCellSelectionStyleNone;
+    if (disclose) c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    // 箭头 / 勾 / 滑块的颜色都从 tintColor 来，一处染色全套跟着变。
+    c.tintColor = tint ?: QPTintLook();
+    return c;
+}
+
+/// 「操作」分组那种单行小格（上移 / 下移 / 删除）：图标 + 一行字，标题可以单独染色。
+static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
+                                    UIColor *tint,
+                                    NSString *title,
+                                    UIColor *titleColor) {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                               reuseIdentifier:nil];
+    c.textLabel.text = title;
+    if (titleColor) c.textLabel.textColor = titleColor;
+    c.imageView.image = QPSymbolFirst(symbols, 18.0);
+    c.imageView.tintColor = tint;
+    c.tintColor = tint ?: QPTintLook();
+    return c;
+}
+
 #pragma mark - 通用单选列表
 
 @class QPButtonEditorViewController;
@@ -107,6 +322,13 @@ static NSArray<NSString *> *QPIconNames(void) {
 @property (nonatomic, copy) void (^onPick)(NSInteger index);
 @property (nonatomic) NSInteger selectedIndex;
 @property (nonatomic, copy) NSArray<NSString *> *items;
+/// 可选的副标题 / 图标，与 `items` **一一对应**。
+/// 🔴 数量对不上就整组忽略（按行取的时候还要再判一次越界）：
+///    错位的图标会指到别的行上，比没有图标糟得多。
+@property (nonatomic, copy) NSArray<NSString *> *details;
+@property (nonatomic, copy) NSArray<NSString *> *symbols;
+/// 徽章 / 勾的颜色。默认蓝。
+@property (nonatomic, strong) UIColor *tint;
 - (instancetype)initWithTitle:(NSString *)title items:(NSArray<NSString *> *)items selected:(NSInteger)selected;
 @end
 
@@ -117,6 +339,7 @@ static NSArray<NSString *> *QPIconNames(void) {
         self.title = title;
         _items = [items copy];
         _selectedIndex = selected;
+        _tint = QPTintLook();
     }
     return self;
 }
@@ -125,11 +348,22 @@ static NSArray<NSString *> *QPIconNames(void) {
     return (NSInteger)self.items.count;
 }
 
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    // 选项里有长句（"运行快捷指令（值 = 指令名）"），统一给两行的高度。
+    return QPCellRowTall;
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    c.textLabel.text = self.items[(NSUInteger)ip.row];
-    c.textLabel.numberOfLines = 0;
-    c.accessoryType = (ip.row == self.selectedIndex) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    NSUInteger row = (NSUInteger)ip.row;
+    if (row >= self.items.count) {
+        return [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    }
+    NSString *title = self.items[row];
+    NSString *detail = (row < self.details.count) ? self.details[row] : nil;
+    NSArray<NSString *> *syms = (row < self.symbols.count) ? @[ self.symbols[row] ] : nil;
+    QPSettingCell *c = QPMakeCell(syms, self.tint, title, detail, NO, YES);
+    c.accessoryType = (ip.row == self.selectedIndex) ? UITableViewCellAccessoryCheckmark
+                                                     : UITableViewCellAccessoryNone;
     return c;
 }
 
@@ -161,6 +395,11 @@ static NSArray<NSString *> *QPIconNames(void) {
     return self;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.tableView.rowHeight = 46.0;    // 一屏多看几个，图标是主角
+}
+
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     return (NSInteger)QPIconNames().count;
 }
@@ -169,8 +408,12 @@ static NSArray<NSString *> *QPIconNames(void) {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     NSString *name = QPIconNames()[(NSUInteger)ip.row];
     c.textLabel.text = name;
-    c.imageView.image = [UIImage systemImageNamed:name];
-    c.accessoryType = [name isEqualToString:self.current] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    // 20pt：既看得出是什么图形，又不至于挤成一团（名字本身也要看得清）。
+    c.imageView.image = QPSymbolFirst(@[ name ], 20.0);
+    c.imageView.tintColor = [UIColor labelColor];
+    BOOL on = [name isEqualToString:self.current];
+    c.accessoryType = on ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    c.tintColor = QPTintLook();
     return c;
 }
 
@@ -626,26 +869,23 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
     [self.tableView reloadData];
 }
 
-- (UITableViewCell *)disclosureCellWithTitle:(NSString *)title detail:(NSString *)detail {
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.textLabel.text = title;
-    c.detailTextLabel.text = detail;
-    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return c;
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    // 字段区（section 0）和子项区都是「图标 + 标题 + 副标题」；只有末尾的「操作」是单行小格。
+    if (ip.section == 0) return QPCellRowTall;
+    if (ip.section == [self itemsSection] && [self showsItemsSection]) return QPCellRowTall;
+    return QPCellRowShort;
 }
 
 - (UITableViewCell *)textFieldCellWithTitle:(NSString *)title
                                         key:(NSString *)key
                                 placeholder:(NSString *)placeholder
-                                    enabled:(BOOL)enabled {
+                                    enabled:(BOOL)enabled
+                                    symbols:(NSArray<NSString *> *)symbols
+                                       tint:(UIColor *)tint {
     NSMutableDictionary *b = [self button];
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.textLabel.text = title;
-    c.selectionStyle = UITableViewCellSelectionStyleNone;
-    c.detailTextLabel.text = enabled ? nil : @"该动作不需要值";
+    QPSettingCell *c = QPMakeCell(symbols, tint, title, enabled ? nil : @"该动作不需要值", NO, NO);
 
-    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 190, 32)];
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 170, 32)];
     tf.text = QPStr(b, key, @"");
     tf.placeholder = placeholder;
     tf.textAlignment = NSTextAlignmentRight;
@@ -682,21 +922,32 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
     if (ip.section == 0) {
         NSString *action = QPStr(b, @"action", @"");
+        UIColor *actTint = QPTintForAction(action);
         switch (ip.row) {
             case 0:
-                return [self textFieldCellWithTitle:@"标题" key:@"title" placeholder:@"显示的名字" enabled:YES];
-            case 1:
-                return [self disclosureCellWithTitle:@"图标" detail:QPStr(b, @"symbol", @"(未设置)")];
+                return [self textFieldCellWithTitle:@"标题" key:@"title"
+                                        placeholder:@"显示的名字" enabled:YES
+                                            symbols:@[ @"textformat", @"tag" ] tint:QPTintButtons()];
+            case 1: {
+                // 这一行的徽章就是按钮**当前**的图标：改完立刻看见，不用回面板确认。
+                NSString *sym = QPStr(b, @"symbol", @"");
+                return QPMakeCell(@[ sym, @"photo.fill" ], actTint, @"图标",
+                                  sym.length ? sym : @"(未设置，面板上显示首字母)", YES, YES);
+            }
             case 2:
-                return [self disclosureCellWithTitle:@"动作" detail:QPActionTitle(action)];
+                return QPMakeCell(QPSymbolsForAction(action), actTint, @"动作",
+                                  QPActionTitle(action), YES, YES);
             case 3:
                 return [self textFieldCellWithTitle:@"值" key:@"value"
                                         placeholder:QPActionNeedsValue(action) ? @"bundleId 或 URL" : @""
-                                            enabled:QPActionNeedsValue(action)];
+                                            enabled:QPActionNeedsValue(action)
+                                            symbols:@[ @"pencil", @"square.and.pencil" ]
+                                               tint:QPTintNeutral()];
             default: {   // case 4: 只有 shortcut 才有这一行
                 NSString *sid = QPStr(b, @"shortcutID", @"");
                 NSString *detail = sid.length ? QPStr(b, @"value", @"(已选，未记下名字)") : @"未选择";
-                return [self disclosureCellWithTitle:@"从已安装快捷指令中选择" detail:detail];
+                return QPMakeCell(@[ @"list.bullet", @"bolt.fill" ], QPTintTrigger(),
+                                  @"从已安装快捷指令中选择", detail, YES, YES);
             }
         }
     }
@@ -704,10 +955,8 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
     if (ip.section == [self itemsSection] && [self showsItemsSection]) {
         NSArray<NSMutableDictionary *> *items = [self itemArray];
         if ((NSUInteger)ip.row >= items.count) {      // 末尾：添加
-            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            c.textLabel.text = @"＋ 添加子项";
-            c.textLabel.textColor = self.view.tintColor;
-            return c;
+            return QPMakeCell(@[ @"plus.circle.fill" ], QPTintAdd(), @"添加子项",
+                              @"默认给一个锁屏，加完就能用", NO, YES);
         }
         NSMutableDictionary *it = items[(NSUInteger)ip.row];
         NSString *action = QPStr(it, @"action", @"");
@@ -715,21 +964,23 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         NSString *detail = QPActionNeedsValue(action) && value.length
                          ? [NSString stringWithFormat:@"%@ · %@", QPActionTitle(action), value]
                          : QPActionTitle(action);
-        return [self disclosureCellWithTitle:QPStr(it, @"title", @"(无标题)") detail:detail];
+        return QPMakeCell(@[ QPStr(it, @"symbol", @""), @"app.fill" ], QPTintForAction(action),
+                          QPStr(it, @"title", @"(无标题)"), detail, YES, YES);
     }
 
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (ip.row == 0) {
-        c.textLabel.text = @"上移";
+        UITableViewCell *c = QPPlainCell(@[ @"arrow.up" ], QPTintButtons(), @"上移", nil);
         c.textLabel.enabled = (self.index > 0);
-    } else if (ip.row == 1) {
-        c.textLabel.text = @"下移";
-        c.textLabel.enabled = (self.index + 1 < self.list.count);
-    } else {
-        c.textLabel.text = self.allowsNesting ? @"删除这个按钮" : @"删除这个子项";
-        c.textLabel.textColor = [UIColor systemRedColor];
+        return c;
     }
-    return c;
+    if (ip.row == 1) {
+        UITableViewCell *c = QPPlainCell(@[ @"arrow.down" ], QPTintButtons(), @"下移", nil);
+        c.textLabel.enabled = (self.index + 1 < self.list.count);
+        return c;
+    }
+    return QPPlainCell(@[ @"trash.fill" ], QPTintDanger(),
+                       self.allowsNesting ? @"删除这个按钮" : @"删除这个子项",
+                       [UIColor systemRedColor]);
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
@@ -753,16 +1004,21 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             //    不解析），给了选项却永远展开不了 —— 那是界面在暗示一件代码没做的事。
             NSMutableArray<NSString *> *ids = [NSMutableArray array];
             NSMutableArray<NSString *> *titles = [NSMutableArray array];
+            NSMutableArray<NSString *> *syms = [NSMutableArray array];
             for (NSString *aid in QPActionIDs()) {
                 if (!self.allowsNesting && [aid isEqualToString:@"menu"]) continue;
                 [ids addObject:aid];
                 [titles addObject:QPActionTitle(aid)];
+                [syms addObject:QPSymbolsForAction(aid).firstObject ?: @"circle.fill"];
             }
             NSInteger cur = (NSInteger)[ids indexOfObject:QPStr(b, @"action", @"")];
             if (cur == (NSInteger)NSNotFound) cur = -1;    // -1 = 一个都不打勾（不撒谎）
             QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"动作类型"
                                                                                 items:titles
                                                                              selected:cur];
+            vc.symbols = syms;      // 与 titles 同一次循环生成，天然一一对应
+            vc.details = ids;       // 副标题给 plist 里的原值：要手改配置的人用得着
+            vc.tint = QPTintButtons();
             __weak typeof(self) ws = self;
             vc.onPick = ^(NSInteger idx) {
                 QPButtonEditorViewController *s = ws;
@@ -873,7 +1129,10 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self
                                                       action:@selector(handleDone:)];
-    self.tableView.rowHeight = 50;
+    // 大标题：本页是根页面，往下滚会收成小标题；推进去的子页面自动是 inline 标题。
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    self.navigationController.navigationBar.prefersLargeTitles = YES;
+    // 行高交给 heightForRowAtIndexPath:，这里不再写死一个全局值。
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -937,13 +1196,10 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     }
 }
 
-- (UITableViewCell *)subtitleCellWithTitle:(NSString *)title detail:(NSString *)detail {
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.textLabel.text = title;
-    c.detailTextLabel.text = detail;
-    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    c.selectionStyle = UITableViewCellSelectionStyleNone;
-    return c;
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    // 弹出动画那 4 档只有一行字（勾在右边），其余都是「图标 + 标题 + 副标题」。
+    if (ip.section == QPSectionPop && ip.row < 4) return QPCellRowShort;
+    return QPCellRowTall;
 }
 
 - (UIStepper *)stepperMin:(double)lo max:(double)hi step:(double)step value:(double)value action:(SEL)action {
@@ -968,55 +1224,63 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
     switch (ip.section) {
         case QPSectionLook: {
-            UITableViewCell *c = nil;
+            QPSettingCell *c = nil;
             if (ip.row == 0) {
                 NSInteger cols = (NSInteger)QPDbl(doc, @"columns", 4);
-                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"列数：%ld", (long)cols]
-                                         detail:@"2 ~ 8"];
+                c = QPMakeCell(@[ @"square.grid.2x2" ], QPTintLook(),
+                               [NSString stringWithFormat:@"列数：%ld", (long)cols],
+                               @"2 ~ 8", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:8 step:1 value:cols action:@selector(columnsChanged:)];
             } else if (ip.row == 1) {
                 double pct = QPDbl(doc, @"maxHeightPercent", 0.45) * 100.0;
-                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"最大高度：%.0f%%", pct]
-                                         detail:@"占屏幕高度 20% ~ 90%"];
+                c = QPMakeCell(@[ @"arrow.up.and.down" ], QPTintLook(),
+                               [NSString stringWithFormat:@"最大高度：%.0f%%", pct],
+                               @"占屏幕高度 20% ~ 90%", NO, NO);
                 c.accessoryView = [self stepperMin:20 max:90 step:5 value:pct action:@selector(maxHeightChanged:)];
             } else if (ip.row == 2) {
                 double dist = QPDbl(doc, @"triggerDistance", 70);
-                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"触发范围：%.0f pt", dist]
-                                         detail:@"点开看屏幕示意图，拖滑块调"];
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                c = QPMakeCell(@[ @"hand.draw", @"hand.point.up" ], QPTintLook(),
+                               [NSString stringWithFormat:@"触发范围：%.0f pt", dist],
+                               @"点开看屏幕示意图，拖滑块调", YES, YES);
             } else if (ip.row == 3) {
-                c = [self subtitleCellWithTitle:@"面板位置"
-                                         detail:QPAnchorTitle(QPStr(doc, @"anchorMode", @"auto"))];
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                c = QPMakeCell(@[ @"rectangle.split.2x1", @"rectangle.grid.1x2" ], QPTintLook(),
+                               @"面板位置",
+                               QPAnchorTitle(QPStr(doc, @"anchorMode", @"auto")), YES, YES);
             } else if (ip.row == 4) {
                 NSInteger side = (NSInteger)QPDbl(doc, @"sideColumns", 2);
-                c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"侧边列数：%ld", (long)side]
-                                         detail:@"左侧/右侧竖排时用；2 ~ 4"];
+                c = QPMakeCell(@[ @"rectangle.split.3x1", @"rectangle.split.2x1" ], QPTintLook(),
+                               [NSString stringWithFormat:@"侧边列数：%ld", (long)side],
+                               @"左侧/右侧竖排时用；2 ~ 4", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:4 step:1 value:side action:@selector(sideColumnsChanged:)];
             } else {
-                c = [self subtitleCellWithTitle:@"横屏单独配置"
-                                         detail:@"列数/位置/按钮表可跟竖屏不同"];
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                c = QPMakeCell(@[ @"rectangle.landscape.rotate", @"rectangle" ], QPTintLandscape(),
+                               @"横屏单独配置",
+                               @"列数/位置/按钮表可跟竖屏不同", YES, YES);
             }
             return c;
         }
 
         case QPSectionPop: {
             if (ip.row < 4) {
-                UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
                 NSString *sid = QPStr(doc, @"popStyle", @"bouncy");
                 NSString *name = QPPopStyleIDs()[(NSUInteger)ip.row];
-                c.textLabel.text = QPPopStyleTitle(name);
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-                c.accessoryType = [sid isEqualToString:name] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+                // 四档各给一个形状：稳 / 弹 / 回弹两下 / 不动，一眼能对上名字。
+                NSArray<NSArray<NSString *> *> *shapes = @[ @[ @"circle" ],
+                                                            @[ @"arrow.up.arrow.down" ],
+                                                            @[ @"waveform" ],
+                                                            @[ @"minus" ] ];
+                BOOL on = [sid isEqualToString:name];
+                QPSettingCell *c = QPMakeCell(shapes[(NSUInteger)ip.row], QPTintPop(),
+                                             QPPopStyleTitle(name), nil, NO, YES);
+                c.accessoryType = on ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
                 return c;
             }
             double dur = QPDbl(doc, @"popDuration", 0.40);
-            UITableViewCell *c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"时长：%.2f s", dur]
-                                                     detail:@"拖动调，松手即生效"];
+            // 🔴 副标题必须短：这一行的滑块吃掉 165pt，留给字的宽度不到 90pt，
+            //    「拖动调，松手即生效」会被折成两行，标题也折，加起来超过行高。
+            QPSettingCell *c = QPMakeCell(@[ @"timer", @"clock" ], QPTintPop(),
+                                         [NSString stringWithFormat:@"时长：%.2f s", dur],
+                                         @"松手即生效", NO, NO);
             UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 165, 34)];
             sl.minimumValue = 0.10;
             sl.maximumValue = 1.00;
@@ -1035,7 +1299,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 NSString *detail = avail
                     ? @"交给系统后台执行，界面不出现"
                     : @"这台系统没有可用入口，会先跳快捷指令 App";
-                UITableViewCell *c = [self subtitleCellWithTitle:@"快捷指令就地执行" detail:detail];
+                QPSettingCell *c = QPMakeCell(@[ @"bolt.fill" ], QPTintTrigger(),
+                                             @"快捷指令就地执行", detail, NO, NO);
                 c.accessoryView = [self switchOn:QPBool(doc, @"runShortcutInPlace", YES)
                                           action:@selector(inPlaceChanged:)];
                 return c;
@@ -1048,25 +1313,31 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 NSString *detail = !avail
                     ? @"这台系统没有可用入口（关掉吧，按了也不会生效）"
                     : (on ? @"音量上 ⇒ 右侧，音量下 ⇒ 左侧；再按一次收起" : @"默认关：音量键仍然是系统的音量键");
-                UITableViewCell *c = [self subtitleCellWithTitle:@"音量键唤出面板" detail:detail];
+                QPSettingCell *c = QPMakeCell(@[ @"speaker.wave.2.fill" ], QPTintTrigger(),
+                                             @"音量键唤出面板", detail, NO, NO);
                 c.accessoryView = [self switchOn:on action:@selector(volumeKeysChanged:)];
                 return c;
             }
             if (ip.row == 4) {
                 // 只在音量键触发开着时才有意义：关着的行留着但变灰，说明「不是没这个功能」。
                 BOOL keysOn = QPBool(doc, @"triggerVolumeKeys", NO);
-                UITableViewCell *c = [self subtitleCellWithTitle:@"音量键同时调音量"
-                                                         detail:(keysOn ? @"关 = 音量键只当触发器，不出音量 HUD"
-                                                                        : @"先打开上面那一行")];
+                QPSettingCell *c = QPMakeCell(@[ @"speaker.wave.3.fill", @"speaker.wave.2.fill" ],
+                                             QPTintTrigger(),
+                                             @"音量键同时调音量",
+                                             (keysOn ? @"关 = 音量键只当触发器，不出音量 HUD"
+                                                     : @"先打开上面那一行"), NO, NO);
                 UISwitch *sw = [self switchOn:QPBool(doc, @"volumeKeyKeepsVolume", NO)
                                        action:@selector(volumeKeepsVolumeChanged:)];
                 sw.enabled = keysOn;
                 c.accessoryView = sw;
                 return c;
             }
-            UITableViewCell *c = [self subtitleCellWithTitle:(ip.row == 0 ? @"Home 条下拉" : @"状态栏下拉")
-                                                     detail:(ip.row == 0 ? @"关掉 = 触发权交给 Actra"
-                                                                         : @"默认关闭：留着控制中心的入口")];
+            QPSettingCell *c = QPMakeCell((ip.row == 0 ? @[ @"arrow.down.to.line" ]
+                                                        : @[ @"chevron.down.circle", @"arrow.down.to.line" ]),
+                                          QPTintTrigger(),
+                                          (ip.row == 0 ? @"Home 条下拉" : @"状态栏下拉"),
+                                          (ip.row == 0 ? @"关掉 = 触发权交给 Actra"
+                                                       : @"默认关闭：留着控制中心的入口"), NO, NO);
             BOOL on = (ip.row == 0) ? QPBool(doc, @"triggerHomeBar", YES)
                                     : QPBool(doc, @"triggerStatusBar", NO);
             c.accessoryView = [self switchOn:on
@@ -1080,30 +1351,27 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             if ([raw isKindOfClass:[NSDictionary class]]) ls = [raw mutableCopy];
             if (ip.row == 0) {
                 NSInteger cols = (NSInteger)QPDbl(ls, @"columns", QPDbl(doc, @"columns", 4));
-                UITableViewCell *c = [self subtitleCellWithTitle:[NSString stringWithFormat:@"横屏列数：%ld", (long)cols]
-                                                         detail:@"不写 = 沿用竖屏"];
+                QPSettingCell *c = QPMakeCell(@[ @"square.grid.2x2" ], QPTintLandscape(),
+                                             [NSString stringWithFormat:@"横屏列数：%ld", (long)cols],
+                                             @"不写 = 沿用竖屏", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:10 step:1 value:cols action:@selector(lsColumnsChanged:)];
                 return c;
             } else if (ip.row == 1) {
                 NSString *cur = QPStr(ls, @"anchorMode", QPStr(doc, @"anchorMode", @"auto"));
-                UITableViewCell *c = [self subtitleCellWithTitle:@"横屏面板位置" detail:QPAnchorTitle(cur)];
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-                return c;
+                return QPMakeCell(@[ @"rectangle.split.2x1", @"rectangle.grid.1x2" ], QPTintLandscape(),
+                                  @"横屏面板位置", QPAnchorTitle(cur), YES, YES);
             }
             NSArray *lb = ls[@"buttons"];
-            UITableViewCell *c = [self subtitleCellWithTitle:@"独立按钮表"
-                                                     detail:(lb.count ? [NSString stringWithFormat:@"已配 %lu 个（plist）", (unsigned long)lb.count]
-                                                                      : @"未配置 = 沿用竖屏按钮表")];
-            return c;
+            return QPMakeCell(@[ @"list.bullet.rectangle", @"list.bullet" ], QPTintLandscape(),
+                              @"独立按钮表",
+                              (lb.count ? [NSString stringWithFormat:@"已配 %lu 个（plist）", (unsigned long)lb.count]
+                                        : @"未配置 = 沿用竖屏按钮表"), NO, NO);
         }
 
         default: {
             NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
-            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
             if (ip.row < (NSInteger)btns.count) {
                 NSMutableDictionary *b = btns[(NSUInteger)ip.row];
-                c.textLabel.text = QPStr(b, @"title", @"(无标题)");
                 NSString *action = QPStr(b, @"action", @"");
                 NSString *value = QPStr(b, @"value", @"");
                 NSString *detail = value.length
@@ -1117,17 +1385,13 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                         ? [NSString stringWithFormat:@"子菜单 · %lu 项", (unsigned long)sub.count]
                         : @"子菜单 · 还没有子项（点开没反应）";
                 }
-                c.detailTextLabel.text = detail;
-                c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-                c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
-            } else {
-                c.textLabel.text = @"＋ 添加按钮";
-                c.textLabel.textColor = self.view.tintColor;
-                c.detailTextLabel.text = nil;
-                c.selectionStyle = UITableViewCellSelectionStyleDefault;
+                // 徽章直接用按钮**自己**的图标：列表和面板长得一样，改错了一眼能看出来。
+                NSString *sym = QPStr(b, @"symbol", @"");
+                return QPMakeCell(@[ sym, @"app.fill" ], QPTintForAction(action),
+                                  QPStr(b, @"title", @"(无标题)"), detail, YES, YES);
             }
-            return c;
+            return QPMakeCell(@[ @"plus.circle.fill" ], QPTintAdd(), @"添加按钮",
+                              @"从模板里挑一个，再改它的值", NO, YES);
         }
     }
 }
@@ -1181,9 +1445,13 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     [QPStore shared].doc[@"popDuration"] = @(v);
     // 🔴 这里**不能** reloadData / reloadSection：那会重建正在被拖的 UISlider，
     //    手指还按着，控件已经被销毁 —— 表现是「拖到一半弹回去」。
+    // 🔴 也不能写 `c.textLabel.text`：v0.0.30 起那一行是 QPSettingCell，自带的 textLabel
+    //    是隐藏的，写进去等于改一个没人看得见的 label —— 滑块拖着数字不动。
     NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:QPSectionPop];
     UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
-    c.textLabel.text = [NSString stringWithFormat:@"时长：%.2f s", v];
+    if ([c isKindOfClass:[QPSettingCell class]]) {
+        ((QPSettingCell *)c).cellTitle = [NSString stringWithFormat:@"时长：%.2f s", v];
+    }
     [[QPStore shared] commit];
 }
 
@@ -1243,6 +1511,9 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
         QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"面板位置"
                                                                             items:titles
                                                                          selected:idx];
+        vc.symbols = QPAnchorSymbols();     // 与 QPAnchorIDs() 同序
+        vc.details = QPAnchorIDs();         // 副标题给 plist 原值
+        vc.tint = QPTintLook();
         __weak typeof(self) ws = self;
         vc.onPick = ^(NSInteger pick) {
             QPSettingsViewController *st = ws;
@@ -1266,6 +1537,9 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
         QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"横屏面板位置"
                                                                             items:titles
                                                                          selected:idx];
+        vc.symbols = QPAnchorSymbols();
+        vc.details = QPAnchorIDs();
+        vc.tint = QPTintLandscape();
         __weak typeof(self) ws = self;
         vc.onPick = ^(NSInteger pick) {
             QPSettingsViewController *st = ws;
@@ -1296,13 +1570,25 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     }
 
     // 「添加」：给一组模板，避免让用户从空白字典开始填
+    // 模板行 = 图标 + 名字 + 「动作 · 值」：挑的时候就看得见它带着什么参数。
+    NSArray<NSDictionary *> *tpls = QPButtonTemplates();
     NSMutableArray<NSString *> *titles = [NSMutableArray array];
-    for (NSDictionary *t in QPButtonTemplates()) {
-        [titles addObject:[NSString stringWithFormat:@"%@  （%@）", t[@"title"], t[@"action"]]];
+    NSMutableArray<NSString *> *details = [NSMutableArray array];
+    NSMutableArray<NSString *> *syms = [NSMutableArray array];
+    for (NSDictionary *t in tpls) {
+        [titles addObject:t[@"title"] ?: @"(无标题)"];
+        NSString *v = t[@"value"];
+        NSString *d = v.length ? [NSString stringWithFormat:@"%@ · %@", t[@"action"], v]
+                               : (t[@"action"] ?: @"");
+        [details addObject:d];
+        [syms addObject:t[@"symbol"] ?: @"circle.fill"];
     }
     QPChoiceViewController *vc = [[QPChoiceViewController alloc] initWithTitle:@"添加按钮"
                                                                         items:titles
                                                                      selected:-1];
+    vc.details = details;
+    vc.symbols = syms;
+    vc.tint = QPTintAdd();
     __weak typeof(self) ws = self;
     vc.onPick = ^(NSInteger idx) {
         QPSettingsViewController *s = ws;
