@@ -259,7 +259,17 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
         _glyph.frame = CGRectMake(7.0, 7.0, QPCellBadge - 14.0, QPCellBadge - 14.0);
         x += QPCellBadge + QPCellGap;
     }
-    CGFloat tw = MAX(20.0, b.size.width - x - QPCellPad);
+    // 🔴 留给 accessory（开关/滑块/勾/箭头）的宽度到底有没有从 contentView 里扣掉，
+    //    不同 iOS 版本、不同 accessory 并不一致：`inset` 是 UIKit **已经**扣掉的量，
+    //    不够的部分（`still`）才自己补。宁可右边多留一点白，也不能让字钻到开关底下
+    //    —— 那看起来像布局崩了，而且只在带开关的那些行上出现，很容易被当成别的 bug。
+    CGFloat reserve = 0;
+    UIView *acc = self.accessoryView;
+    if (acc && !acc.hidden) reserve = acc.bounds.size.width + 8.0;
+    else if (self.accessoryType != UITableViewCellAccessoryNone) reserve = 24.0;
+    CGFloat inset = MAX(0.0, self.bounds.size.width - b.size.width);
+    CGFloat still = MAX(0.0, reserve - inset);
+    CGFloat tw = MAX(20.0, b.size.width - x - QPCellPad - still);
 
     // 用 sizeThatFits 拿真实行数（numberOfLines 已经把上限压在 2 行），再竖排居中。
     CGFloat th = ceil([_title sizeThatFits:CGSizeMake(tw, CGFLOAT_MAX)].height);
