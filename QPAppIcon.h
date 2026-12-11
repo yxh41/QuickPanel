@@ -45,6 +45,27 @@ UIImage * _Nullable QPResolvedButtonIconEx(QPButton * _Nullable b, CGFloat pt, B
 /// **别在调用点写自己的数值**。
 CGFloat QPAppIconCornerRadius(CGFloat side);
 
+/// 「内置图标」的取图出口：**代码画出来的图**，一个系统符号都不依赖。
+///
+/// 🔴 为什么需要这条路：有些图形系统**永远不给** —— 蓝牙符文是 Bluetooth SIG 的注册商标，
+///    SF Symbols 无论哪个版本都没有 `bluetooth`（第三方图标库里 Lucide / Material / Feather
+///    全都有，唯独 Apple 没有，就是商标原因）。写死一个不存在的名字 ⇒ 取不到 ⇒ 界面上
+///    那一行只剩文字，而"名字不存在"和"符号在但画不出来"在界面上一模一样。
+///    ⇒ 这类图形自己画，任何 iOS 都出得来。
+///
+/// `name` 必须带 `@` 前缀（`@bluetooth`）才会命中；不带前缀一律返回 nil ——
+/// 让调用方保持「系统符号优先」的次序（系统哪天真的给了 `bluetooth`，就用系统的）。
+/// 返回的图是 **template** 渲染模式，颜色由显示端的 tintColor 决定。
+UIImage * _Nullable QPImageForBuiltinIcon(NSString * _Nullable name, CGFloat pt);
+
+/// 这个名字是不是内置图标（带 `@` 前缀且内置表里有这一项）。
+/// 判断与取图**同源**：不要在调用点写 `hasPrefix:@"@"` 当判据。
+BOOL QPIsBuiltinIcon(NSString * _Nullable name);
+
+/// 人读的名字：内置图标去掉 `@` 前缀（`@bluetooth` ⇒ `bluetooth`）。
+/// ⛔ 存进配置时**必须用原值**（带 `@`），只有显示用这个。
+NSString *QPIconDisplayName(NSString * _Nullable name);
+
 #ifdef __cplusplus
 }
 #endif

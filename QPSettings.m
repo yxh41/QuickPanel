@@ -97,13 +97,21 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
 
 /// 图标候选清单。
 ///
-/// 🔴 这份清单是**写死**的，能力由系统版本决定 —— 里面必然有几个名字在某些系统上没有
-///    （用户报的现象：「选图标里有两个没有图标，只有文字」）。
-///    原来那句「只在 iOS 16 上确认存在的名字」是**假的自证**：我们根本没有在设备上逐个验过。
-///    ⇒ 真正能用的那份由 `QPIconNamesUsable()` 在运行期筛出来，清单本身只是候选。
+/// 每一项是三种东西之一，**不能只看名字像符号就当它是符号**：
+///   ① 普通系统符号（`wifi` / `gear` …）——iOS 13 起就有；
+///   ② 版本限定的系统符号（`cellularbars` 之类）——旧系统上没有，靠运行期筛；
+///   ③ `@` 开头的**内置自绘图标**（`@bluetooth`）——系统永远不给的那些图形。
+///      🔴 蓝牙符文是 Bluetooth SIG 的注册商标，SF Symbols 任何版本里都没有 `bluetooth`；
+///         写一个不存在的名字，界面上那一行只剩文字，而"名字不存在"和"符号在但画不出来"
+///         在界面上一模一样 —— 所以这类图形自己画（`QPImageForBuiltinIcon`）。
+///
+/// 这份清单只是**候选**：真正能用的那份由 `QPIconNamesUsable()` 在运行期筛出来。
 static NSArray<NSString *> *QPIconNames(void) {
     return @[ @"flashlight.on.fill", @"lock.fill", @"lock.open.fill", @"gear", @"camera.fill",
-              @"square.grid.2x2", @"arrow.clockwise", @"wifi", @"bluetooth", @"airplane",
+              @"square.grid.2x2", @"arrow.clockwise",
+              // 网络类：蜂窝数据在 SF Symbols 里是「信号格」或「信号塔 + 电波」，没有叫 cellular 的
+              @"wifi", @"cellularbars", @"antenna.radiowaves.left.and.right", @"airplane",
+              @"@bluetooth",
               @"moon.fill", @"sun.max.fill", @"clock", @"alarm", @"timer", @"calculator",
               @"calendar", @"envelope.fill", @"phone.fill", @"message.fill", @"music.note",
               @"play.fill", @"house.fill", @"magnifyingglass", @"plus.circle.fill", @"bolt.fill",
@@ -112,6 +120,14 @@ static NSArray<NSString *> *QPIconNames(void) {
               @"speaker.wave.2.fill", @"location.fill", @"shield.fill", @"icloud.fill",
               @"doc.fill", @"trash.fill", @"link", @"bell.fill", @"person.fill" ];
 }
+
+/// 本机缺少的候选，逗号拼接（为空 = 一个都不缺）。图标页顶部直接印出来。
+/// 🔴 为什么要有这个：上一版只在日志里说「已从候选里剔除」，用户在界面上只能看到
+///    「某几行没了」——分不清是"名字不存在"、"系统版本没有"，还是"筛错了"。
+///    不靠翻日志，界面自己说。
+static NSString *gQPIconMissing = nil;
+/// 缺几个（与 `gQPIconMissing` **在同一处赋值** ⇒ 数不会和名字对不上）。
+static NSUInteger gQPIconMissingCount = 0;
 
 /// 本机**真的能画出来**的候选符号。
 ///
@@ -126,14 +142,18 @@ static NSArray<NSString *> *QPIconNamesUsable(void) {
         NSMutableArray<NSString *> *ok = [NSMutableArray array];
         NSMutableArray<NSString *> *missing = [NSMutableArray array];
         for (NSString *name in QPIconNames()) {
-            // 存在性判断用**不带配置**的形式：带 pointSize/weight 的配置是给渲染用的，
-            // 拿它当「有没有这个符号」的判据会多一层与本事无关的变量。
+            // ① 内置自绘图标（`@` 开头）**永远可用**：图是我们自己画的，不存在"系统不给"。
+            //    判据和取图同源（都问 `QPIsBuiltinIcon`），不在调用点写 hasPrefix:@"@"。
+            if (QPIsBuiltinIcon(name)) { [ok addObject:name]; continue; }
+            // ② 系统符号：存在性用**不带配置**的形式判。带 pointSize/weight 的配置是给渲染用的，
+            //    拿它当「有没有这个符号」的判据会多一层与本事无关的变量。
             if ([UIImage systemImageNamed:name]) [ok addObject:name];
-            else [missing addObject:name];
+            else [missing addObject:QPIconDisplayName(name)];
         }
         if (missing.count) {
-            QPLog(@"[icon] 本机没有这些符号，已从候选里剔除：%@",
-                  [missing componentsJoinedByString:@", "]);
+            gQPIconMissingCount = missing.count;
+            gQPIconMissing = [missing componentsJoinedByString:@", "];
+            QPLog(@"[icon] 本机缺少这些候选，已从列表里隐藏：%@", gQPIconMissing);
         }
         // 一个都不剩 ⇒ 「取符号」这条路整体坏了，此时别把列表清空（空列表比不全更糟）。
         usable = ok.count ? ok : QPIconNames();
@@ -157,14 +177,27 @@ static const CGFloat QPCellGap      = 12.0;
 /// 🔴 名字写错时 `systemImageNamed:` 只返回 nil（不会崩），界面上的结果是「一个空徽章」——
 ///    看起来像页面出了 bug，用户没法判断是缺图还是没设置。所以每个位置都给 2~3 个候选，
 ///    由下一个补上；`QPMakeCell` 还会把 `circle.fill` 当最后一个保底。
+///
+/// 取图次序（和面板那条路**同一套**，别在两处各排一遍）：
+///   ① `@` 前缀 ⇒ 内置自绘图标；
+///   ② 系统符号（带 pt/weight 配置）；
+///   ③ 裸名再问一次内置表 —— 兼容 v0.0.40 之前存下的 `bluetooth` 这类旧值。
+/// ②③ 的次序不能反：反了就是"系统哪天真给了同名符号，我们还画自己那份"。
 static UIImage *QPSymbolFirst(NSArray<NSString *> *names, CGFloat pt) {
     UIImageSymbolConfiguration *cfg =
         [UIImageSymbolConfiguration configurationWithPointSize:pt
                                                         weight:UIImageSymbolWeightSemibold];
     for (NSString *n in names) {
         if (![n isKindOfClass:[NSString class]] || !n.length) continue;
+
+        UIImage *builtin = QPImageForBuiltinIcon(n, pt);
+        if (builtin) return builtin;
+
         UIImage *img = [UIImage systemImageNamed:n withConfiguration:cfg];
         if (img) return img;
+
+        builtin = QPImageForBuiltinIcon([@"@" stringByAppendingString:n], pt);
+        if (builtin) return builtin;
     }
     // 🔴 传了候选却一个都取不到（手改 plist 写错名字 / 系统没有这个符号）⇒
     //    返一个**看得见的兜底形状**，而不是 nil。徽章留空在界面上读不出来
@@ -461,13 +494,25 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 
 #pragma mark - 图标选择
 
+/// 两个图标名是不是同一个图标。
+/// 🔴 `@` 前缀只是「走内置自绘」的标记，不是另一个图标 ⇒ 比较前两边都去掉。
+///    不这么判，升级后「已选」的勾会整排消失（旧值 `bluetooth` 对不上新清单的 `@bluetooth`），
+///    而界面上看到的是「我配的图标没生效」。
+static BOOL QPIconSameName(NSString *a, NSString *b) {
+    NSString *x = QPIconDisplayName(a);
+    NSString *y = QPIconDisplayName(b);
+    return x.length && y.length && [x isEqualToString:y];
+}
+
 @interface QPIconViewController : UITableViewController
 @property (nonatomic, copy) void (^onPick)(NSString *symbol);
 @property (nonatomic, copy) NSString *current;
 - (instancetype)initWithSelected:(NSString *)symbol;
 @end
 
-@implementation QPIconViewController
+@implementation QPIconViewController {
+    UILabel *_missingLabel;     // 顶部那行「本机缺少哪些候选」
+}
 
 - (instancetype)initWithSelected:(NSString *)symbol {
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
@@ -480,6 +525,40 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.tableView.rowHeight = 46.0;    // 一屏多看几个，图标是主角
+
+    // 🔴 必须先筛一次再读 `gQPIconMissing`：那串名字是在 `QPIconNamesUsable()` 的
+    //    dispatch_once 里填的，**观测早于写入等于没观测**（这里读到 nil，页面就永远不提示）。
+    (void)QPIconNamesUsable();
+    if (gQPIconMissing.length) {
+        UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320.0, 36.0)];
+        _missingLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _missingLabel.numberOfLines = 0;
+        _missingLabel.font = [UIFont systemFontOfSize:12.0];
+        _missingLabel.textColor = [UIColor secondaryLabelColor];
+        // 只说「缺少」，不替它下结论（可能是名字不存在，也可能是这台系统没有这个符号）。
+        _missingLabel.text = [NSString stringWithFormat:@"本机缺少 %lu 个候选（已隐藏）：%@",
+                              (unsigned long)gQPIconMissingCount, gQPIconMissing];
+        [head addSubview:_missingLabel];
+        self.tableView.tableHeaderView = head;
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!_missingLabel) return;
+    // 宽度不估：按当前 tableView 宽度减左右边距，高度交给 sizeThatFits。
+    CGFloat w = self.tableView.bounds.size.width;
+    CGFloat inner = MAX(60.0, w - 40.0);
+    CGSize fit = [_missingLabel sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)];
+    _missingLabel.frame = CGRectMake(20.0, 8.0, inner, ceil(fit.height));
+
+    UIView *head = self.tableView.tableHeaderView;
+    CGFloat h = ceil(fit.height) + 16.0;
+    if (head && fabs(head.frame.size.height - h) > 0.5) {
+        head.frame = CGRectMake(0, 0, w, h);
+        // 🔴 改完 header 高度必须**重新赋一次**，否则 UITableView 不会重排（老坑）。
+        self.tableView.tableHeaderView = head;
+    }
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
@@ -503,12 +582,13 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
     }
 
     NSString *name = QPIconNamesUsable()[(NSUInteger)ip.row - 1];
-    c.textLabel.text = name;
+    // 显示去掉 `@` 的裸名（`@bluetooth` ⇒ `bluetooth`）：前缀是实现细节，不该出现在用户眼前。
+    c.textLabel.text = QPIconDisplayName(name);
     // 20pt：既看得出是什么图形，又不至于挤成一团（名字本身也要看得清）。
     c.imageView.image = QPSymbolFirst(@[ name ], 20.0);
     c.imageView.tintColor = [UIColor labelColor];
-    c.accessoryType = [name isEqualToString:self.current] ? UITableViewCellAccessoryCheckmark
-                                                          : UITableViewCellAccessoryNone;
+    c.accessoryType = QPIconSameName(name, self.current) ? UITableViewCellAccessoryCheckmark
+                                                         : UITableViewCellAccessoryNone;
     return c;
 }
 
@@ -517,6 +597,7 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
     // 🔴 行号 → 名字必须用**同一份**清单（筛过的）。用未筛的那份，
     //    少一个符号之后每一行都会**错位一格** —— 点「wifi」结果配上「bluetooth」，
     //    而且界面上看不出来（打勾也对不上）。
+    //    存的是**原值**（带 `@` 前缀）：前缀决定面板走哪条取图路，去掉就不是同一个图标了。
     self.current = (ip.row == 0) ? @"" : QPIconNamesUsable()[(NSUInteger)ip.row - 1];
     [tv reloadData];
     if (self.onPick) self.onPick(self.current);

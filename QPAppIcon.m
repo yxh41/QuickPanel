@@ -344,10 +344,20 @@ UIImage *QPResolvedButtonIconEx(QPButton *b, CGFloat pt, BOOL *outIsAppIcon) {
 
     // ① 手配了符号 ⇒ 用手配的那个。图标选择页第一行「自动」就是把这个字段清空。
     if (b.symbol.length) {
+        // ①-a 带 `@` 前缀 = 内置自绘图标（系统符号里根本没有这些图形，比如蓝牙符文）。
+        UIImage *builtin = QPImageForBuiltinIcon(b.symbol, pt);
+        if (builtin) return builtin;            // outIsAppIcon 保持 NO：自绘图不是 App 图标，不该切圆角
+
         UIImageSymbolConfiguration *cfg =
             [UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightMedium];
         UIImage *img = [UIImage systemImageNamed:b.symbol withConfiguration:cfg];
         if (img) return img;
+
+        // ①-c 旧值兼容：v0.0.40 之前存的是裸名 `bluetooth`，那时系统取不到、那一格是空白。
+        //     🔴 只在系统符号失败之后才试 —— 次序不能反，否则系统哪天真提供了同名符号，
+        //        我们也会一直画自己那份，看起来像"系统的图标没生效"。
+        builtin = QPImageForBuiltinIcon([@"@" stringByAppendingString:b.symbol], pt);
+        if (builtin) return builtin;
         // 符号名写错（手改 plist 手滑）⇒ 别直接放弃：App 类还能用真实图标救回来。
     }
 
@@ -365,4 +375,86 @@ UIImage *QPResolvedButtonIconEx(QPButton *b, CGFloat pt, BOOL *outIsAppIcon) {
 
 UIImage *QPResolvedButtonIcon(QPButton *b, CGFloat pt) {
     return QPResolvedButtonIconEx(b, pt, NULL);
+}
+
+#pragma mark - 内置图标（自己画，不依赖系统符号）
+
+/// 取 `@` 后面的键名。不带 `@` 前缀一律返回 nil ——
+/// 🔴 这条是「系统符号优先」的守卫：不带前缀的名字必须先让系统符号去试，
+///    否则系统哪天真的提供了同名符号，我们也永远画自己那份（看起来像"系统图标没生效"）。
+static NSString *QPBuiltinKeyName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]]) return nil;
+    if (![name hasPrefix:@"@"]) return nil;
+    NSString *key = [name substringFromIndex:1];
+    return key.length ? key : nil;
+}
+
+/// 蓝牙符文 = 卢恩字母 Bjarkan（ᛒ）。Bluetooth SIG 注册的图形就是它 ⇒ SF Symbols 不提供。
+/// 画法：一条竖中线 + 右侧上下两个三角，两个三角都收在竖线中点（整体像个 B）。
+///
+/// 🔴 几何只在这里写一次，全部按 `s` 归一化（0..1 乘 s），线宽也跟着 s 走 ——
+///    这样 15pt（设置页徽章）和 20pt（图标页）用的是同一份形状，不会一大一小两套。
+static void QPDrawBluetoothRune(CGContextRef cg, CGFloat s) {
+    CGContextSetLineWidth(cg, s * 0.085);
+    CGContextSetLineCap(cg, kCGLineCapRound);
+    CGContextSetLineJoin(cg, kCGLineJoinRound);
+
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.06);      // 竖中线
+    CGContextAddLineToPoint(cg, s * 0.50, s * 0.94);
+
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.06);      // 上半三角
+    CGContextAddLineToPoint(cg, s * 0.80, s * 0.30);
+    CGContextAddLineToPoint(cg, s * 0.50, s * 0.50);
+
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.94);      // 下半三角
+    CGContextAddLineToPoint(cg, s * 0.80, s * 0.70);
+    CGContextAddLineToPoint(cg, s * 0.50, s * 0.50);
+
+    CGContextStrokePath(cg);
+}
+
+/// 🔴 新增一个内置图标**只改这一个函数**：键名 + 绘制函数，返回 YES。
+///    键名清单不另外维护一份 —— 两份清单的下场是「判定说有、画不出来」。
+///    `cg` 传 NULL = **只问"这个键登记了没有"**（`QPIsBuiltinIcon` 就是这么用的），不画。
+static BOOL QPBuiltinDraw(NSString *key, CGContextRef cg, CGFloat s) {
+    if ([key isEqualToString:@"bluetooth"]) {
+        if (cg) QPDrawBluetoothRune(cg, s);
+        return YES;
+    }
+    return NO;
+}
+
+BOOL QPIsBuiltinIcon(NSString *name) {
+    NSString *key = QPBuiltinKeyName(name);
+    if (!key.length) return NO;
+    // 判「有没有」和「画不画得出」走同一个函数：不会出现"筛的时候说有、画的时候空"。
+    return QPBuiltinDraw(key, NULL, 0.0);
+}
+
+NSString *QPIconDisplayName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]]) return @"";
+    if ([name hasPrefix:@"@"]) return [name substringFromIndex:1];
+    return name;
+}
+
+UIImage *QPImageForBuiltinIcon(NSString *name, CGFloat pt) {
+    NSString *key = QPBuiltinKeyName(name);
+    if (!key.length) return nil;
+    if (pt <= 0.0) pt = 20.0;
+    CGFloat side = ceil(pt);            // 取整：半个像素的边长会让线宽落在非整数上，描边发虚
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;                     // 底色透明：徽章底色由显示端给
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc]
+        initWithSize:CGSizeMake(side, side) format:fmt];
+
+    __block BOOL drew = NO;
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor blackColor] setStroke];   // template 图：真正的颜色由 tintColor 决定
+        drew = QPBuiltinDraw(key, ctx.CGContext, side);
+    }];
+    // 🔴 未知键 ⇒ 返回 nil，**不留一张空白图**：调用方会继续去试系统符号，
+    //    而"一张透明的图"在界面上就是一个空徽章，谁也看不出是名字写错了。
+    if (!drew || !img) return nil;
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
