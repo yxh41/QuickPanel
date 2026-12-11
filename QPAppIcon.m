@@ -96,6 +96,106 @@ static UIImage *QPImageFromData(id data) {
     return [UIImage imageWithData:d];
 }
 
+#pragma mark - 兜底：直接读 App bundle 里的图标文件
+
+/// 从 proxy 的 bundleURL 目录里挑一张最像「主图标」的 png。
+///
+/// 🔴 这条路**一个私有图标 API 都不用**，只要 `-[LSApplicationProxy bundleURL]`（那是个普通
+///    属性，v0.0.31 的日志已经证明 LS 这条路是通的：打开 App 一直靠它）。
+///    所以哪怕系统把图标服务整套换掉，这条路还能给出一张能看的图。
+///    代价：拿到的可能是 60x60 的平铺图（不像图标服务那样给大图），以及只用 Assets.car
+///    的新 App 里根本没有 png —— 那两种情况下继续退回符号。
+static UIImage *QPImageFromBundleFiles(id proxy) {
+    if (!proxy) return nil;
+    SEL urlSel = NSSelectorFromString(@"bundleURL");
+    if (!QPAcceptsNoArg(class_getInstanceMethod(object_getClass(proxy), urlSel))) return nil;
+    id url = ((id (*)(id, SEL))objc_msgSend)(proxy, urlSel);
+    if (![url isKindOfClass:[NSURL class]]) return nil;
+    NSString *dir = [(NSURL *)url path];
+    if (dir.length == 0) return nil;
+
+    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL];
+    if (names.count == 0) return nil;
+
+    // 打分挑图：60x60 是主图标，@3x 比 @2x 清楚；20x20/29x29 那些是设置页/通知用的小图。
+    NSString *best = nil;
+    NSInteger bestScore = 0;
+    for (NSString *n in names) {
+        if (![n hasPrefix:@"AppIcon"]) continue;
+        if (![n.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
+        NSInteger score = 1;
+        if ([n rangeOfString:@"60x60"].location != NSNotFound) score += 4;
+        if ([n rangeOfString:@"@3x"].location != NSNotFound) score += 3;
+        else if ([n rangeOfString:@"@2x"].location != NSNotFound) score += 2;
+        if (score > bestScore) { bestScore = score; best = n; }
+    }
+    if (!best) return nil;
+
+    UIImage *img = [UIImage imageWithContentsOfFile:[dir stringByAppendingPathComponent:best]];
+    // 太小的（角标、20x20 之类）放大到 30pt 会糊，宁可不给。
+    if (img.size.width < 30.0 || img.size.height < 30.0) return nil;
+    return img;
+}
+
+#pragma mark - 诊断（只在全部候选失败时打一行）
+
+static NSString *QPSig4(Method m) {
+    if (!m) return @"无";
+    return QPShrinkTypes(method_getTypeEncoding(m)) ?: @"?";
+}
+
+/// 把某个类（含最多两层父类）里名字带 icon 的方法列出来。
+/// 🔴 只在**全部候选都失败**时调一次：类方法表是最能一锤定音的现场。
+///    但也正因为它是全类遍历，必须只点名一个类 + 过滤关键字 + 条数上限
+///    （notifybox 0.2.3 在 constructor 里遍历所有类，当场崩过）。
+static NSString *QPDescIconMethods(Class cls) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    int depth = 0;
+    for (Class c = cls; c && c != [NSObject class] && depth < 3; c = class_getSuperclass(c), depth++) {
+        unsigned int n = 0;
+        Method *list = class_copyMethodList(c, &n);
+        if (!list) continue;
+        for (unsigned int i = 0; i < n && out.count < 14; i++) {
+            NSString *sel = NSStringFromSelector(method_getName(list[i]));
+            if ([sel rangeOfString:@"icon" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            [out addObject:[NSString stringWithFormat:@"%@.%@(%@)", NSStringFromClass(c), sel, QPSig4(list[i])]];
+        }
+        free(list);
+    }
+    return out.count ? [out componentsJoinedByString:@" "] : @"(这个类里没有带 icon 的方法)";
+}
+
+/// 全部候选失败时的现场：每一环「在不在、长什么形状」逐项打出来。
+/// 🔴 这里**每一步也要过签名门**：诊断件不许自己成为崩溃源 —— 主路径因为形状不对才跳过它，
+///    诊断再硬调一次就等于把跳过的那次崩溃补上了。
+static void QPLogIconProbe(NSString *bundleId) {
+    Method m1 = class_getInstanceMethod(object_getClass([UIImage class]),
+                NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:"));
+    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL dwSel = NSSelectorFromString(@"defaultWorkspace");
+    Method dwM = wsCls ? class_getClassMethod(wsCls, dwSel) : NULL;
+    id ws = QPAcceptsNoArg(dwM) ? ((id (*)(id, SEL))objc_msgSend)(wsCls, dwSel) : nil;
+
+    SEL appSel = NSSelectorFromString(@"applicationForBundleIdentifier:");
+    Method appM = ws ? class_getInstanceMethod(object_getClass(ws), appSel) : NULL;
+    id proxy = QPAcceptsOneObject(appM) ? ((id (*)(id, SEL, id))objc_msgSend)(ws, appSel, bundleId) : nil;
+
+    QPLog(@"[icon] 诊断 %@ | UIImage.icon=%@ | WS=%@ dw=%@ | app=%@ | proxy=%@ | ISIcon=%@",
+          bundleId,
+          QPSig4(m1),
+          wsCls ? @"有" : @"没有",
+          QPSig4(dwM),
+          QPSig4(appM),
+          proxy ? NSStringFromClass(object_getClass(proxy)) : @"nil",
+          NSClassFromString(@"ISIcon") ? @"有" : @"没有");
+
+    if (proxy) {
+        QPLog(@"[icon] 诊断 %@ 类里带 icon 的方法：%@", bundleId, QPDescIconMethods(object_getClass(proxy)));
+    } else if (wsCls) {
+        QPLog(@"[icon] 诊断 WS 里带 icon 的方法：%@", bundleId ? QPDescIconMethods(wsCls) : @"");
+    }
+}
+
 #pragma mark - 取图标
 
 /// 四条候选路径，按「一次调用能拿到最完整图」的顺序排。
@@ -106,13 +206,16 @@ static UIImage *QPImageFromData(id data) {
 ///    真的四条都不通，调用方会收到 nil，界面照实说「自动取不到」。
 static UIImage *QPLoadAppIcon(NSString *bundleId) {
     // ① UIKit 的类方法：一条就给出「已带圆角、尺寸正确」的 App 图标。
-    //    历史上（iOS 8~14）它在 SpringBoard 里一直可用；format 用 2、scale 用屏 scale。
+    //    format 只是个整数枚举，形状已经过签名门 ⇒ 换几个取值试是安全的、有界的，
+    //    不是「再猜一遍参数形状」。
     Class uiCls = [UIImage class];
     SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     Method m1 = class_getInstanceMethod(object_getClass(uiCls), s1);   // 类方法在元类上
     if (QPAcceptsIdIntDouble(m1)) {
-        id img = ((id (*)(id, SEL, id, int, double))objc_msgSend)(uiCls, s1, bundleId, 2, 2.0);
-        if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
+        for (NSNumber *fmt in @[ @2, @0, @1 ]) {
+            id img = ((id (*)(id, SEL, id, int, double))objc_msgSend)(uiCls, s1, bundleId, fmt.intValue, 2.0);
+            if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
+        }
     }
 
     // ②③④ 走 LaunchServices：先拿到这个 bundle 的 proxy，再按三种形状问它要图标。
@@ -126,7 +229,7 @@ static UIImage *QPLoadAppIcon(NSString *bundleId) {
     SEL appSel = NSSelectorFromString(@"applicationForBundleIdentifier:");
     if (!QPAcceptsOneObject(class_getInstanceMethod(object_getClass(ws), appSel))) return nil;
     id proxy = ((id (*)(id, SEL, id))objc_msgSend)(ws, appSel, bundleId);
-    if (!proxy) return nil;
+    if (!proxy) return nil;             // bundleId 不存在（App 没装 / 写错）—— 后面几条也都没戏
     Class proxyCls = object_getClass(proxy);
 
     // ② -iconForInterfaceStyle:（iOS 13+，直接返回 UIImage）
@@ -138,20 +241,32 @@ static UIImage *QPLoadAppIcon(NSString *bundleId) {
     }
 
     // ③ -iconDataForVariant:（返回 PNG/JPEG 的 NSData）
+    //    variant 同样是个整数枚举：0~3 逐个试，拿到能用为止。
     SEL s3 = NSSelectorFromString(@"iconDataForVariant:");
     Method m3 = class_getInstanceMethod(proxyCls, s3);
     if (QPAcceptsOneInteger(m3)) {
-        UIImage *img = QPImageFromData(((id (*)(id, SEL, unsigned int))objc_msgSend)(proxy, s3, 2));
-        if (img) return img;
+        for (NSNumber *v in @[ @2, @1, @0, @3 ]) {
+            UIImage *img = QPImageFromData(((id (*)(id, SEL, unsigned int))objc_msgSend)(proxy, s3, v.unsignedIntValue));
+            if (img) return img;
+        }
     }
 
     // ④ -iconDataForVariant:withOptions:
     SEL s4 = NSSelectorFromString(@"iconDataForVariant:withOptions:");
     Method m4 = class_getInstanceMethod(proxyCls, s4);
     if (QPAcceptsIntId(m4)) {
-        UIImage *img = QPImageFromData(((id (*)(id, SEL, unsigned int, id))objc_msgSend)(proxy, s4, 2, nil));
-        if (img) return img;
+        for (NSNumber *v in @[ @2, @1, @0, @3 ]) {
+            UIImage *img = QPImageFromData(
+                ((id (*)(id, SEL, unsigned int, id))objc_msgSend)(proxy, s4, v.unsignedIntValue, nil));
+            if (img) return img;
+        }
     }
+
+    // ⑤ 一个私有图标 API 都不用：直接读 .app 里的 AppIcon*.png。
+    //    图标服务被系统换掉时，这一条是唯一还站得住的（只要 LS 还能拿到 bundleURL）。
+    UIImage *fileIcon = QPImageFromBundleFiles(proxy);
+    if (fileIcon) return fileIcon;
+
     return nil;
 }
 
@@ -174,7 +289,9 @@ static UIImage *QPLoadAppIcon(NSString *bundleId) {
     if (!img) {
         // 每个 bundleId 每个进程只说一次（缓存在上面挡着，不会刷屏）。
         // 这条日志有用：用户报「图标没变」时，能一眼分清是「没走进这条路」还是「走到了但取不到」。
-        QPLog(@"[icon] 取不到 App 图标 %@（四条路都不通 ⇒ 退回符号/首字母）", bundleId);
+        QPLog(@"[icon] 取不到 App 图标 %@（五条路都不通 ⇒ 退回符号/首字母）", bundleId);
+        // 再补一行现场：每一环在不在、方法是什么形状。下一版要改哪一条，靠这一行说了算。
+        QPLogIconProbe(bundleId);
     }
     return img;
 }

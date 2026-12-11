@@ -26,14 +26,22 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 「打开 App」类的模板（相机 / 计算器 / 自定义 App）的 symbol 也一并清空，
 所以新添加的按钮一落地就是真实图标。
 
-### 取图标：四条候选 + 签名校验，不赌单条
+### 取图标：五条候选 + 签名校验，不赌单条
 
-私有入口在哪个系统版本上消失、参数被改成什么样，没法断言。所以写四条，逐条试：
+私有入口在哪个系统版本上消失、参数被改成什么样，没法断言。所以写五条，逐条试：
 
 1. `UIImage +_applicationIconImageForBundleIdentifier:format:scale:` —— 一条就给出「已带圆角、尺寸正确」的图；
 2. `LSApplicationProxy -iconForInterfaceStyle:` —— 直接给 UIImage（iOS 13+）；
 3. `LSApplicationProxy -iconDataForVariant:` —— 给的是图片数据，自己 `imageWithData:`；
-4. `LSApplicationProxy -iconDataForVariant:withOptions:` —— 同上，另一个形状。
+4. `LSApplicationProxy -iconDataForVariant:withOptions:` —— 同上，另一个形状；
+5. **直接读 `.app` 里的 `AppIcon*.png`**（按 60x60 / @3x 打分挑一张）。
+
+第 5 条一个私有图标 API 都不用，只要 `-[LSApplicationProxy bundleURL]` —— 那是个普通属性，
+而「打开 App」本来就靠 LaunchServices，所以这条路的前提一定成立。系统把图标服务整套换掉时，
+它是最后一个还站得住的候选（代价：可能只有 60x60 的平铺图，纯 `Assets.car` 的新 App 里没有 png）。
+
+`format` 和 `variant` 这种**整数枚举**会试几个取值（`2/0/1`、`2/1/0/3`）：
+参数形状已经过签名门，换取值是有界枚举，不是"再猜一遍形状"。
 
 **发消息之前先看签名**（`method_getTypeEncoding` 压成「只留类型字符」再比对）：
 
@@ -45,6 +53,27 @@ if (sig.length != 4 || ![sig hasPrefix:@"@@:"] || !QPIsIntegerCode([sig characte
 🔴 为什么要这么麻烦：**猜错参数形状的代价不是异常，是 SIGSEGV** —— `@try` 兜不住，
 SpringBoard 当场没了。所以判得死板一点：形状不认识就当这条路不存在，宁可不取图标。
 `@try/@catch` 只兜「LaunchServices 抛异常」这一类，兜不了崩溃，两者不能互相替代。
+
+### 全都不通时，先让日志说清是哪一环断的（v0.0.32）
+
+v0.0.31 装到真机上，`com.apple.camera` / `com.apple.calculator` 这种**确定存在**的系统 App
+也报「取不到」，那就不是 bundleId 的问题，而是这四条私有入口本身。
+
+所以现在失败路径上多打两行**结构化现场**（每个 bundleId 每个进程一次）：
+
+```
+[icon] 取不到 App 图标 com.apple.camera（五条路都不通 ⇒ 退回符号/首字母）
+[icon] 诊断 com.apple.camera | UIImage.icon=无 | WS=有 dw=@@: | app=@@:@ | proxy=LSApplicationProxy | ISIcon=有
+[icon] 诊断 com.apple.camera 类里带 icon 的方法：LSApplicationProxy.iconForInterfaceStyle:(@@:q) …
+```
+
+- 每一环都打「在不在 + 方法形状」，缺哪一环一眼可见；
+- 最后一行是**该类里所有名字带 icon 的方法**（含最多两层父类）。这是唯一能一锤定音的东西：
+  与其继续猜下一个方法名，不如让设备把真实名字念出来。
+- 🔴 诊断件自己也要过签名门。主路径**因为形状不对才跳过**它，诊断再硬调一次，
+  等于把跳过的那次崩溃补上 —— 诊断件不许自己成为崩溃源。
+- 🔴 全类遍历必须「只点名一个类 + 关键字过滤 + 条数上限」：notifybox 0.2.3 在 constructor 里
+  遍历所有类，当场崩过。
 
 ### 取不到时说什么
 
