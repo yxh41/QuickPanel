@@ -1099,6 +1099,20 @@ static BOOL QPAnyTouchStillDown(UIEvent *event) {
     return NO;
 }
 
+/// 这一批事件里有**刚按下**的手指吗。
+///
+/// 🔴🔴 必须只认 `Began`，这是「弹出来立刻又收了」的唯一原因：
+///    把面板拉出来的那根手指还没抬起。面板一展开，它剩下的 Moved/Ended 照样打在**桌面窗口**上
+///    （触摸的路由在按下那一刻就定给了哪个窗口）。只拿「不是面板窗口」当条件，
+///    这些后续事件就成了「点面板外面」⇒ 同一帧里自己把刚弹出来的面板关掉。
+///    手指是在面板出现**之前**按下的，它不属于「点面板外面」；新按下的手指才会重新发 Began。
+static BOOL QPAnyTouchBegan(UIEvent *event) {
+    for (UITouch *t in event.allTouches) {
+        if (t.phase == UITouchPhaseBegan) return YES;
+    }
+    return NO;
+}
+
 BOOL QPHandleOutsideTouch(UIEvent *event) {
     // 最常见的形态就是这一句：面板关着 ⇒ 一个布尔判断就返回，别去碰 UIEvent。
     if (!gQPSwallowTouch && !gQPPanelOpen) return NO;
@@ -1112,7 +1126,10 @@ BOOL QPHandleOutsideTouch(UIEvent *event) {
         return YES;
     }
 
-    // ② 第一下按下：收起面板，并开始吞这一串触摸。
+    // ② 面板展开之前就按下的那根手指，它的后续事件一律不管（见 QPAnyTouchBegan 的注释）。
+    if (!QPAnyTouchBegan(event)) return NO;
+
+    // ③ 新按下的手指、又不在面板窗口上 ⇒ 这才是「点面板外面」：收起面板。
     //    吞掉是刻意的 —— 面板外那一下只负责「关掉面板」，不顺带点到下面的东西。
     gQPSwallowTouch = YES;
     QPLog(@"[panel] 面板外触摸 ⇒ 收起（这一串触摸一并吞掉，不点到底下的图标）");
