@@ -43,4 +43,23 @@ typedef NS_ENUM(NSInteger, QPAnchor) {
 - (BOOL)toggleFrom:(QPAnchor)anchor;
 @end
 
+#pragma mark - 面板外触摸（给 `-[UIWindow sendEvent:]` 钩子用）
+
+/// 面板现在开着吗。**热路径专用**：一个 C 函数 + 一个布尔，不走消息。
+BOOL QPIsPanelOpen(void);
+
+/// 这个窗口是面板自己的窗口吗。
+BOOL QPIsPanelWindow(id window);
+
+/// 面板外来了触摸：收起面板，并**吞掉这一串触摸**。
+/// 返回 YES = 这串触摸已被处理，调用方**不要**再把事件交下去（否则会顺带点到桌面图标）。
+///
+/// 🔴 为什么只能在「窗口事件层」知道面板外有人点：
+///    v0.0.25 之后面板窗口**只占卡片矩形**（窗口盖住的地方就是死区，`pointInside:` 救不回来），
+///    所以面板外的触摸**根本不进我们的窗口**。想看别人窗口上的触摸，只能挂 `sendEvent:`。
+/// 🔴 代价（必须承认）：前台是**别的 App** 时，面板外的触摸由那个 App 进程接收，
+///    SpringBoard 收不到 ⇒ 那种场景下点外面仍然不收起。主页 / 锁屏 / 应用切换器
+///    这些跑到 SpringBoard 自己的界面都正常。
+BOOL QPHandleOutsideTouch(UIEvent *event);
+
 NS_ASSUME_NONNULL_END

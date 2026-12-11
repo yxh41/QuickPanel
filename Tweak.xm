@@ -254,6 +254,36 @@ static BOOL QPStatusPullActive = NO;
 
 %end
 
+#pragma mark - 面板外触摸：点面板外面就收起
+
+// 🔴 为什么挂 `-[UIWindow sendEvent:]`，而不是给自己的窗口加手势：
+//    v0.0.25 之后面板窗口**只占卡片矩形**（窗口盖住的地方就是死区，真机已证），
+//    所以面板外的触摸根本不进我们的窗口 —— 自己身上加什么都收不到。
+//    而「别的窗口收到触摸」这件事，只有 sendEvent: 这一层能看到。
+//
+// 🔴 判定用「这个窗口是不是面板自己的窗口」，不做坐标换算：
+//    面板窗口只盖卡片 ⇒ 事件走的是我们的窗口就代表按在卡片里；
+//    走的是任何别的窗口（桌面 / 状态栏 / 锁屏）就代表按在面板外。
+//    坐标换算法在这里不可靠 —— sendEvent: 阶段触摸还没被 hit-test 分配到窗口。
+//
+// 🔴 代价必须在 README 里写明：前台是**别的 App** 时，面板外的触摸由那个 App 进程
+//    接收，SpringBoard 的 sendEvent: 根本不会被调用 ⇒ 那种场景仍然不收起。
+//    主页 / 锁屏 / 应用切换器这些跑在 SpringBoard 自己的界面里都正常。
+//
+// 🔴 这里是最热的路径之一（每一次触摸都过一遍）：先做一次指针比较，
+//    再进 C 函数做一两个布尔判断，全程不发消息给单例。
+
+%hook UIWindow
+
+- (void)sendEvent:(UIEvent *)event {
+    if (!QPIsPanelWindow(self) && QPHandleOutsideTouch(event)) {
+        return;        // 这一串触摸已被消费：面板关了，也不再传给下面的窗口
+    }
+    %orig;
+}
+
+%end
+
 #pragma mark - 装载
 
 %ctor {

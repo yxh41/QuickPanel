@@ -908,11 +908,21 @@ static void QPDismissControlCenterIfPresented(void) {
 - (void)tightenWindowToCard;
 @end
 
+/// 🔴 面板「开着没」只有这一份存储 —— `-[QPQuickPanel isOpen]` 也读它。
+///    分两份（实例变量一份、热路径静态一份）就会在动画中途出现两种说法：
+///    钩子以为还开着、面板以为已经关了，于是「点外面没反应」或者「点卡片里反而关了」。
+///    代价是「全进程只能有一个面板」；哪天要开第二个面板，这里必须改回实例变量。
+static BOOL gQPPanelOpen = NO;
+/// 面板外那串触摸是否正在被我们吞掉（从第一下按下到所有手指抬起）。
+static BOOL gQPSwallowTouch = NO;
+/// 面板自己的窗口。**强引用**：它跟进程同寿（收起只是 hidden）。
+/// 用弱引用的话，万一为空，「每个窗口都被当成面板外」⇒ 点卡片里也会把面板关掉。
+static UIWindow *gQPPanelWindow = nil;
+
 @implementation QPQuickPanel {
     UIWindow *_window;
     QPPanelController *_panel;
     __weak UIWindow *_previousKeyWindow;
-    BOOL _open;
 }
 
 + (instancetype)shared {
@@ -943,6 +953,7 @@ static void QPDismissControlCenterIfPresented(void) {
     _panel.screenBounds = scene.coordinateSpace.bounds;
     _window.rootViewController = _panel;
     _window.hidden = YES;
+    gQPPanelWindow = _window;      // 面板外触摸的钩子靠它区分「这是我们自己的窗口」
 
     __weak typeof(self) weakSelf = self;
     _panel.onDismiss = ^{
@@ -988,13 +999,17 @@ static void QPDismissControlCenterIfPresented(void) {
     [_window layoutIfNeeded];
 }
 
-- (BOOL)isOpen { return _open; }
+- (BOOL)isOpen { return gQPPanelOpen; }
 
 - (BOOL)show { return [self showFrom:QPAnchorAuto]; }
 
 - (BOOL)showFrom:(QPAnchor)anchor {
-    if (_open) return YES;
+    if (gQPPanelOpen) return YES;
     if (![self ensureWindow]) return NO;
+    // 上一轮「面板外触摸」若因为某个异常路径没走到复位（触摸序列被系统取消、
+    // 面板在手指还按着时就已经收起），标记会残留 ⇒ 这一轮第一下会被吞掉且不收起。
+    // 展开时清一次，比在钩子里猜「现在算不算还按着」可靠。
+    gQPSwallowTouch = NO;
 
     // 🔴 每次展开都重读磁盘：改完 config.plist（列数 / 动画档位 / 按钮）下次一拉就生效，
     //    不用 respring。只读单例不 reload 的话，改了配置却看不到变化 —— 而且日志里
@@ -1022,7 +1037,7 @@ static void QPDismissControlCenterIfPresented(void) {
         if (s) [s tightenWindowToCard];
     }];
 
-    _open = YES;
+    gQPPanelOpen = YES;
     // 只有 top 锚点才需要压控制中心：底部那条本来就由 Home 条接管，不碰控制中心。
     if (resolved == QPAnchorTop) {
         gQPTopSuppressUntil = CFAbsoluteTimeGetCurrent() + QPTopSuppressWindow;
@@ -1040,8 +1055,8 @@ static void QPDismissControlCenterIfPresented(void) {
 }
 
 - (void)hide {
-    if (!_open) return;
-    _open = NO;
+    if (!gQPPanelOpen) return;
+    gQPPanelOpen = NO;
     // 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
     [self expandWindowToScreen];
     __weak typeof(self) weakSelf = self;
@@ -1060,8 +1075,48 @@ static void QPDismissControlCenterIfPresented(void) {
 }
 
 - (BOOL)toggleFrom:(QPAnchor)anchor {
-    if (_open) { [self hide]; return YES; }
+    if (gQPPanelOpen) { [self hide]; return YES; }
     return [self showFrom:anchor];
 }
 
 @end
+
+#pragma mark - 面板外触摸（`-[UIWindow sendEvent:]` 的落脚点）
+
+BOOL QPIsPanelOpen(void) { return gQPPanelOpen; }
+
+BOOL QPIsPanelWindow(id window) {
+    if (!window || !gQPPanelWindow) return NO;
+    return window == gQPPanelWindow;
+}
+
+/// 还有手指按着吗（用这一批事件的 `allTouches`，不自己记账）。
+static BOOL QPAnyTouchStillDown(UIEvent *event) {
+    for (UITouch *t in event.allTouches) {
+        UITouchPhase p = t.phase;
+        if (p != UITouchPhaseEnded && p != UITouchPhaseCancelled) return YES;
+    }
+    return NO;
+}
+
+BOOL QPHandleOutsideTouch(UIEvent *event) {
+    // 最常见的形态就是这一句：面板关着 ⇒ 一个布尔判断就返回，别去碰 UIEvent。
+    if (!gQPSwallowTouch && !gQPPanelOpen) return NO;
+    if (!event || event.type != UIEventTypeTouches) return NO;
+
+    // ① 上一串还在吞（面板已经收起，但手指没抬完）⇒ 继续吞到全抬起为止。
+    //    🔴 不能「吞了 Began 就把后面放行」：底下的图标收到 TouchesEnded 却没收到
+    //       TouchesBegan，最容易的表现是「点桌面偶尔莫名打开一个 App」。
+    if (gQPSwallowTouch) {
+        if (!QPAnyTouchStillDown(event)) gQPSwallowTouch = NO;
+        return YES;
+    }
+
+    // ② 第一下按下：收起面板，并开始吞这一串触摸。
+    //    吞掉是刻意的 —— 面板外那一下只负责「关掉面板」，不顺带点到下面的东西。
+    gQPSwallowTouch = YES;
+    QPLog(@"[panel] 面板外触摸 ⇒ 收起（这一串触摸一并吞掉，不点到底下的图标）");
+    [[QPQuickPanel shared] hide];
+    if (!QPAnyTouchStillDown(event)) gQPSwallowTouch = NO;
+    return YES;
+}
