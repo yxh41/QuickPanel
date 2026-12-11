@@ -89,6 +89,10 @@ static BOOL QPAcceptsNoArg(Method m) {
     return sig.length == 3 && [sig isEqualToString:@"@@:"];
 }
 
+/// 前置声明：诊断函数（在上面）和主路径（在下面）都要用它。
+/// 🔴 C99 不允许隐式函数声明，少这一行就是 `implicit declaration` + ARC 下的一串连带报错。
+static id QPLoadProxy(NSString *bundleId);
+
 static UIImage *QPImageFromData(id data) {
     if (![data isKindOfClass:[NSData class]]) return nil;
     NSData *d = (NSData *)data;
