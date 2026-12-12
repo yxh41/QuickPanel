@@ -7,6 +7,7 @@
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
 #import <unistd.h>
 #import <dlfcn.h>
+#import <ctype.h>
 
 // 🔴🔴 手电筒**不 import <AVFoundation/AVFoundation.h>**，也不链 AVFoundation。
 //    原因（CI 实测）：一旦 import 头文件，clang 的 auto-link 就会把 AVFoundation 整条
@@ -103,6 +104,53 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return ok;
 }
 
+/// 把 Objective-C 类型编码里的数字/偏移去掉，只留类型字符：`v24@0:8@16` ⇒ `v@:@`。
+/// 🔴 发私有消息前必须先验形状（猜错参数 = SIGSEGV，`@try` 兜不住）。
+static NSString *QPCompressedTypeEncoding(Method m) {
+    if (!m) return nil;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc) return nil;
+    NSMutableString *out = [NSMutableString string];
+    for (const char *p = enc; *p; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (isdigit(c) || c == '+' || c == '-') continue;
+        [out appendFormat:@"%c", c];
+    }
+    return out;
+}
+
+/// SpringBoard 自己路由 URL 的私有入口。GitHub 上 `MakrSas/LineageQS` 用它开 `prefs:`，
+/// `HearseDev/3developer` 用它开 Filza/prefs —— 都比公开 `openURL:options:completionHandler:`
+/// 更接近「从桌面点开」的路径，适合 handler 住在 SpringBoard 内的 URL scheme。
+static BOOL QPOpenURLViaSpringBoardPrivate(NSURL *u) {
+    if (!u) return NO;
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL sel = NSSelectorFromString(@"applicationOpenURL:");
+    Method m = class_getInstanceMethod([app class], sel);
+    NSString *shape = QPCompressedTypeEncoding(m);
+    if (![shape isEqualToString:@"v@:@"]) {
+        QPLog(@"[action] SpringBoard applicationOpenURL: 不可用（shape=%@）", shape ?: @"无方法");
+        return NO;
+    }
+    QPLog(@"[action] faircopy: SpringBoard 私有路由");
+
+    // 🔴 只读现场：只打印窗口**类名**，绝不读 description —— 对未知对象发 description
+    //    会遍历整棵视图树/摸锁，诊断件自己把 SpringBoard 卡死（真机踩过）。
+    //    这一行不改变任何行为：只回答「0.8s 后 Faircopy 窗口亮了没 / 键盘窗口在不在」，
+    //    这是 key 归属猜了三版以来唯一没量过的量。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NSMutableArray *names = [NSMutableArray array];
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            [names addObject:NSStringFromClass([w class]) ?: @"?"];
+        }
+        QPLog(@"[action] faircopy 现场窗口: %@", [names componentsJoinedByString:@","]);
+    });
+
+    ((void (*)(id, SEL, id))objc_msgSend)(app, sel, u);
+    return YES;
+}
+
 @implementation QPAction
 
 + (BOOL)needsConfirmForButton:(QPButton *)b {
@@ -165,6 +213,22 @@ static BOOL QPOpenApp(NSString *bundleID) {
     if ([action isEqualToString:@"url"]) {
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
+
+        // 🔴🔴 v0.0.46：只给 faircopy:// 换一条路 —— SpringBoard 自己的 URL 路由器。
+        //    为什么不再调 key 时序：0.0.43/44/45 三版都在「谁拿着 key」上打转，
+        //    0.0.44 被真机推翻，0.0.45 尚无结论。公开 `openURL:options:` 从 SpringBoard
+        //    内部发出去要先经一层转发，读到的激活上下文未必是「从桌面点开」那一套；
+        //    `applicationOpenURL:` 是 SpringBoard 自己收 URL 的入口（GitHub 上
+        //    LineageQS / 3developer 打开 prefs: 都走它），更接近真实点击。
+        //    🔴 微信 **不进这条分支**：0.35s 那次改动让 AppProtect 在 SpringBoard 崩过，
+        //       URL 路由对微信必须保持 v0.0.43 那套已知不崩的上下文。
+        //    🔴 签名不匹配就回落公开 API（等价于 v0.0.45），不会更糟；shape 校验在
+        //       QPOpenURLViaSpringBoardPrivate 里，猜错参数会 SIGSEGV 且 @try 兜不住。
+        if ([[value lowercaseString] hasPrefix:@"faircopy://"] &&
+            QPOpenURLViaSpringBoardPrivate(u)) {
+            return YES;
+        }
+
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
             QPLog(@"[action] url %@ ⇒ %@", value, success ? @"已打开" : @"失败");
             if (!success) QPFailFeedback();

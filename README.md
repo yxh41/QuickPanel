@@ -1100,6 +1100,42 @@ v0.0.44 真机日志：
 
 微信分支不变（先发、后不抢）。一版一件事，坏了直接 `git revert` 到 v0.0.44。
 
+### v0.0.46：不再猜 key 时序，改换 URL 打开方式
+
+0.0.43/44/45 三版都在「谁拿着 key window」上打转：0.0.43 先发后不抢、0.0.44
+先还仍抢（真机推翻）、0.0.45 先还且不抢（尚无结论）。继续沿这个方向猜第四版的
+性价比已经很低 ⇒ 这一版换到**打开方式本身**，也正是「看 GitHub 现成例子」的结论：
+
+- `MakrSas/LineageQS`、`HearseDev/3developer` 在 SpringBoard 里打开 `prefs:` / Filza
+  都优先用私有的 `-[UIApplication applicationOpenURL:]`；
+- 公开 `openURL:options:completionHandler:` 从 SpringBoard **内部**发出去要先经一层
+  转发，调用方读到的激活上下文未必是「从桌面点开」那一套；私有入口就是 SpringBoard
+  自己收 URL 的地方，更接近真实点击。
+
+实现（**只改一处**：URL 打开方式）：
+
+1. `QPAction.m` 新增 `QPOpenURLViaSpringBoardPrivate()`，调用前用
+   `method_getTypeEncoding` 把签名压成 `v@:@` 校验 —— 猜错参数会 SIGSEGV，`@try` 兜不住；
+   签名不匹配就打日志并回落公开 API（行为等价于 0.0.45，不会更糟）。
+2. URL 分支里**只有 `faircopy://`** 先走这条私有路由；微信 `weixin://` 一个字没动，
+   必须保持 0.0.43 那套已知不触发 AppProtect 崩溃的上下文。
+3. 附一行**纯只读**现场：0.8s 后打印当时所有窗口的**类名**（只取 `NSStringFromClass`，
+   绝不读 `description` —— 对未知对象发 description 会遍历视图树/摸锁，诊断件自己把
+   SpringBoard 卡死）。这是三版以来唯一没量过的量：Faircopy 窗口到底亮没亮、键盘窗口在不在。
+
+验收看两行：
+
+```
+[action] faircopy: SpringBoard 私有路由
+[action] faircopy 现场窗口: …        ← 有没有 Faircopy 自己的窗口？UIRemoteKeyboardWindow 在不在？
+```
+
+若第一行没出现，说明 `applicationOpenURL:` 签名不是 `v@:@` ⇒ 已经安全回落，别在这版上继续调；
+若第一行出现但现场没有 Faircopy 窗口，病因就不在 QuickPanel 的 key 时序上，下一版别再猜 key。
+
+微信路径必须**同时回归**：0.35s 那次让 AppProtect 在 SpringBoard SIGSEGV，不能重演。
+一版一件事，坏了直接 `git revert` 到 v0.0.45。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：
