@@ -1305,6 +1305,68 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.57：0.0.56 那一轮 **trace 零信息量** —— marker 没在 SpringBoard 起来时存在
+
+0.0.56 真机日志（5 次尝试）最要紧的一行是：
+
+```
+[diag] marker 已补建 faircopy_debug（最迟下一次 respring 起 trace 才生效）
+[diag] probe 起算 第 1 次 marker=有
+…
+[diag] trace r0 size=712 marker=有 新增 0 行      ← 5 次尝试全都 0 行
+[diag] probe r0 +1.2s 卡到屏幕累计=0 次
+```
+
+#### 为什么是 0 行：marker 是「每进程首次调用时才读一次」
+
+`FC_TraceLine` 里 `__fc_traceDecided` 让**每个进程只判断一次**标记存不存在。
+日志里那句 `marker 已补建` 说明 **SpringBoard 启动时标记根本不存在** —— postinst 那条没落地
+（deb 里确实带了、755、纯 LF，我在判据里也验了，就是没跑到），于是整个 SpringBoard 进程的
+trace 全程关闭。所以 `新增 0 行` 既可能是「没写」，也可能是「没到那一步」——
+又一次**否定值两义**。
+
+⇒ 标记改到 **dylib 构造函数**里补：它比任何一次呈现决策都早得多，不依赖 postinst 落在哪。
+
+#### 另一半：trace 空白本来就两义
+
+`FC_PresentPanelWhenUsable` 开头那段状态检查**只写 `WTILog`（NSLog），不写 trace**：
+
+```objc
+if (state == UIApplicationStateActive) {
+    if (!claimedInvocation && gFCWakeAt > 0 && (now - gFCWakeAt) < 1.5) { WTILog(…); return; }
+    FC_PresentPanelInPlace(keyword, NO, mode);     // ← 只有这里才会写 trace
+    return;
+}
+if (state == UIApplicationStateBackground) { WTILog(…); return; }   // ← 不写 trace
+```
+
+所以「trace 空白」= 没拦到 **或** 被这里丢掉。与其再赌一轮，不如把同样的问题在本地问一遍：
+
+| 本地读数 | 含义 |
+|---|---|
+| `applicationState` | ≠ Active ⇒ 被 `FC_PresentPanelWhenUsable` 丢掉（不写 trace） |
+| 复刻 `FC_ForegroundKeyWindow()` | Active 但没有 key window ⇒ `FC_ShouldPresentFaircopyPanelInPlace` 返回 NO，走了 LaunchServices |
+| `_dyld_image_count` 里有 `Faircopy` / `WritingToolsInjector` | 没有 ⇒ 注入器压根没进 SpringBoard，trace 永远空白 |
+
+另外每进程打一次 **trace 基线**（最后 12 行 + 文件年龄），这样即使本进程 trace 关着，
+也能看出这文件最近是谁在写。
+
+#### 本版唯一的行为改动：2.5s 仍无卡，补发 Faircopy 官方外部触发
+
+`WritingToolsInjector.h` 里写着：
+
+> **External trigger**: other tweaks (or the `faircopy://panel` URL, forwarded by AIGate)
+> post this Darwin notification to summon the panel in places the system edit menu
+> injection does not reach.
+> `#define kFCExternalPresentNotification "wiki.qaq.faircopy.present"`
+
+这就是给外部调用方留的正门，用 C 的 `notify_post()`（源码注释特意强调它**不需要沙箱权限**，
+「works even when the shared preferences directory does not」）。
+
+- 等到 **2.5s** 才补：SpringBoard 那一支固定延 0.8s 再判定，早了会变成两张卡
+  （3.0.119 记录过这个 bug：调用方一张 + SpringBoard 0.8s 后一张）。
+- **只在这一轮没收到「卡到屏幕」广播时才补，收到就绝不补，总共一次。**
+
 ### v0.0.56：「偶尔有，不是次次有」—— 先拿到每次尝试的**成败真值**，再谈原因
 
 0.0.55 真机日志（最后一段 session，连续 6 次）全是这一串：

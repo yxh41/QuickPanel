@@ -7,6 +7,8 @@
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
 #import <unistd.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>   // _dyld_image_count：查 Faircopy 的注入器到底有没有进 SpringBoard
+#import <notify.h>        // notify_post：Faircopy 官方给外部调用方留的触发广播（不经沙箱/文件）
 
 // 🔴🔴 手电筒**不 import <AVFoundation/AVFoundation.h>**，也不链 AVFoundation。
 //    原因（CI 实测）：一旦 import 头文件，clang 的 auto-link 就会把 AVFoundation 整条
@@ -273,14 +275,127 @@ static NSString *QPFCMarkerState(void) {
     return [[NSFileManager defaultManager] fileExistsAtPath:kQPFCMarker] ? @"有" : @"无";
 }
 
-/// 标记文件缺失时补一个 —— 对**当前**进程无效（Faircopy 启动时已读过一次），
-/// 只保证下一次 SpringBoard 起来就带 trace。postinst 是为了让本次装完就生效。
+/// 读 trace 的尾部 `back` 字节，切成非空行。文件和基线共用这一处读写，避免两套口径。
+static NSArray<NSString *> *QPFCTraceTail(unsigned long long back) {
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCTrace error:NULL];
+    unsigned long long size = attrs ? [attrs[NSFileSize] unsignedLongLongValue] : 0;
+    if (size == 0) { return @[]; }
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:kQPFCTrace];
+    if (!fh) { return @[]; }
+    if (back > size) { back = size; }
+    NSData *d = nil;
+    @try {
+        [fh seekToFileOffset:size - back];
+        d = [fh readDataToEndOfFile];
+    } @catch (NSException *e) {
+        d = nil;
+    }
+    [fh closeFile];
+    NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+    if (![txt isKindOfClass:[NSString class]]) { return @[]; }
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *raw in [txt componentsSeparatedByString:@"\n"]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length > 0) { [out addObject:line]; }
+    }
+    return out;
+}
+
+/// 标记文件缺失时补一个（幂等；构造函数里也会调一次，见 QPEnsureFCTraceMarker）。
 static void QPFCTouchMarker(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:kQPFCDir]) { return; }      // Faircopy 没装，什么都不动
     if ([fm fileExistsAtPath:kQPFCMarker]) { return; }
     if ([fm createFileAtPath:kQPFCMarker contents:[NSData data] attributes:nil]) {
-        QPLog(@"[diag] marker 已补建 faircopy_debug（最迟下一次 respring 起 trace 才生效）");
+        QPLog(@"[diag] marker 已补建 faircopy_debug（本进程的 trace 若已关，下一次 respring 才生效）");
+    }
+}
+
+void QPEnsureFCTraceMarker(void) {
+    QPFCTouchMarker();
+    QPLog(@"[diag] marker 构造函数检查 ⇒ faircopy_debug=%s（有＝本进程 trace 会写）",
+          [QPFCMarkerState() UTF8String]);
+}
+
+/// 一次性环境读数（v0.0.57，只读）：这三个量能直接分开「根本没拦到」和「拦到了但被丢掉」。
+///
+/// 🔴 为什么要在本地重问一遍：Faircopy 的两个入参我们看不到 ——
+///    `FC_ShouldPresentFaircopyPanelInPlace()` 看的是
+///      `FC_ForegroundKeyWindow()`（ForegroundActive 场景 + isKeyWindow 的窗口）；
+///    `FC_PresentPanelWhenUsable()` 第一句看的是 `applicationState`，**这一处丢弃只写
+///    WTILog（NSLog），不写 trace** ⇒ trace 空白既可能是「没拦到」也可能是「被这里丢了」。
+///    与其再赌一轮，不如把同样的问题在本地问一遍。
+/// 🔴 还要确认注入器在不在：0.0.56 那轮 `trace 新增 0 行` 有一个更朴素的可能 ——
+///    Faircopy 的 dylib 压根没进 SpringBoard。枚举已加载镜像一次问清。
+static void QPDiagEnvironment(void) {
+    static BOOL done = NO;
+    if (done) { return; }
+    done = YES;
+
+    UIApplication *app = [UIApplication sharedApplication];
+    NSInteger st = (NSInteger)app.applicationState;         // 0 Active / 1 Inactive / 2 Background
+    static const char *names[] = {"Active", "Inactive", "Background"};
+    const char *nm = (st >= 0 && st <= 2) ? names[st] : "?";
+    UIWindow *key = nil;
+    NSInteger totalScenes = 0, fgScenes = 0;
+    for (UIScene *scene in app.connectedScenes) {
+        totalScenes++;
+        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
+        fgScenes++;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow) { key = w; break; }
+        }
+    }
+    QPLog(@"[diag] 环境 state=%ld(%s) 场景=%ld(ForegroundActive=%ld) keyWindow=%@",
+          (long)st, nm, (long)totalScenes, (long)fgScenes,
+          key ? NSStringFromClass([key class]) : @"无");
+    QPLog(@"[diag] 环境 判读 state≠Active ⇒ 被 FC_PresentPanelWhenUsable 丢掉（该处不写 trace）；"
+          @"state=Active 且 keyWindow=无 ⇒ 拦截条件不成立，走了 LaunchServices");
+
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const char *p = _dyld_get_image_name(i);
+        if (!p) { continue; }
+        NSString *s = [NSString stringWithUTF8String:p];
+        if (![s isKindOfClass:[NSString class]]) { continue; }
+        if ([s containsString:@"Faircopy"] || [s containsString:@"WritingToolsInjector"]) {
+            [hits addObject:[s lastPathComponent]];
+        }
+    }
+    QPLog(@"[diag] 环境 镜像共 %u 个，命中 %lu 个：%@", n, (unsigned long)hits.count,
+          hits.count ? [hits componentsJoinedByString:@" | "] : @"（没有 ⇒ 注入器没进 SpringBoard，trace 永远空白）");
+}
+
+/// trace 基线：整个文件最后 12 行 + 文件年龄。**每个进程只打一次**，不限时间。
+///
+/// 🔴 为什么要打一次基线和「年龄」：0.0.56 只打「本次尝试之后新增的行」，于是当 marker
+///    在本进程启动时不存在（trace 全程关闭）时，输出就是一句 `新增 0 行` —— 分不出
+///    「没写」和「没到那一步」。基线的最后几行 + 年龄能判：这文件最近有没有人写过、
+///    上一轮是谁写的（行里有 pid 和 bundle）。
+static void QPDiagFCTraceBaseline(void) {
+    static BOOL done = NO;
+    if (done) { return; }
+    done = YES;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:kQPFCTrace error:NULL];
+    if (!attrs) {
+        QPLog(@"[diag] trace 基线 ⇒ 无 faircopy_panel.log（marker=%@）", QPFCMarkerState());
+        return;
+    }
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    NSDate *m = attrs[NSFileModificationDate];
+    double age = m ? ([[NSDate date] timeIntervalSince1970] - m.timeIntervalSince1970) : -1.0;
+    NSArray<NSString *> *lines = QPFCTraceTail(65536);
+    NSUInteger from = (lines.count > 12) ? lines.count - 12 : 0;
+    QPLog(@"[diag] trace 基线 size=%llu age=%.1fs marker=%@ 共 %lu 行（打最后 %lu 行，不限时间）",
+          size, age, QPFCMarkerState(), (unsigned long)lines.count,
+          (unsigned long)(lines.count - from));
+    for (NSUInteger i = from; i < lines.count; i++) {
+        QPLog(@"[diag] trace 基线 | %@", lines[i]);
     }
 }
 
@@ -305,36 +420,20 @@ static void QPDiagFCPending(int round) {
 ///    注意它是 Unix 秒（`timeIntervalSince1970`），不是 CFAbsoluteTime（ReferenceDate）
 ///    —— 两个纪元差 978307200 秒，直接用 t0 比会把整段都筛掉（这条自己踩过）。
 static void QPDiagFCTrace(int round) {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary *attrs = [fm attributesOfItemAtPath:kQPFCTrace error:NULL];
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCTrace error:NULL];
     NSString *marker = QPFCMarkerState();
     if (!attrs) {
         QPLog(@"[diag] trace r%d ⇒ 无 faircopy_panel.log（marker=%@）", round, marker);
         return;
     }
     unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:kQPFCTrace];
-    if (!fh) { QPLog(@"[diag] trace r%d 打不开 size=%llu marker=%@", round, size, marker); return; }
-    unsigned long long back = (size > 65536ULL) ? 65536ULL : size;
-    NSData *d = nil;
-    @try {
-        [fh seekToFileOffset:size - back];
-        d = [fh readDataToEndOfFile];
-    } @catch (NSException *e) {
-        d = nil;
-    }
-    [fh closeFile];
-    NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-    if (![txt isKindOfClass:[NSString class]]) { txt = nil; }
 
     NSMutableArray<NSString *> *hit = [NSMutableArray array];
-    for (NSString *raw in (txt ? [txt componentsSeparatedByString:@"\n"] : @[])) {
-        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (line.length == 0) { continue; }
+    for (NSString *line in QPFCTraceTail(65536)) {
         NSRange sp = [line rangeOfString:@" "];
         if (sp.location == NSNotFound) { continue; }
         double epoch = [[line substringToIndex:sp.location] doubleValue];
-        if (gQPTryUnix > 0 && epoch < gQPTryUnix - 2.0) { continue; }   // 只要本次尝试之后的
+        if (gQPTryUnix > 0 && epoch < gQPTryUnix - 2.0) { continue; }           // 只要本次尝试之后的
         if (gQPTraceLastEpoch > 0 && epoch <= gQPTraceLastEpoch) { continue; }  // 上一轮已打过
         [hit addObject:line];
         if (hit.count > 40) { [hit removeObjectAtIndex:0]; }
@@ -352,6 +451,34 @@ static void QPDiagFCTrace(int round) {
     for (NSUInteger i = from; i < hit.count; i++) {
         QPLog(@"[diag] trace r%d | %@", round, hit[i]);
     }
+}
+
+/// v0.0.57 唯一的**行为**改动：openURL 那一枪 2.5s 后仍然一张卡都没有，才补发一次
+/// Faircopy **官方给第三方留的外部触发**广播。
+///
+/// 🔴 为什么是它：`WritingToolsInjector.h` 原文 ——
+///    「External trigger: other tweaks (or the `faircopy://panel` URL, forwarded by AIGate)
+///      post this Darwin notification to summon the panel in places the system edit menu
+///      injection does not reach」。它就是外部调用方的正门；而且源码注释特意写了
+///    「`notify_post` needs no sandbox permission, so it works even when the shared
+///     preferences directory does not」—— `notify_post()` 是 C API，不经任何文件。
+/// 🔴 为什么等到 2.5s：SpringBoard 那一支固定延 0.8s 再判定，2.5s 足够它走完；
+///    早于它就补发会变成两张卡（3.0.119 记录过这个 bug：调用方一张 + SpringBoard 0.8s 后一张）。
+/// 🔴 只在这轮**没收到「卡到屏幕」广播**时补，收到就绝不补 —— 总共只发一次。
+static void QPDiagFallbackBroadcast(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gQPPresentedSeen > 0) {
+            QPLog(@"[diag] 补发 跳过：这一轮已经有卡到屏幕了");
+            return;
+        }
+        if (gQPTrySeq <= 0) { return; }
+        int rc = notify_post("wiki.qaq.faircopy.present");
+        QPLog(@"[action] 补发外部触发广播 wiki.qaq.faircopy.present ⇒ %@ +%.0fms（第 %d 次尝试，"
+              @"2.5s 无卡才补，这是唯一一次）",
+              rc == 0 ? @"已投递" : [NSString stringWithFormat:@"失败 rc=%d", rc],
+              (CFAbsoluteTimeGetCurrent() - gQPTryT0) * 1000.0, gQPTrySeq);
+    });
 }
 
 static void QPDiagFaircopyProbe(int round) {
@@ -398,7 +525,9 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     gQPPresentedAt = 0;
     gQPTraceLastEpoch = 0;
     QPInstallFCPresentedObserver();
-    QPFCTouchMarker();
+    QPEnsureFCTraceMarker();
+    QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
+    QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
     QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
           gQPTrySeq, QPFCMarkerState());
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
@@ -409,6 +538,7 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     }];
     // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
     QPDiagFaircopyProbe(0);
+    QPDiagFallbackBroadcast();
 }
 
 /// 公开入口**失败**时才走的回落：后台预热一次，再回主线程重发一发。

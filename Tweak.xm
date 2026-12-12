@@ -12,6 +12,7 @@
 #import <unistd.h>
 
 #import "QPConfig.h"
+#import "QPAction.h"      // QPEnsureFCTraceMarker()
 #import "QPPanel.h"
 #import "QPActraProvider.h"
 #import "QPShortcutCatalog.h"
@@ -302,6 +303,13 @@ static BOOL QPStatusPullActive = NO;
 
         QPLogSessionBegin();
         QPLog(@"QuickPanel %s ctor: %s", QP_VERSION, __DATE__);
+
+        // 🔴 v0.0.57：必须在**本进程读 Faircopy 的标记之前**把 `faircopy_debug` 放好。
+        //    Faircopy 的 FC_TraceLine 是「每进程首次调用时才读一次标记」，而 0.0.56 把这件事
+        //    交给 deb 的 postinst —— 真机日志里出现 `marker 已补建`，说明 SpringBoard 起来时
+        //    标记根本不存在，整个进程的 trace 全程关闭，那一轮 `新增 0 行` 零信息量。
+        //    构造函数比任何一次呈现决策都早得多，这里补才稳（配置在设置 App 里时不碰）。
+        QPEnsureFCTraceMarker();
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();

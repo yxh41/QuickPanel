@@ -18,6 +18,16 @@ extern "C" {
 ///    `sendAction:to:nil` 发给的是**第一响应者链**，不经过视图树，能兜住这种孤儿。
 void QPDismissKeyboard(void);
 
+/// 保证 Faircopy 的 `faircopy_debug` 标记在**本进程读它之前**就存在。
+///
+/// 🔴 为什么必须在构造函数里调（v0.0.57）：
+///    Faircopy 的 `FC_TraceLine` 是**每个进程第一次调用时才读一次标记**
+///    （`__fc_traceDecided`）。0.0.56 把这件事交给 deb 的 postinst，结果真机日志里出现
+///    `marker 已补建` —— 说明 SpringBoard 启动时标记**根本不存在**，于是整个进程的 trace
+///    全程关闭，`新增 0 行` 零信息量，白跑一轮。
+///    dylib 构造函数在本进程一装载就执行，远早于任何一次呈现决策 ⇒ 这里补才稳。
+void QPEnsureFCTraceMarker(void);
+
 #ifdef __cplusplus
 }
 #endif
