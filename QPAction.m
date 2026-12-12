@@ -167,27 +167,47 @@ static BOOL QPOpenApp(NSString *bundleID) {
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
 
-        // 🔴 面板跑在 **SpringBoard** 里，而 `prefs:` / `App-Prefs:` 这类是**敏感 URL**：
-        //    `UIApplication -openURL:options:completionHandler:` 对它们只会回 success=NO，
-        //    界面上就是「点了没反应」（completion 里没有任何 UI，只有一行日志）。
-        //    敏感入口优先、公开入口回落 —— 两条都试过才算失败。
-        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-        if (wsCls) {
-            // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
-            //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
-            QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
-            if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
-                BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
-                QPLog(@"[action] url %@ ⇒ 敏感入口 %@", value, ok ? @"已发出" : @"被拒");
-                if (ok) return YES;
+        // 🔴🔴 v0.0.50：这趟敏感入口探测**必须保留**，只换线程。
+        //    为什么必须保留：v0.0.48 曾用 scheme 白名单跳过它 ⇒ 真机 faircopy 打不开 +
+        //    微信首开进安全模式（日志两个 session 隔 48s 重启）。它返回「被拒」只是没从那条
+        //    发出，但它触发了 LaunchServices 的 handler 解析/预热，是后面公开 openURL 成功的
+        //    前置条件。**返回 NO ≠ 没做事**。
+        //    为什么必须换线程：这趟是**同步 XPC 跑在主线程**，每次都要白等到「被拒」⇒
+        //    用户「url 动作每次都慢」，且收起动画被顶到它之后。对比 app 动作：它早就在
+        //    `dispatch_async(global_queue)` 里调 LSApplicationWorkspace 的另一个方法
+        //    （`openApplicationWithBundleID:`）并长期稳定 ⇒ 这类调用后台是安全的。
+        //    ⇒ 探测挪后台（保留副作用、不占主线程），完成后回主线程发公开 openURL。
+        //    🔴 顺序不变：探测在前、公开入口在后 —— 这个先后正是 handler 能被唤起的前提。
+        // 🔴 `[timing]` 是这一版的验证手段（只读，不改行为）：「每次都慢」到底慢在探测、
+        //    还是慢在公开入口发起/回调，只能靠这组数字说清，不再凭日志顺序猜（已猜错两版）。
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        QPLog(@"[timing] 入口 t=%.3f", t0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+            if (wsCls) {
+                // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
+                //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
+                QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+                if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
+                    BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
+                    CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+                    QPLog(@"[timing] 后台敏感入口 %@ +%.0fms", ok ? @"已发出" : @"被拒",
+                          (t1 - t0) * 1000.0);
+                    if (ok) return;   // 已从敏感入口发出，不必再走公开入口
+                }
             }
-        }
-
-        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
-            QPLog(@"[action] url %@ ⇒ %@", value, success ? @"已打开" : @"失败");
-            if (!success) QPFailFeedback();
-        }];
-        return YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
+                QPLog(@"[timing] 公开入口发起 +%.0fms", (t2 - t0) * 1000.0);
+                [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
+                    QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
+                          success ? @"已打开" : @"失败",
+                          (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+                    if (!success) QPFailFeedback();
+                }];
+            });
+        });
+        return YES;   // 语义 = 「已受理」，不是「已打开」
     }
 
     // 快捷指令：**先试就地执行，跑不通才退回 URL scheme**。
