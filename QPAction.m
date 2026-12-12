@@ -109,9 +109,17 @@ static BOOL QPOpenApp(NSString *bundleID) {
 }
 
 + (void)performButtonDeferred:(QPButton *)b afterDismiss:(void (^)(void))dismiss {
-    // 先收起面板（0.2s 的收动画立刻开始），把同步 IPC 挪到动画期间，用户看不到等待。
+    // 先收起面板（0.22s 的收动画立刻开始），把同步 IPC 挪到动画期间，用户看不到等待。
     if (dismiss) dismiss();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+    // 🔴🔴 必须等面板**收完之后**再发 URL，不能趁动画期间发（原来 0.05s）。
+    //    真机事实（faircopy://panel）：有时候打开，有时候只弹键盘。时序是：
+    //      0.05s  openURL ⇒ 目标 App 开始启动，并把自己设成 key window
+    //      0.22s  面板收起动画结束 ⇒ [_previousKeyWindow makeKeyWindow] 把 key **抢回来**
+    //    目标 App 若在 0.05~0.22s 之间拿到 key，就会被这一下抢走 ⇒ 前台只剩它留下的键盘窗口，
+    //    看起来就是「没打开，只弹键盘」。它若启动得慢（>0.22s）反而能打开 —— 这正是「有时候能」。
+    //    ⇒ 延到 0.35s（0.22s 动画 + 0.13s 余量），让"还 key"发生在"请求打开"之前。
+    //    ⚠️ 代价：所有动作的可感延迟多 0.3s。比"一半概率打不开 + 满屏键盘"划算得多。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [QPAction performButton:b];
     });
