@@ -75,6 +75,12 @@ BOOL QPIsPanelWindow(id window);
 ///    这些跑到 SpringBoard 自己的界面都正常。
 BOOL QPHandleOutsideTouch(UIEvent *event, id window);
 
+/// 标记「本次面板收起由 URL 动作触发」：hide 收尾时不再把 key window 抢回来，
+/// 让目标 App 自己拿住 key（faircopy://panel 那类被抢 key 后只弹键盘的入口）。
+/// 🔴 带 1s 超时而不是永久 BOOL：动画 completion 偶发不回调时也会自然失效，
+///    不会把「还 key」这条清理逻辑永久关掉。
+void QPMarkURLActionPending(void);
+
 #ifdef __cplusplus
 }
 #endif

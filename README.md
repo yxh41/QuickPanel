@@ -1013,7 +1013,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
   拿它当「有没有这个符号」的判据会多一层与本事无关的变量；
 - 候选一个都取不到时仍然落一个看得见的兜底形状（`circle.dashed`），不留空徽章。
 
-## URL 动作「有时候能打开，有时候只弹键盘」（v0.0.42）
+## URL 动作：抢 key 与 AppProtect 崩溃（v0.0.42 → v0.0.43）
 
 具体例子：`faircopy://panel`。同一按钮点几次，有时正常打开，有时只弹出键盘。
 
@@ -1031,14 +1031,28 @@ t=0.22  面板动画结束 ⇒ [_previousKeyWindow makeKeyWindow] 把 key 抢回
 键盘窗口，看起来就是「没打开，只弹键盘」。它若启动得慢（超过 0.22s），反而能正常打开，
 这正是「有时候能」的来源。**不是 URL 写错，也不是键盘是插件弹的。**
 
-### 这一版只改一处
+### v0.0.42（重开）为什么被撤
 
-把 `performButtonDeferred` 的延迟从 **0.05s 改成 0.35s**（0.22s 动画 + 0.13s 余量），
-让「还 key」发生在「请求打开」之前。
+v0.0.42 把延迟从 0.05s 改成 0.35s，让「还 key」先于「请求打开」，faircopy 成功率变高。
+但真机 A/B 暴露了另一条冲突：
 
-代价是所有动作的可感延迟多约 0.3s。相比「一半概率打不开 + 满屏键盘」，这笔账划算。
-⚠️ 这是**一版一处**的改动：如果这版反而更糟，直接 `git revert` 就能回到 0.0.41，
-不会连其它修复一起丢掉。
+- 回退前的**旧 v0.0.43**（URL 仍是 0.05s）能正常打开微信小程序，不崩；
+- v0.0.42 的 0.35s 把微信 URL 发到了「还 key 之后」的 SpringBoard 激活上下文，
+  `AppProtect.dylib` 在 `SpringBoardUIServices → AppProtect → FrontBoard → objc_retain`
+  上 SIGSEGV（地址 `0x20`），人脸识别还没出现就崩了。
+
+⇒ **0.35s 是触发点**，不是 AppProtect 天生不兼容。
+
+### v0.0.43（新）改哪里
+
+根因只有一个：**key 归属**。两处代码为同一件事服务：
+
+1. `QPAction.m` 的 URL 延迟回到 **0.05s**（回到已知不崩的上下文）；
+2. `QPPanel.m` 在 hide 收尾时，对 URL 动作**不调用 `_previousKeyWindow makeKeyWindow`**，
+   让目标 App 自己拿住 key；带 1s 超时与每次收尾清零，非 URL 路径照旧归还。
+
+代价：URL 彻底失败时，key 的归还交给系统窗口隐藏后的自然接管 + 1s 超时，不再由插件主动抢回。
+⚠️ 这是**一版一件事**（key 归属），坏了直接 `git revert` 到 v0.0.42。
 
 ## 诊断日志
 

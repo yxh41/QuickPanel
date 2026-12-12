@@ -974,6 +974,13 @@ static BOOL gQPSwallowTouch = NO;
 /// 面板自己的窗口。**强引用**：它跟进程同寿（收起只是 hidden）。
 /// 用弱引用的话，万一为空，「每个窗口都被当成面板外」⇒ 点卡片里也会把面板关掉。
 static UIWindow *gQPPanelWindow = nil;
+/// URL 动作触发的收起，在 1s 内不做 `makeKeyWindow` 抢回。
+/// 用绝对时间 + 每次 hide 收尾清零：既不永久关掉归还逻辑，也不会跨轮残留。
+static CFAbsoluteTime gQPURLActionKeySuppressUntil = 0;
+
+void QPMarkURLActionPending(void) {
+    gQPURLActionKeySuppressUntil = CFAbsoluteTimeGetCurrent() + 1.0;
+}
 
 @implementation QPQuickPanel {
     UIWindow *_window;
@@ -1131,8 +1138,13 @@ static UIWindow *gQPPanelWindow = nil;
         if (!s) return;
         s->_window.hidden = YES;
         [s tightenWindowToCard];      // 下次展开会再铺满，稳态一律是「只盖卡片」
-        if (s->_previousKeyWindow) [s->_previousKeyWindow makeKeyWindow];
-        QPLog(@"[panel] 已收起");
+        // 🔴 v0.0.43：URL 动作不抢回 key。目标 App 若已在这段时间拿到 key，
+        //    再 makeKeyWindow 会把它抢掉 ⇒ faircopy://panel 只剩键盘。
+        //    非 URL 路径仍照旧归还，避免桌面 App 后续收不到事件。
+        BOOL skipRestore = CFAbsoluteTimeGetCurrent() < gQPURLActionKeySuppressUntil;
+        if (!skipRestore && s->_previousKeyWindow) [s->_previousKeyWindow makeKeyWindow];
+        gQPURLActionKeySuppressUntil = 0;
+        QPLog(skipRestore ? @"[panel] 已收起（URL 动作，不抢回 key）" : @"[panel] 已收起");
     }];
 }
 
