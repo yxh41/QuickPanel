@@ -51,15 +51,11 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 //     备路。ipadOSKiosk / ioscpy 里 source 都传 1。
 //   - 🔴 `lockDeviceAnimated:` 属于 **SBSLockScreenService**（SpringBoardServices 的 XPC 服务协议），
 //     不属于 SBLockScreenManager。旧版挂错类 ⇒ respondsToSelector 恒 NO ⇒ 只震动不锁屏。
-// 🔴 `parentViewController` 是 UIView 的**私有**属性（UIKit 内部头文件里才有）。
-//   Faircopy 那边（Swift）能用是因为它的 UIKit 接口把这条暴露出来了；我们这边
-//   不声明就编不过：`error: property 'parentViewController' not found on object of
-//   type 'UIView *'`。运行时这个选择器确实存在（`-[UIView parentViewController]`），
-//   所以自己声明一份即可，不需要链任何私有 framework。
-@interface UIView (QPPrivateParent)
-@property (nonatomic, readonly) UIViewController *parentViewController;
-@end
-
+// 🔴🔴🔴 这里曾经有一条 `@interface UIView (QPPrivateParent) @property parentViewController`
+//    ——为了编过 0.0.59 的探针。**那是错的**：category 声明只是让编译器闭嘴，
+//    运行时 `-[UIView parentViewController]` 在不在完全没有保证，而 0.0.59 真机
+//    连着三次「点一下 → 安全模式」正是死在这类「编得过但选择器可能不存在」的读法上。
+//    ⇒ 要问「父控制器是谁」，走公开的 `nextResponder` 链（见 QPNearestViewController）。
 @interface QPSpringBoardApp : NSObject
 - (void)_simulateLockButtonPress;
 @end
@@ -534,6 +530,60 @@ static BOOL gQPPresenterHooked = NO;
 static IMP gQPOrigPresenterExternal = NULL;
 static IMP gQPOrigPresenterStandalone = NULL;
 
+/// 公共 API 版：沿 responder 链找最近的 UIViewController。
+///
+/// 🔴 v0.0.60 换掉 v0.0.59 的 `[view parentViewController]`：那是个**私有**属性，
+///    我按自己的 category 声明编过了，但运行时它到底在不在只能赌 —— 而 0.0.59
+///    真机接连三次在「点一下」之后进安全模式（SpringBoard 崩），三次都发生在
+///    Faircopy 呈现卡的那一刻。**编得过 ≠ 选择器存在**，这是自己的铁律第 1 条。
+///    `nextResponder` 是公开 API，走的就是 UIKit 自己找父控制器的同一条链。
+static UIViewController *QPNearestViewController(UIResponder *r) {
+    UIResponder *cur = r;
+    for (int i = 0; cur && i < 64; i++) {
+        if ([cur isKindOfClass:[UIViewController class]]) { return (UIViewController *)cur; }
+        cur = [cur nextResponder];
+    }
+    return nil;
+}
+
+/// 只打**确定安全**的量：类名、superview、最近 VC、window、hidden、alpha，
+/// 加 UITextView/UITextField 的文本三件套。⛔ 不再向任意「声称自己是 UITextInput」
+/// 的对象发 `selectedTextRange`（协议称职不代表实现存在，同一类事故）。
+static NSString *QPDescribePresenterResponderSafe(UIResponder *r) {
+    if (!r) { return @"nil"; }
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"类=%@ ", NSStringFromClass(object_getClass(r))];
+    if (![r isKindOfClass:[UIView class]]) {
+        [s appendString:@"（不是 UIView ⇒ buildContext 第一道 guard 就 nil）"];
+        return s;
+    }
+    UIView *v = (UIView *)r;
+    [s appendFormat:@"superview=%@ ",
+        v.superview ? NSStringFromClass(object_getClass(v.superview)) : @"无"];
+    UIViewController *vc = QPNearestViewController(r);
+    [s appendFormat:@"最近VC=%@ ", vc ? NSStringFromClass(object_getClass(vc)) : @"无"];
+    UIWindow *w = v.window;
+    [s appendFormat:@"window=%@", w ? NSStringFromClass(object_getClass(w)) : @"无"];
+    if (w) { [s appendFormat:@"(winHidden=%d)", w.isHidden ? 1 : 0]; }
+    [s appendFormat:@" hidden=%d alpha=%.2f ", v.isHidden ? 1 : 0, v.alpha];
+    if ([v isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)v;
+        UITextRange *sr = tv.selectedTextRange;
+        [s appendFormat:@"UITextView editable=%d 可交互=%d 选中=%@ 字数=%lu tag=%ld",
+         tv.isEditable ? 1 : 0, tv.isUserInteractionEnabled ? 1 : 0, sr ? @"有" : @"无",
+         (unsigned long)tv.text.length, (long)tv.tag];
+    } else if ([v isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)v;
+        UITextRange *sr = tf.selectedTextRange;
+        [s appendFormat:@"UITextField enabled=%d 可交互=%d 选中=%@ 字数=%lu",
+         tf.isEnabled ? 1 : 0, tf.isUserInteractionEnabled ? 1 : 0, sr ? @"有" : @"无",
+         (unsigned long)tf.text.length];
+    } else {
+        [s appendFormat:@"既非 UITextView 也非 UITextField ⇒ TextProxy 建不出来"];
+    }
+    return s;
+}
+
 static NSUInteger QPPresenterWindowCount(void) {
     NSUInteger n = 0;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -543,64 +593,47 @@ static NSUInteger QPPresenterWindowCount(void) {
     return n;
 }
 
-/// 把 `buildContext` 那五道 guard 的**输入**逐项打出来（只读，不调用 Faircopy 的私有符号）。
-static NSString *QPDescribePresenterResponder(UIResponder *r) {
-    if (!r) { return @"nil（连 responder 都没有 ⇒ ①② 都谈不上）"; }
-    if (![r isKindOfClass:[UIView class]]) {
-        return [NSString stringWithFormat:@"%@（不是 UIView ⇒ guard① 直接 nil）",
-                                          NSStringFromClass([r class])];
+/// 🔴 每个 hook 的第一句都是**纯常量日志**：只要函数被调用，这句一定落盘
+///    （`QPLog` 是 fopen+fputs+fclose，不缓冲）。v0.0.59 把入参描述当参数写在
+///    `QPLog(...)` 里 ⇒ 一旦描述那段崩了，连「进」都没有，看起来像「hook 没被调」。
+///    这类「诊断件把自己的证据吃掉」的写法，本文件第 5 条铁律已经点过名。
+#define QP_HOOK_ENTER(tag) \
+    QPLog(@"[hook] " tag " 进"); \
+    @try { \
+        QPLog(@"[hook] " tag " 入参 %@", QPDescribePresenterResponderSafe(responder)); \
+    } @catch (NSException *e) { \
+        QPLog(@"[hook] " tag " 读入参抛异常：%@", e.reason); \
     }
-    UIView *v = (UIView *)r;
-    UIViewController *pvc = v.parentViewController;
-    UIWindow *w = v.window;
-    NSMutableString *s = [NSMutableString string];
-    [s appendFormat:@"%@ ", NSStringFromClass([v class])];
-    [s appendFormat:@"superview=%@ ", v.superview ? NSStringFromClass([v.superview class]) : @"无"];
-    [s appendFormat:@"parentVC=%@ ", pvc ? NSStringFromClass([pvc class]) : @"无"];
-    [s appendFormat:@"window=%@", w ? NSStringFromClass([w class]) : @"无"];
-    if (w) { [s appendFormat:@"(winHidden=%d)", w.isHidden ? 1 : 0]; }
-    [s appendFormat:@" hidden=%d alpha=%.2f ", v.isHidden ? 1 : 0, v.alpha];
-    if ([v conformsToProtocol:@protocol(UITextInput)]) {
-        UITextRange *sr = [(id<UITextInput>)v selectedTextRange];
-        [s appendFormat:@"选中=%@ ", sr ? @"有" : @"无"];
-        if ([v isKindOfClass:[UITextView class]]) {
-            UITextView *tv = (UITextView *)v;
-            [s appendFormat:@"editable=%d 可交互=%d 字数=%lu tag=%ld",
-             tv.isEditable ? 1 : 0, tv.isUserInteractionEnabled ? 1 : 0,
-             (unsigned long)tv.text.length, (long)tv.tag];
-        } else if ([v isKindOfClass:[UITextField class]]) {
-            UITextField *tf = (UITextField *)v;
-            [s appendFormat:@"enabled=%d 可交互=%d 字数=%lu",
-             tf.isEnabled ? 1 : 0, tf.isUserInteractionEnabled ? 1 : 0,
-             (unsigned long)tf.text.length];
-        }
-    } else {
-        [s appendString:@"非 UITextInput（TextProxy(delegatingView:) 必然 nil）"];
-    }
-    return s;
-}
 
 static BOOL QPPresenterRepExternal(id self, SEL _cmd, UIResponder *responder) {
-    NSUInteger before = QPPresenterWindowCount();
-    QPLog(@"[hook] 外部入口 进：%@（窗口 %lu 个）",
-          QPDescribePresenterResponder(responder), (unsigned long)before);
+    QP_HOOK_ENTER("外部入口")
+    NSUInteger before = 0;
+    @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
     BOOL ok = NO;
-    if (gQPOrigPresenterExternal) {
-        ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterExternal)(self, _cmd, responder);
+    @try {
+        if (gQPOrigPresenterExternal) {
+            ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterExternal)(self, _cmd, responder);
+        }
+    } @catch (NSException *e) {
+        QPLog(@"[hook] 外部入口 原实现抛异常：%@", e.reason);
     }
-    QPLog(@"[hook] 外部入口 出 ⇒ %@（窗口 %lu→%lu；窗口没变多＝连呈现都没走到）",
+    QPLog(@"[hook] 外部入口 出 ⇒ %@（窗口 %lu→%lu；没变多＝连 overlay 窗口都没建）",
           ok ? @"YES 已交出去" : @"NO 被拒",
           (unsigned long)before, (unsigned long)QPPresenterWindowCount());
     return ok;
 }
 
 static BOOL QPPresenterRepStandalone(id self, SEL _cmd, UIResponder *responder) {
-    NSUInteger before = QPPresenterWindowCount();
-    QPLog(@"[hook] 独立入口 进：%@（窗口 %lu 个）",
-          QPDescribePresenterResponder(responder), (unsigned long)before);
+    QP_HOOK_ENTER("独立入口")
+    NSUInteger before = 0;
+    @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
     BOOL ok = NO;
-    if (gQPOrigPresenterStandalone) {
-        ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterStandalone)(self, _cmd, responder);
+    @try {
+        if (gQPOrigPresenterStandalone) {
+            ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterStandalone)(self, _cmd, responder);
+        }
+    } @catch (NSException *e) {
+        QPLog(@"[hook] 独立入口 原实现抛异常：%@", e.reason);
     }
     QPLog(@"[hook] 独立入口 出 ⇒ %@（窗口 %lu→%lu）",
           ok ? @"YES 已交出去" : @"NO 被拒",
@@ -608,7 +641,7 @@ static BOOL QPPresenterRepStandalone(id self, SEL _cmd, UIResponder *responder) 
     return ok;
 }
 
-/// 装两个入口的 hook。**每次发 URL 前都调一次**（不是 dispatch_once）：
+/// 装两个入口的 hook。**每次发 faircopy URL 前都调一次**（不是 dispatch_once）：
 /// Faircopy 的 Swift 类可能比我们的 ctor 晚注册，一次性装不上就永远装不上了。
 static void QPInstallPresenterEntryHooks(void) {
     if (gQPPresenterHooked) { return; }
@@ -698,31 +731,46 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     QPLog(@"[timing] 公开入口发起 +%.0fms（面板窗口已消失=%d，等 %d 轮）",
           (CFAbsoluteTimeGetCurrent() - t0) * 1000.0,
           QPIsPanelWindowVisible() ? 0 : 1, attempt);
-    // 探针起算要在**发之前**：广播可能在 completion 之前就到（in-place 拦截是先弹面板、
-    // 再把 completion 丢到主队列），起算晚了会把这一枪自己的广播漏掉。
-    gQPTryT0 = t0;
-    gQPTryUnix = [[NSDate date] timeIntervalSince1970];
-    gQPTrySeq++;
-    gQPPresentedSeen = 0;
-    gQPPresentedAt = 0;
-    gQPTraceLastEpoch = 0;
-    QPInstallFCPresentedObserver();
-    QPEnsureFCTraceMarker();
-    QPInstallPresenterEntryHooks();   // 必须在发 URL 之前：拦截是同步发生的
-    QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
-    QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
-    QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
-          gQPTrySeq, QPFCMarkerState());
+    // 🔴🔴🔴 v0.0.60 加的总闸门：**只有 faircopy:// 才装探针/梯子**。
+    //    0.0.59 的日志暴露了漏子：点一个 `weixin://…` / `App-Prefs:root` 动作，
+    //    照样跑 `[diag] decline r0`、照样 `[重试] 第 1 档 要一次卡 ⇒ 已投递`
+    //    —— 也就是**给一个跟 Faircopy 无关的 URL 打了 Faircopy 的弹卡广播**。
+    //    那是别人的 UI，凭什么替他弹。三条都发生在同一段代码里，一起闸住。
+    BOOL faircopy = [[u scheme] isEqualToString:@"faircopy"];
+    if (!faircopy) {
+        // 留痕：这一行出现＝这次的 URL 跟 Faircopy 无关，探针/梯子/弹卡广播全部不装。
+        QPLog(@"[action] 非 faircopy ⇒ 不装探针、不发弹卡广播");
+    }
+    if (faircopy) {
+        // 探针起算要在**发之前**：广播可能在 completion 之前就到（in-place 拦截是先弹面板、
+        // 再把 completion 丢到主队列），起算晚了会把这一枪自己的广播漏掉。
+        gQPTryT0 = t0;
+        gQPTryUnix = [[NSDate date] timeIntervalSince1970];
+        gQPTrySeq++;
+        gQPPresentedSeen = 0;
+        gQPPresentedAt = 0;
+        gQPTraceLastEpoch = 0;
+        QPInstallFCPresentedObserver();
+        QPEnsureFCTraceMarker();
+        QPInstallPresenterEntryHooks();   // 必须在发 URL 之前：拦截是同步发生的
+        QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
+        QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
+        QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
+              gQPTrySeq, QPFCMarkerState());
+    }
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
         QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
               success ? @"已打开" : @"失败",
               (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
         if (!success) QPPreheatThenRetry(u, value, t0);
     }];
-    // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
-    QPDiagFaircopyProbe(0);
-    // 重试梯：拿到「卡到屏幕」就停，没拿到就每 1.6s 再要一次，最多 4 档。
-    QPCardRetryTick(gQPTrySeq, 0);
+    // 探针和重试梯**只对 faircopy** 跑（见上面那段闸门的理由）。
+    if (faircopy) {
+        // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
+        QPDiagFaircopyProbe(0);
+        // 重试梯：拿到「卡到屏幕」就停，没拿到就接着要，最多 4 档。
+        QPCardRetryTick(gQPTrySeq, 0);
+    }
 }
 
 /// 公开入口**失败**时才走的回落：后台预热一次，再回主线程重发一发。

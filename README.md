@@ -1362,6 +1362,73 @@ guard let context else {
 所以按 `keyWindow / rootVC / presented 链` 在本地（+1.2s，判定之后）重问一遍，
 下一轮就能看出成败和哪个字段相关。
 
+### v0.0.59：`presenter declined` 是**结论不是原因** —— 钩住它的两个入口，把五道 guard 的输入打出来
+
+#### 先把 0.0.58 自己的实测数字摆出来（它没达到设计目标）
+
+真机 5 次尝试，逐档结果：
+
+| 尝试 | r0（URL 那一枪） | 第1档 1.8s | 第2档 ~5.4s | 第3档 ~10.4s | 结果 |
+|---|---|---|---|---|---|
+| 1 | declined | declined | declined | —（被打断） | **失败** |
+| 2 | declined | declined | **presented** +6.47s | — | 成功 |
+| 3 | declined | declined | declined | declined | **失败** |
+| 4 | declined | declined | **presented** +6.54s | — | 成功 |
+| 5 | declined | declined | **presented** +6.60s | — | 成功 |
+
+三个结论，都得写下来：
+
+1. **实际 3/5 = 60%**，不是上一版估的 98%。那个 98% 建立在「每档独立 46%」的假设上，假设错了。
+2. **第 1 档 0/5 全败，第 2 档 3/5 全中** ⇒ 这不是「随机丢」，是**随时间就绪**的东西。
+   所以「独立重试」这个模型从根上就不对，加档数不会线性逼近。
+3. 四档实际落点是 **1.8 / 5.2 / 10.2 / 16.8s**，不是 1.8/3.4/5.0/6.6：写的是相对延时，档与档串联了。
+
+#### 为什么四行 trace 永远只能拿到症状
+
+`presentCenteredCard`（`Presenter+Open.swift`）里，**四类完全不同的失败**落到同一个 `return false`：
+
+| # | 病因 | 位置 |
+|---|---|---|
+| ① | responder 不是 UIView / 没有 `parentViewController` | `guard let parentController = (responder as? UIView)?.parentViewController` |
+| ② | `buildContext` 返回 nil | 五道 guard：superview / parentVC / `TextProxy(delegatingView:)` / `_eligibleForWritingTool` / 选中非空 |
+| ③ | `present(_:animated:)` 被 UIKit **静默丢掉** | `guard didPresent else { release(); return false }` |
+| ④ | injector 的兜底 `presentToolControllerStandalone:` 也失败 | `FC_MakeStandaloneAnchor` 造的全屏透明 `UITextView` 锚点 |
+
+而这四种在 trace 里全写成 `presenter declined, nothing reached the screen` ——
+**Faircopy 的细分原因只写 NSLog、不写 trace**。之前几版一直在读 trace，等于只读结论。
+
+#### 本版做法：钩住两个入口，量调用那一刻的入参
+
+```
+[hook] presenter 入口 装上 external=1 standalone=1（只读，不改行为）
+[hook] 独立入口 进：UITextView superview=SBHomeScreenView parentVC=SBHomeScreenViewController
+                     window=<?> hidden=0 alpha=1.00 选中=有 editable=1 可交互=1 字数=1 tag=?
+[hook] 独立入口 出 ⇒ NO 被拒（窗口 3→3；窗口没变多＝连呈现都没走到）
+```
+
+判读表：
+
+| 日志形状 | 结论 |
+|---|---|
+| 独立入口的 `window=` 是**我们自己的面板窗口** | 合成锚点挂进了我们那个「只 hidden 没销毁」的窗口 ⇒ 病因 ③，改法=发 URL 前把窗口彻底摘掉 |
+| `window=SBHomeScreenWindow`、`parentVC=SBHomeScreenViewController` 且仍被拒 | 病因 ③（present 被丢），改法=换掉 UIKit present 这条路 |
+| 只有「外部入口」没有「独立入口」 | 锚点没造出来，病在 `FC_ForegroundKeyWindow()` 那一句 |
+| `parentVC=无` / `选中=无` | 病因 ①②，病在 guard 的输入 |
+
+⛔ 本版**不改任何行为**：hook 只记日志后原样调原实现并原值返回。
+
+#### 一条编译坑
+
+`parentViewController` 是 `UIView` 的**私有**属性（UIKit 内部头文件才有）。Faircopy 在 Swift
+那边能用是因为它的 UIKit 接口把它暴露了；我们这边不自己声明就编不过：
+
+```
+QPAction.m:545:31: error: property 'parentViewController' not found on object of type 'UIView *'
+```
+
+运行时 `-[UIView parentViewController]` 这个选择器确实存在，自己补一份 category 声明即可，
+不需要链任何私有 framework。
+
 ### v0.0.57：0.0.56 那一轮 **trace 零信息量** —— marker 没在 SpringBoard 起来时存在
 
 0.0.56 真机日志（5 次尝试）最要紧的一行是：
