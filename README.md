@@ -1167,6 +1167,30 @@ App 热起来之后就能接 —— 这与 key window 无关，不再试图用�
 
 一版一件事，坏了直接 `git revert` 到 v0.0.46（那版留着 key 时序，可按需再取）。
 
+### v0.0.48：打开慢 + 期间点不动 —— 敏感入口对第三方 URL 是白跑一趟同步 IPC
+
+真机反馈：「可以打开，就是打开有些慢，在打开期间什么都操作不了」+ qp.log。
+日志给出的硬证据（顺序本身就是病灶）：
+
+```
+[action] url faircopy://panel ⇒ 敏感入口 被拒     ← 同步 XPC 在这里占住主线程
+[panel] 已收起                                   ← hide 动画 completion 被顶到 IPC 之后
+[action] url faircopy://panel ⇒ 已打开            ← 真正打开靠的是回落那步公开 openURL
+```
+
+`weixin://` 三次、faircopy 两次，**敏感入口每次都被拒**，没有一次成功发出。
+⇒ 这趟 `openSensitiveURL:withOptions:` 是同步跨进程调用，对第三方 scheme 纯白跑，
+还同步阻塞主线程（同文件的 `app` 动作早就因同样的同步 IPC 丢到后台队列了，URL 动作漏了）。
+用户看到的"慢 + 期间点不动"= 主线程被这趟注定被拒的 XPC 占住，收起动画走不完。
+
+⇒ v0.0.48 只改一处：给敏感入口加 scheme 白名单 —— 只有 `prefs:` / `App-Prefs:`
+这类**系统敏感 URL** 才走它（那才是它唯一有意义的场景）；`faircopy://` / `weixin://`
+等第三方 scheme 直接走公开 `openURL:`。
+⚠️ **公开 `openURL:` 那行一字不动** ⇒ 能不能打开完全不受影响，只去掉白等 + 主线程阻塞。
+失败仍走 `QPFailFeedback` 抖动反馈，不会静默。
+
+一版一件事，坏了直接 `git revert` 到 v0.0.47。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：
