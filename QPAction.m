@@ -120,7 +120,17 @@ static BOOL QPOpenApp(NSString *bundleID) {
     //    人脸识别还没出现就崩了。⇒ 回到 0.05s 这条已知不崩的上下文。
     //    faircopy://panel 的抢 key 改在 hide 收尾处理：URL 动作不把 key 抢回来。
     if ([[b.action lowercaseString] isEqualToString:@"url"]) {
-        QPMarkURLActionPending();
+        NSString *urlLower = [b.value lowercaseString] ?: @"";
+        if ([urlLower hasPrefix:@"faircopy://"]) {
+            // 🔴🔴 真机日志（v0.0.43）：`faircopy://panel ⇒ 已打开`，新路径也走了，
+            //    但 Faircopy 的面板没亮出来 —— 它的 handler 在 SpringBoard 进程里执行，
+            //    openURL: 时读到的 keyWindow 还是我们正在收起的面板窗口。
+            //    ⇒ 这类 URL 必须**先还 key、再发 URL**（微信那条反过来，先发再还）。
+            QPLog(@"[action] URL 动作先还 key（SpringBoard 内处理）");
+            QPRestorePanelPreviousKeyNow();
+        } else {
+            QPMarkURLActionPending();
+        }
     }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),

@@ -41,6 +41,10 @@ typedef NS_ENUM(NSInteger, QPAnchor) {
 /// 🔴 必须有这个单一出口：调用方自己去读 isOpen 再决定 show/hide，等于把
 ///    「展开中/收起中」这两个中间态各实现一遍 —— 动画期间连按两下就会两套状态打架。
 - (BOOL)toggleFrom:(QPAnchor)anchor;
+
+/// 立刻把 key window 还给展开面板前的那一个。
+/// 只给「handler 在 SpringBoard 内、必须在正常 key 上下文里执行」的 URL 动作用。
+- (void)restorePreviousKeyWindowNow;
 @end
 
 #pragma mark - 面板外触摸（给 `-[UIWindow sendEvent:]` 钩子用）
@@ -80,6 +84,9 @@ BOOL QPHandleOutsideTouch(UIEvent *event, id window);
 /// 🔴 带 1s 超时而不是永久 BOOL：动画 completion 偶发不回调时也会自然失效，
 ///    不会把「还 key」这条清理逻辑永久关掉。
 void QPMarkURLActionPending(void);
+
+/// 立刻把 key window 还给展开面板前的那一个（见 QPQuickPanel 的同名方法）。
+void QPRestorePanelPreviousKeyNow(void);
 
 #ifdef __cplusplus
 }

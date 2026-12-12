@@ -1054,6 +1054,31 @@ v0.0.42 把延迟从 0.05s 改成 0.35s，让「还 key」先于「请求打开�
 代价：URL 彻底失败时，key 的归还交给系统窗口隐藏后的自然接管 + 1s 超时，不再由插件主动抢回。
 ⚠️ 这是**一版一件事**（key 归属），坏了直接 `git revert` 到 v0.0.42。
 
+### v0.0.44：按 URL 分时序
+
+真机日志（v0.0.43）给出两条硬事实：
+
+```
+[action] url faircopy://panel ⇒ 已打开
+[panel] 已收起（URL 动作，不抢回 key）
+[panel] 已展开 ... prevKey=SBHomeScreenWindow
+```
+
+`已打开` 只证明系统把 URL 接走了，**不等于 Faircopy 的面板亮了**（下一轮 `prevKey` 不是键盘窗口，
+所以也不是键盘污染）。Faircopy 的 handler 在 SpringBoard 进程里执行，`openURL:` 那一刻读到的
+keyWindow 还是我们正在收起的面板窗口，于是不亮界面。
+
+微信和 Faircopy 对 key 的时序要求正好相反：
+
+| URL | 要求 | 原因 |
+|---|---|---|
+| `weixin://…` | 先发 URL，后还 key（0.05s） | 先还 key 会让 AppProtect 在 SpringBoard SIGSEGV |
+| `faircopy://…` | 先还 key，再发 URL | handler 在 SpringBoard 内，必须看到正常 keyWindow |
+
+⇒ v0.0.44 只在 `QPAction.m` 按 scheme 分流：`faircopy://` 调
+`QPRestorePanelPreviousKeyNow()` 提前还 key，其余 URL 保持 v0.0.43 路径。
+这是**一版一件事**（URL 时序分流），坏了直接 `git revert` 到 v0.0.43。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：

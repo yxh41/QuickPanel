@@ -982,6 +982,10 @@ void QPMarkURLActionPending(void) {
     gQPURLActionKeySuppressUntil = CFAbsoluteTimeGetCurrent() + 1.0;
 }
 
+void QPRestorePanelPreviousKeyNow(void) {
+    [[QPQuickPanel shared] restorePreviousKeyWindowNow];
+}
+
 @implementation QPQuickPanel {
     UIWindow *_window;
     QPPanelController *_panel;
@@ -1121,6 +1125,13 @@ void QPMarkURLActionPending(void) {
           NSStringFromCGRect([_panel cardScreenRect]),
           _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"(nil)");
     return YES;
+}
+
+- (void)restorePreviousKeyWindowNow {
+    // 🔴 只给「handler 在 SpringBoard 内」的 URL 动作提前调用：
+    //    这类 handler 在 openURL: 时读 keyWindow，看到我们正在收起的面板窗口就不会亮出自己的界面。
+    //    这里不改 gQPPanelOpen / 不隐藏窗口，只把 key 交回给展开前的那一个。
+    if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
 }
 
 - (void)hide {
