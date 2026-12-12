@@ -39,9 +39,6 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 ///    `UIApplication -openURL:options:completionHandler:` 对它们一律回 success=NO，
 ///    界面上就是「点了没反应」（completionHandler 里没有任何 UI）。
 - (BOOL)openSensitiveURL:(NSURL *)url withOptions:(NSDictionary *)options;
-/// 只读诊断用：问 LaunchServices「谁认领这个 URL」。返回 App proxy 数组。
-/// 🔴 只声明、只在 respondsToSelector 通过后调，签名按 community 通用形状 `@@:@`。
-- (NSArray *)applicationsForOpeningURL:(NSURL *)url;
 @end
 
 // 🔴 锁屏方法的归属（核对过 theos 官方头文件 + Perseus / PassBy / Clauditis / FaceDown 的实现）：
@@ -121,49 +118,74 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return ok;
 }
 
-/// 只读诊断：问 LaunchServices「到底谁认领这个 URL scheme」。
+/// 只读诊断 v0.0.53：量「系统认不认这个 URL scheme」，**带对照校准**。
 ///
-/// 🔴🔴 为什么必须量这一条：faircopy://panel 已经用四种发法试过（跳过探测 / 主线程探测 /
-///    后台探测信返回值 / 后台探测不信返回值），openURL 每次都回 success=YES，但
-///    `prevKey=SBHomeScreenWindow` 证明 Faircopy 从没到前台。四个组合都无效 ⇒ 瓶颈很可能
-///    **不在我们怎么发**，而在「系统里有没有 App 认领这个 scheme」。
-///    这个量从头到尾没打过，是这条链上唯一的空白。
-/// ⚠️ 纯只读：不 openURL、不改状态、不拿返回值做任何判断；拿不到就只说拿不到。
-static void QPDiagURLHandler(NSString *value, NSURL *u, id ws) {
-    if (!ws || !u) return;
-    SEL sel = NSSelectorFromString(@"applicationsForOpeningURL:");
-    if (![ws respondsToSelector:sel]) {
-        QPLog(@"[diag] 认领 %@ ⇒ applicationsForOpeningURL 不可用（换一条诊断）", value);
-        return;
+/// 🔴 为什么换掉 v0.0.52 的 `applicationsForOpeningURL:`：真机 0.0.52 日志里它直接走了
+///    「不可用」分支 —— iOS 16 的 `LSApplicationWorkspace` 上没有这个方法。
+///    那版量到的是「我以为的 API 不存在」，不是「有没有人认领」，问题一个字都没回答。
+/// 🔴 为什么必须带对照：`canOpenURL:` 在 SpringBoard 里也可能被限制成恒 NO。只量目标
+///    一条，读出来 NO 时无法区分「真没人注册这个 scheme」和「这个查询在这儿根本不设防」
+///    —— 那又是一条**没有分辨力的读数**，正是本轮反复踩的坑（`prevKey=` 就是这样骗了我一轮）。
+///    所以同时量三条，自带分母：
+///      · `weixin://`            —— 必然有 App 注册（校准用的「已知阳性」）
+///      · `qp-no-such-scheme-zz:` —— 必然没人注册（校准用的「已知阴性」）
+///      · 目标                    —— 要问的那条
+///    判读：假 scheme=NO 且 weixin=YES ⇒ 校准通过，目标那条可信；
+///          假 scheme 也回 YES ⇒ 这个查询在这儿不设防，目标读数无意义。
+/// ⚠️ 纯只读：只问不 openURL、不改状态。会用到 UIApplication ⇒ 只在主线程调。
+static NSString *QPCanOpen(NSURL *u) {
+    if (!u) return @"URL解析失败";
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return @"无UIApplication";
+    return [app canOpenURL:u] ? @"YES" : @"NO";
+}
+
+static void QPDiagSchemeClaim(NSString *value) {
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    NSString *known = QPCanOpen([NSURL URLWithString:@"weixin://"]);
+    NSString *bogus = QPCanOpen([NSURL URLWithString:@"qp-no-such-scheme-zz://x"]);
+    NSString *target = QPCanOpen([NSURL URLWithString:value]);
+    QPLog(@"[diag] 认领 %@ ⇒ 目标=%@ 校准阳性(weixin)=%@ 校准阴性(假scheme)=%@ +%.0fms",
+          value, target, known, bogus, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+    // 把校准结论一并写进日志：下次不必再对着一串 YES/NO 猜它到底能不能当证据。
+    if (![bogus isEqualToString:@"NO"]) {
+        QPLog(@"[diag] 校准失败：假 scheme 也回 %@ ⇒ canOpenURL 在此不设防，目标读数无意义",
+              bogus);
+    } else if (![known isEqualToString:@"YES"]) {
+        QPLog(@"[diag] 校准失败：必然注册的 weixin 也回 %@ ⇒ 查询本身被挡，目标读数无意义",
+              known);
+    } else {
+        QPLog(@"[diag] 校准通过 ⇒ 目标读数可信（YES=有 App 注册该 scheme，NO=没有）");
     }
-    id ret = ((id (*)(id, SEL, id))objc_msgSend)(ws, sel, u);
-    if (![ret isKindOfClass:[NSArray class]]) {
-        QPLog(@"[diag] 认领 %@ ⇒ 返回的不是数组（%@）", value,
-              ret ? NSStringFromClass([ret class]) : @"nil");
-        return;
-    }
-    NSArray *apps = (NSArray *)ret;
-    if (apps.count == 0) {
-        // 🔴 这句是关键判据：没有任何 App 认领 ⇒ 后面怎么 openURL 都不可能打开。
-        QPLog(@"[diag] 认领 %@ ⇒ (空) 没有 App 认领这个 scheme", value);
-        return;
-    }
-    NSMutableArray *names = [NSMutableArray array];
-    for (id p in apps) {
-        // 只读 bundleIdentifier：先问 respondsToSelector，再发消息。
-        // 🔴 不用 valueForKey: —— KVC 对不认识的键会抛 NSUnknownKeyException，
-        //    在后台队列上没人接就是整进程崩，而这里只是拿个名字。
-        NSString *bid = nil;
-        SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
-        if ([p respondsToSelector:bidSel]) {
-            bid = ((id (*)(id, SEL))objc_msgSend)(p, bidSel);
+}
+
+/// 只读诊断 v0.0.53：把 `LSApplicationWorkspace` 方法表里跟 app/url/scheme 有关的名字抄下来。
+///
+/// 🔴 目的：**一次性问清这个类到底有哪些 API**，而不是再去猜第七个选择器名。
+///    猜名字的代价这一轮已经付过两次：`applicationsForOpeningURL:`（不存在）、以及
+///    四种发法组合（全无效）。
+/// ⚠️ 安全边界：只点一个类、只收名字、命中超过 40 条截断；全部打完才写「结束」这一行
+///    —— 没有「结束」就说明中途崩了（尾部 checkpoint）。
+static void QPDiagWorkspaceMethods(void) {
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    if (!cls) { QPLog(@"[diag] 方法表 ⇒ LSApplicationWorkspace 不存在"); return; }
+    unsigned int total = 0;
+    Method *ms = class_copyMethodList(cls, &total);
+    if (!ms) { QPLog(@"[diag] 方法表 ⇒ 拿不到方法表"); return; }
+    NSMutableArray *hit = [NSMutableArray array];
+    for (unsigned int i = 0; i < total && hit.count < 40; i++) {
+        NSString *n = NSStringFromSelector(method_getName(ms[i]));
+        if (!n) continue;
+        NSString *low = n.lowercaseString;
+        if ([low containsString:@"url"] || [low containsString:@"application"] ||
+            [low containsString:@"scheme"] || [low containsString:@"install"]) {
+            [hit addObject:n];
         }
-        // 不是字符串就当没拿到：`.length` 打在非字符串上同样会崩。
-        BOOL isStr = [bid isKindOfClass:[NSString class]] && [bid length] > 0;
-        [names addObject:isStr ? bid : (NSStringFromClass([p class]) ?: @"?")];
     }
-    QPLog(@"[diag] 认领 %@ ⇒ %lu 个：%@", value, (unsigned long)apps.count,
-          [names componentsJoinedByString:@","]);
+    free(ms);
+    QPLog(@"[diag] 方法表 共 %u 个，命中 %lu：%@", total, (unsigned long)hit.count,
+          [hit componentsJoinedByString:@" | "]);
+    QPLog(@"[diag] 方法表 结束");
 }
 
 @implementation QPAction
@@ -230,14 +252,24 @@ static void QPDiagURLHandler(NSString *value, NSURL *u, id ws) {
         //    还是慢在公开入口发起/回调，只能靠这组数字说清，不再凭日志顺序猜（已猜错两版）。
         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
         QPLog(@"[timing] 入口 t=%.3f", t0);
+        // 只读诊断（v0.0.53，不改行为）：问一次「系统认不认这个 scheme」。
+        // 🔴 放主线程：`canOpenURL:` 是 UIApplication 的方法，按规矩不在后台碰 UI 对象。
+        //    每个进程只量一次 —— 第一次即可回答，之后不必再付这几毫秒。
+        static BOOL claimDone = NO;
+        if (!claimDone) {
+            claimDone = YES;
+            QPDiagSchemeClaim(value);
+        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            // 只读诊断（v0.0.53，不改行为）：抄一次 LSApplicationWorkspace 的方法名，
+            // 一次性问清「这个类到底有哪些 API」。每进程一次。
+            static BOOL dumpDone = NO;
+            if (!dumpDone) { dumpDone = YES; QPDiagWorkspaceMethods(); }
             Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
             if (wsCls) {
                 // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
                 //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
                 QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
-                // 只读诊断：先问「谁认领这个 scheme」，再照原路走。不改变任何行为。
-                QPDiagURLHandler(value, u, ws);
                 if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
                     BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
                     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();

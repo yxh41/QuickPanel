@@ -1305,6 +1305,67 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.53：0.0.52 量到的是「API 不存在」；更要紧的是 `prevKey=` 这个判据本身是假的
+
+真机 0.0.52 日志（496 行，session 头在 443 行）：
+
+```
+[diag] 认领 faircopy://panel ⇒ applicationsForOpeningURL 不可用（换一条诊断）
+[timing] 后台敏感入口 已发出 +385ms（仅预热，不作判据）
+[timing] 公开入口发起 +454ms
+[action] url faircopy://panel ⇒ 已打开 +532ms
+```
+
+⇒ **iOS 16 的 `LSApplicationWorkspace` 上没有 `applicationsForOpeningURL:`。**
+0.0.52 量到的是我这边的 API 名错，不是「有没有 App 认领」，那个问题一个字都没回答。
+
+#### 更要紧的：我上一版的判据是无效的
+
+0.0.52 的推理建立在「`prevKey=SBHomeScreenWindow` ⇒ App 从没到前台」。拿 0.0.47 的日志
+（用户反馈「可以打开」的那版）一对，第 32 行：
+
+```
+[action] url faircopy://panel ⇒ 已打开     ← 刚打开过
+[panel] 已展开 … prevKey=SBHomeScreenWindow  ← 下次唤面板，还是这个值
+```
+
+**能打开的那版，`prevKey` 也是 `SBHomeScreenWindow`。** Faircopy 是面板型 App，不抢
+key window —— 这个值在成功和失败时完全一样，**分辨力为零**。摘掉它。
+
+#### 同一份代码，相反的结论 ⇒ 变量不在代码里
+
+0.0.47 与 0.0.49 的 `QPAction.m` 逐字节相同（0.0.49 就是精确撤销 0.0.48 得来的）。
+两份日志的动作链形状也完全一致：
+
+| 版本 | faircopy 尝试次数 | 每次日志 | 用户判断 |
+|---|---|---|---|
+| 0.0.47 | 2 | `敏感入口 被拒` → `已打开` | 能打开 |
+| 0.0.49 | 5 | `敏感入口 被拒` → `已打开` | 打不开 |
+
+代码没变、日志没变、结论相反 ⇒ 变量在 QuickPanel 之外（App 自身状态 / 是否已在后台 /
+冷启动条件）。继续在「怎么发这个 URL」上改，是没有信息量的。
+
+#### 这一版量什么（仍然不改行为）
+
+1. **带对照校准地问「认不认」**：`canOpenURL:` 一次量三条 —— `weixin://`（已知阳性）、
+   `qp-no-such-scheme-zz://`（已知阴性）、目标。自带分母，当场把校准结论写进日志。
+   只量目标一条的坏处是：读出来 NO 时区分不了「真没人注册」和「这个查询在这儿不设防」。
+2. **抄一次方法表**：把 `LSApplicationWorkspace` 里含 url/app/scheme/install 的方法名全打出来
+   （上限 40 条 + 总数 + 尾部「方法表 结束」checkpoint）。猜选择器名这轮已付两次代价，
+   不再猜第七个。
+
+```
+[diag] 认领 faircopy://panel ⇒ 目标=YES 校准阳性(weixin)=YES 校准阴性(假scheme)=NO +2ms
+[diag] 校准通过 ⇒ 目标读数可信（YES=有 App 注册该 scheme，NO=没有）
+```
+
+判定：**校准失败**（假 scheme 也 YES / weixin 也 NO）⇒ 这一版的读数也不能用，别再拿它当证据；
+**校准通过 + 目标=NO** ⇒ 系统里没有任何 App 注册 `faircopy://`，问题不在 QuickPanel；
+**校准通过 + 目标=YES** ⇒ scheme 注册正常，失败发生在激活/冷启动那一层。
+
+一版一件事（这一版仍是诊断，不改行为），坏了直接 `git revert` 到 v0.0.52。
+
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：
