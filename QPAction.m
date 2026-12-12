@@ -483,6 +483,10 @@ static void QPDiagFCTrace(int round) {
 static const double kQPRetryTicks[] = {1.8, 3.4, 5.0, 6.6};
 static const int kQPRetryTickCount = 4;
 
+// 前置声明：定义在本函数**下面**，而补发档要用它（v0.0.55 踩过这个坑：
+// 只把声明写在定义之后＝等于没声明，clang 报 implicit declaration）。
+static void QPFCResetStaleEditingResponder(const char *when);
+
 static void QPCardRetryTick(int seq, int step) {
     if (step >= kQPRetryTickCount) { return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -496,6 +500,9 @@ static void QPCardRetryTick(int seq, int step) {
             QPLog(@"[重试] 第 %d 档 停：已经有卡到屏幕了（不用再要）", step + 1);
             return;
         }
+        // 每档补发前也清一次：这 1~30 秒里 UIKit 完全可能又问了一遍
+        // `_responderForEditing`，把我们的窗口记回去。
+        QPFCResetStaleEditingResponder("补发广播前");
         int rc = notify_post("wiki.qaq.faircopy.present");
         QPLog(@"[重试] 第 %d 档 要一次卡 ⇒ %@ +%.0fms（第 %d 次尝试）", step + 1,
               rc == 0 ? @"已投递" : [NSString stringWithFormat:@"失败 rc=%d", rc],
@@ -717,6 +724,101 @@ static void QPDiagFaircopyProbe(int round) {
 // （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。）
 static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0);
 
+/// 清掉 Faircopy 记着的「最后编辑 responder」（v0.0.61，本版唯一的行为改动）。
+///
+/// 🔴🔴🔴 病根（0.0.60 真机 hook 一次量清，`Faircopy.xm` 源码对上）：
+///    Faircopy hook 了私有的 `-[UIResponder _responderForEditing]`：
+///        - (UIResponder *)_responderForEditing { UIResponder *r = %orig;
+///                                                FC_SetLastEditingResponder(r); return r; }
+///    UIKit 在**换 key window / 结算第一响应者**时都会问这个方法 ⇒ 被记下来的是
+///    「随时会变」的任意 view。我们面板 `[_window makeKeyAndVisible]`、收起时
+///    UIKit 也问了它一遍 ⇒ 记下来的正是 `QPPanelController.view`。真机日志：
+///        [hook] 外部入口 入参 类=UIView superview=UIWindow 最近VC=QPPanelController
+///                              window=UIWindow(winHidden=1) …
+///    而 `FC_FindEditingResponder()` 的第一分支是
+///        if ([last isKindOfClass:[UIView class]] && [(UIView *)last window]) return last;
+///    —— **hidden 窗口的 view 照样有 window**，于是它把我们那个已经藏起来的面板
+///    当成文本宿主：外部入口必然被拒（不是文本输入），独立锚点被加到了我们窗口的
+///    `UIWindow` 上（日志里 `最近VC=无`）⇒ `buildContext` 第一道 guard 就 nil
+///    ⇒ `presenter declined`。
+///    等几秒后 UIKit 又问到别人（真机成功那次记的是 `SBFolderContainerView`），
+///    锚点落回 `SBIconContentView` / `SBIconController` ⇒ **立刻成功**（窗口 36→37）。
+///    ⇒ 这就是「1.8s 档全败、5.4s 档常成」的真原因：**不是随机丢，是在等 UIKit
+///      把那个记录换成别人**。也解释了 vcamx / Actra 为什么稳——它们的窗口不在
+///      这个位置上，从没把自己写进那条记录。
+///
+/// 修法：发 URL / 每次补发广播**之前**，如果记着的 responder 不是「可见窗口里活着的
+/// 文本输入」，就用 Faircopy 自己导出的 `FC_SetLastEditingResponder(nil)` 清掉，
+/// 让它回落到 `FC_ForegroundKeyWindow()` —— 也就是真机量到的成功那条路。
+/// ⛔ 符号一律 `dlsym` 判存在，找不到只留一行痕迹就跳过：不猜、不直调
+///    （0.0.59 的教训：编得过 ≠ 选择器存在）。
+typedef id (*QPFCGetLastEditingFn)(void);
+typedef void (*QPFCSetLastEditingFn)(id);
+
+static QPFCGetLastEditingFn gQPFCGetLastEditing = NULL;
+static QPFCSetLastEditingFn gQPFCSetLastEditing = NULL;
+static BOOL gQPFCLEProbed = NO;
+
+/// 记着的这个 responder 还能不能当宿主用：必须是可见窗口里的文本输入。
+static BOOL QPResponderIsLiveTextHost(id r) {
+    if (![r isKindOfClass:[UIView class]]) { return NO; }
+    UIView *v = (UIView *)r;
+    UIWindow *w = v.window;
+    if (!w || w.isHidden) { return NO; }
+    if ([v isKindOfClass:[UITextView class]] || [v isKindOfClass:[UITextField class]]) { return YES; }
+    Class wk = NSClassFromString(@"WKContentView");
+    if (wk && [v isKindOfClass:wk]) { return YES; }
+    return NO;
+}
+
+/// 在 Faircopy 这个镜像里找导出符号。先试全局，再按镜像名 `dlopen(RTLD_NOLOAD)`：
+/// 注入型 dylib 不一定是按 RTLD_GLOBAL 进来的，只试 `RTLD_DEFAULT` 会漏。
+static void *QPFCSymbol(const char *name) {
+    void *sym = dlsym(RTLD_DEFAULT, name);
+    if (sym) { return sym; }
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *img = _dyld_get_image_name(i);
+        if (!img) { continue; }
+        NSString *n = [NSString stringWithUTF8String:img];
+        if (![n.lastPathComponent hasPrefix:@"Faircopy"]) { continue; }
+        void *h = dlopen(img, RTLD_NOW | RTLD_NOLOAD);
+        if (!h) { continue; }
+        sym = dlsym(h, name);
+        dlclose(h);
+        if (sym) { return sym; }
+    }
+    return NULL;
+}
+
+static void QPFCResetStaleEditingResponder(const char *when) {
+    if (!gQPFCLEProbed) {
+        gQPFCLEProbed = YES;
+        gQPFCGetLastEditing = (QPFCGetLastEditingFn)QPFCSymbol("FC_LastEditingResponder");
+        gQPFCSetLastEditing = (QPFCSetLastEditingFn)QPFCSymbol("FC_SetLastEditingResponder");
+        QPLog(@"[url] Faircopy 记录符号 读=%d 写=%d（0＝没找到，本版直接跳过）",
+              gQPFCGetLastEditing ? 1 : 0, gQPFCSetLastEditing ? 1 : 0);
+    }
+    if (!gQPFCSetLastEditing) { return; }
+    id cur = gQPFCGetLastEditing ? gQPFCGetLastEditing() : nil;
+    if (QPResponderIsLiveTextHost(cur)) {
+        QPLog(@"[url] %s：记着的是活着的文本输入 %@，不动它", when,
+              NSStringFromClass(object_getClass(cur)));
+        return;
+    }
+    if (!cur) {
+        QPLog(@"[url] %s：记着的本来就是 nil，无需清", when);
+        return;
+    }
+    NSString *desc = NSStringFromClass(object_getClass(cur));
+    if ([cur isKindOfClass:[UIView class]]) {
+        UIWindow *w = ((UIView *)cur).window;
+        desc = [NSString stringWithFormat:@"%@（window=%@ winHidden=%d）", desc,
+                w ? NSStringFromClass(object_getClass(w)) : @"无", w.isHidden ? 1 : 0];
+    }
+    gQPFCSetLastEditing(nil);
+    QPLog(@"[url] %s：清掉 stale responder %@ ⇒ 让它回落到前台 key window", when, desc);
+}
+
 static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
                                        CFAbsoluteTime t0, int attempt) {
     if (QPIsPanelWindowVisible()) {
@@ -760,6 +862,8 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
         QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
               gQPTrySeq, QPFCMarkerState());
+        // 本版唯一的行为改动：把「记着我们那个已 hidden 窗口」的陈旧 responder 清掉。
+        QPFCResetStaleEditingResponder("发 URL 前");
     }
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
         QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
