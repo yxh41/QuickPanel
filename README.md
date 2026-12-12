@@ -1013,6 +1013,43 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
   拿它当「有没有这个符号」的判据会多一层与本事无关的变量；
 - 候选一个都取不到时仍然落一个看得见的兜底形状（`circle.dashed`），不留空徽章。
 
+## 「点了没反应」与「点哪儿都弹键盘」（v0.0.42）
+
+两件看起来无关的事，其实各有一个明确的成因。
+
+### 一、动作发不出去时，面板不再收起
+
+`url` 动作选了、值还是空的时候，`[NSURL URLWithString:@""]` 返回 nil ⇒ 什么都打不开。
+以前是**先收起面板、再执行**，所以用户看到的是一块安静的屏幕 —— 只能说「点了没反应」。
+
+现在执行前先问一句 `+[QPAction canRunButton:]`（纯本地判断，一次 IPC 都不做）：
+
+- 发得出去 ⇒ 照旧：先收起、再执行（同步 IPC 留在收起动画之后）；
+- 发不出去 ⇒ **面板保持展开**，卡片横向抖两下 + 错误触觉。
+
+「面板还在」本身就是最直接的答案——正常动作都会让面板消失，所以它没消失就说明这一下没发出去。
+
+### 二、`url` 动作：敏感 URL 要走私有入口
+
+面板跑在 SpringBoard 里，`UIApplication -openURL:options:completionHandler:` 对
+`prefs:` / `App-Prefs:` 这类**敏感 URL** 一律回 `success = NO`，界面上一样是「没反应」。
+现在先走 `LSApplicationWorkspace -openSensitiveURL:withOptions:`，被拒才回落公开入口。
+
+### 三、点任何地方都弹键盘：孤儿第一响应者
+
+设置页里的输入框是 cell 的 `accessoryView`，而那个 cell **没有复用标识**、每次刷新都是新建的。
+`commitAndRefresh` → `reloadData` 会把**正在编辑的那个输入框当场移出视图树**，
+而 `endEditing:` 找的是「接收者视图树里谁在编辑」—— 移出之后就**再也找不到它**。
+第一响应者留在一个孤儿视图上，键盘随时会被下一次任意触摸重新顶起来。
+
+所以清键盘要清三处，缺一条就治不全：
+
+- `QPDismissKeyboard()` = `[[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:nil forEvent:nil]`，
+  发给**第一响应者链**，不经过视图树 —— 这是孤儿输入框唯一的解药；
+- `[tf resignFirstResponder]` 放在写回 + 刷新**之前**（`textFieldDone:` 里）；
+- 设置页关（`handleDone:`）与面板收（`hide`）各清一次，另外 `hide` / `presentSettings` 里
+  把残留的设置页/alert 一并收掉：**面板藏起来它们不会自己走**，下一轮展开就会停在设置页 + 键盘上。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：

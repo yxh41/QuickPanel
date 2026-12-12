@@ -6,6 +6,7 @@
 #import "QPShortcutRunner.h"
 #import "QPVolumeKeyTrigger.h"
 #import "QPAppIcon.h"
+#import "QPAction.h"
 #import <math.h>
 
 #pragma mark - 取值：全部过一遍类型
@@ -1090,6 +1091,12 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 }
 
 - (void)textFieldDone:(UITextField *)tf {
+    // 🔴 先退位，再写回 + 刷新。
+    //    `commitAndRefresh` 会 `reloadData`，而这个 cell **没有复用标识**（每次新建）⇒
+    //    正在编辑的输入框会被当场移出视图树。移出之后 `endEditing:` 再也找不到它，
+    //    第一响应者就留在一个孤儿视图上 —— 键盘会在下一次任意触摸时被重新顶起来，
+    //    用户看到的是「点面板任何地方都弹键盘」。
+    [tf resignFirstResponder];
     NSString *key = tf.accessibilityIdentifier;
     NSMutableDictionary *b = [self button];
     if (!key || !b) return;
@@ -1354,6 +1361,11 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 }
 
 - (void)handleDone:(id)sender {
+    // 🔴 关设置页**不负责**结束编辑：`dismissViewControllerAnimated:` 只拆视图树，
+    //    而键盘是独立窗口、跟第一响应者走 ⇒ 面板那边只看到「设置页没了、键盘还在」。
+    //    两条都走一遍，孤儿输入框（已经被 reload 移除的那些）也能兜住。
+    [self.view endEditing:YES];
+    QPDismissKeyboard();
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 

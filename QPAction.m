@@ -35,6 +35,10 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 @interface QPLSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
+/// 🔴 `prefs:` / `App-Prefs:` 这类**敏感 URL** 只能从这个入口打开。
+///    `UIApplication -openURL:options:completionHandler:` 对它们一律回 success=NO，
+///    界面上就是「点了没反应」（completionHandler 里没有任何 UI）。
+- (BOOL)openSensitiveURL:(NSURL *)url withOptions:(NSDictionary *)options;
 @end
 
 // 🔴 锁屏方法的归属（核对过 theos 官方头文件 + Perseus / PassBy / Clauditis / FaceDown 的实现）：
@@ -63,6 +67,18 @@ static void QPFailFeedback(void) {
         UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
         [fb notificationOccurred:UINotificationFeedbackTypeError];
     });
+}
+
+#pragma mark - 收键盘（不依赖视图树）
+
+void QPDismissKeyboard(void) {
+    // `to:nil` = 沿第一响应者链广播，不经过视图树。
+    // 🔴 这一句是「孤儿输入框」唯一的解药：那个输入框已经不在任何 window 里，
+    //    但仍然占着 firstResponder，键盘就会跟着它反复出现。
+    [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder)
+                                               to:nil
+                                             from:nil
+                                         forEvent:nil];
 }
 
 #pragma mark - 打开 App
@@ -108,6 +124,18 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return [[b.action lowercaseString] isEqualToString:@"respring"];
 }
 
++ (BOOL)canRunButton:(QPButton *)b {
+    NSString *action = [b.action lowercaseString] ?: @"";
+    NSString *value = b.value ?: @"";
+
+    if ([action isEqualToString:@"app"])      return value.length > 0;
+    if ([action isEqualToString:@"url"])      return [NSURL URLWithString:value] != nil;
+    // 快捷指令：有 ID 也算能跑（每次执行都拿 ID 反查当前名字，用户改名不用回来改配置）。
+    if ([action isEqualToString:@"shortcut"]) return value.length > 0 || b.shortcutID.length > 0;
+    // 其余（lock / flashlight / respring）不依赖值。
+    return YES;
+}
+
 + (void)performButtonDeferred:(QPButton *)b afterDismiss:(void (^)(void))dismiss {
     // 先收起面板（0.2s 的收动画立刻开始），把同步 IPC 挪到动画期间，用户看不到等待。
     if (dismiss) dismiss();
@@ -138,6 +166,23 @@ static BOOL QPOpenApp(NSString *bundleID) {
     if ([action isEqualToString:@"url"]) {
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
+
+        // 🔴 面板跑在 **SpringBoard** 里，而 `prefs:` / `App-Prefs:` 这类是**敏感 URL**：
+        //    `UIApplication -openURL:options:completionHandler:` 对它们只会回 success=NO，
+        //    界面上就是「点了没反应」（completion 里没有任何 UI，只有一行日志）。
+        //    敏感入口优先、公开入口回落 —— 两条都试过才算失败。
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsCls) {
+            // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
+            //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
+            QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+            if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
+                BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
+                QPLog(@"[action] url %@ ⇒ 敏感入口 %@", value, ok ? @"已发出" : @"被拒");
+                if (ok) return YES;
+            }
+        }
+
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
             QPLog(@"[action] url %@ ⇒ %@", value, success ? @"已打开" : @"失败");
             if (!success) QPFailFeedback();

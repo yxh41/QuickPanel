@@ -4,6 +4,7 @@
 #import "QPStore.h"
 #import "QPSettings.h"
 #import "QPAppIcon.h"
+#import <QuartzCore/QuartzCore.h>   // CAKeyframeAnimation（拒绝反馈的抖动），别指望 UIKit 顺手带进来
 
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
@@ -725,10 +726,35 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     [self presentSettings];
 }
 
+/// 「这一下没发出去」的反馈：卡片横向抖两下 + 错误触觉。
+/// 不用弹窗：弹窗会盖住面板、还要用户再点一次关掉，为一句「值没填」太重。
+- (void)cardDeniedFeedback {
+    UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
+    [fb notificationOccurred:UINotificationFeedbackTypeError];
+
+    // 🔴 抖 `layer.position.x`（不是 view 的 transform）：卡片的 transform 归
+    //    弹出/拖动动画所有，在这儿改它会被下一次动画按 BeginFromCurrentState 收走，抖到一半就停。
+    //    position 的动画只作用在 presentation layer，模型值不动 ⇒ 动画结束自然回位。
+    CGPoint p = _card.layer.position;
+    CAKeyframeAnimation *shake = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
+    shake.values = @[ @(p.x), @(p.x - 9.0), @(p.x + 8.0), @(p.x - 6.0), @(p.x + 4.0), @(p.x) ];
+    shake.duration = 0.28;
+    shake.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [_card.layer addAnimation:shake forKey:@"qp.denied"];
+}
+
 - (void)presentSettings {
     // 🔴 打开前先把内存拷贝对齐磁盘：config.plist 可能被 Filza / ssh 改过，
     //    拿着旧拷贝去写就会把外面的改动静默覆盖掉。
     [[QPStore shared] reload];
+
+    // 🔴 上一轮如果留下东西（设置页 / 确认 alert / 孤儿键盘），这时候再 present 会**直接失败**：
+    //    UIKit 只会打一行 "already presenting"，界面上什么都不发生 ——
+    //    用户看到的就是「长按没弹出设置，只弹了个键盘」。先清干净再来。
+    QPDismissKeyboard();
+    if (self.presentedViewController) {
+        [self dismissViewControllerAnimated:NO completion:nil];
+    }
 
     QPSettingsViewController *vc = [[QPSettingsViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
@@ -893,6 +919,15 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
     }
 
     if (![QPAction needsConfirmForButton:b]) {
+        // 🔴 先问「发不发得出去」，再决定收不收面板。
+        //    值没填 / URL 不合法这类情况，收起之后屏幕一片安静 —— 用户只会说「点了没反应」。
+        //    保持展开 + 卡片抖一下 + 错误触觉，是这里唯一能给出的可读反馈。
+        if (![QPAction canRunButton:b]) {
+            QPLog(@"[panel] 动作发不出去 ⇒ 面板保持展开（action=%@ value=(%@)）",
+                  b.action, b.value);
+            [self cardDeniedFeedback];
+            return;
+        }
         // 🔴 先收起、再执行（见 QPAction 里的注释）：同步 IPC 放在收起动画之后，
         //    否则「开 App 慢」会变成「面板卡住 + 启动被打断」两件事叠在一起。
         __weak typeof(self) weakSelf = self;
@@ -1088,6 +1123,8 @@ static UIWindow *gQPPanelWindow = nil;
     // 🔴 上一次是在**设置页里**被收起的（比如点面板外、或者别的原因 hide），
     //    这次一展开就会直接停在设置页、还带着键盘 ⇒「一叫面板就只弹键盘」。
     //    展开前先把它收掉，永远从按钮列表开始 —— 和 `_menuPath` 每次清空同一个道理。
+    //    键盘要单独收一次：它跟第一响应者走，不跟 modal 走。
+    QPDismissKeyboard();
     if (_panel.presentedViewController) {
         [_panel dismissViewControllerAnimated:NO completion:nil];
     }
@@ -1121,8 +1158,29 @@ static UIWindow *gQPPanelWindow = nil;
     gQPPanelOpen = NO;
     // 🔴 收起前先结束编辑。键盘是**独立窗口**，面板窗口一隐藏它不会自己走 ——
     //    表现就是「面板没了、键盘还杵在那儿，再叫面板一叫就只弹键盘」。
-    //    结束编辑 = 有人还在当第一响应者就让它退位，键盘窗口才会跟着收。
+    //    两条一起走，缺一条就治不全：
+    //    ① 第一响应者链（不依赖视图树）——治「输入框已经被 reload 移出视图树」的孤儿；
+    //    ② 窗口的视图树 —— 正常路径，先让它按 UIKit 的正规顺序退位（会发 DidEnd 回调写回值）。
+    QPDismissKeyboard();
     [_window endEditing:YES];
+
+    // 🔴 设置页也是「一处状态」：面板被藏起来它不会跟着走，下次展开就会**停在设置页 + 键盘**上
+    //    （用户看到「一叫面板就弹键盘」）。v0.0.37 只在 `showFrom:` 里收它，
+    //    等于把清理推给了下一轮 —— 而下一轮可能先被别的东西 present 挡住。
+    UIViewController *modal = _panel.presentedViewController;
+    if (modal) {
+        // 顺手把 onFinish 摘掉：它里面的 `modalGone` 会把窗口收回**卡片**大小，
+        // 而这一刻退场动画正需要窗口**铺满**（收早了卡片会被裁一刀）。
+        // 面板内容下次展开时本来就会重新刷（`showFrom:` 里就有），省掉这个回调不影响任何东西。
+        if ([modal isKindOfClass:[UINavigationController class]]) {
+            UIViewController *root = ((UINavigationController *)modal).viewControllers.firstObject;
+            if ([root isKindOfClass:[QPSettingsViewController class]]) {
+                ((QPSettingsViewController *)root).onFinish = nil;
+            }
+        }
+        [_panel dismissViewControllerAnimated:NO completion:nil];
+    }
+
     // 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
     [self expandWindowToScreen];
     __weak typeof(self) weakSelf = self;
