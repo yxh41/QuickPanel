@@ -167,31 +167,20 @@ static BOOL QPOpenApp(NSString *bundleID) {
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
 
-        // 🔴🔴 v0.0.48：敏感入口**只给系统敏感 URL**（prefs: / App-Prefs:）。
-        //    真机日志（0.0.47）实锤：faircopy:// 和 weixin:// 每次都是「敏感入口 被拒」，
-        //    然后靠公开 openURL 才打开 —— 这趟同步 XPC 是纯白跑。
-        //    更狠的是它**同步阻塞主线程**：日志顺序 `敏感入口被拒 → 面板已收起 → 已打开`
-        //    说明 hide 动画的 completion 被顶到 IPC 之后才跑 ⇒ 用户看到「打开慢、
-        //    期间什么都点不动」。同一个文件的 app 动作早就因此丢后台了，这里漏了。
-        //    ⚠️ 只跳过「注定被拒的那一趟」：公开 openURL 那行一字不动 ⇒
-        //       能不能打开完全不受影响，只是不再白等、不再卡主线程。
-        NSString *urlLower = [value lowercaseString] ?: @"";
-        BOOL systemSensitive = [urlLower hasPrefix:@"prefs:"] ||
-                               [urlLower hasPrefix:@"app-prefs:"];
-        if (systemSensitive) {
-            Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-            if (wsCls) {
-                // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
-                //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
-                QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
-                if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
-                    BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
-                    QPLog(@"[action] url %@ ⇒ 敏感入口 %@", value, ok ? @"已发出" : @"被拒");
-                    if (ok) return YES;
-                }
+        // 🔴 面板跑在 **SpringBoard** 里，而 `prefs:` / `App-Prefs:` 这类是**敏感 URL**：
+        //    `UIApplication -openURL:options:completionHandler:` 对它们只会回 success=NO，
+        //    界面上就是「点了没反应」（completion 里没有任何 UI，只有一行日志）。
+        //    敏感入口优先、公开入口回落 —— 两条都试过才算失败。
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsCls) {
+            // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
+            //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
+            QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+            if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
+                BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
+                QPLog(@"[action] url %@ ⇒ 敏感入口 %@", value, ok ? @"已发出" : @"被拒");
+                if (ok) return YES;
             }
-        } else {
-            QPLog(@"[action] url %@ ⇒ 第三方 scheme 直接公开入口", value);
         }
 
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
