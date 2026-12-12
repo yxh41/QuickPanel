@@ -1,0 +1,3 @@
+本分支由 CI 自动发布，请勿手改。
+commit: 5b13aae
+deb   : com.yxh41.quickpanel_0.0.66_iphoneos-arm64e.deb
