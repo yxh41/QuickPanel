@@ -2,38 +2,10 @@
 #import "QPConfig.h"
 
 NS_ASSUME_NONNULL_BEGIN
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/// 让**当前第一响应者**退位，键盘跟着收 —— 而且**不依赖视图树**。
-///
-/// 🔴 为什么不能只靠 `endEditing:`：`endEditing:` 找的是「接收者的视图树里谁在编辑」。
-///    设置页里的输入框是 cell 的 `accessoryView`，而那个 cell **没有复用标识**、
-///    每次 `reloadData` 都是新建的 ⇒ 旧输入框一旦被移出视图树，
-///    `[_window endEditing:YES]` 就**再也找不到它**。
-///    第一响应者留在孤儿视图上，键盘随时会被下一次任意触摸重新顶起来 ——
-///    用户看到的就是「点面板任何地方都弹键盘，长按也不出设置」。
-///    `sendAction:to:nil` 发给的是**第一响应者链**，不经过视图树，能兜住这种孤儿。
-void QPDismissKeyboard(void);
-
-#ifdef __cplusplus
-}
-#endif
-
 @interface QPAction : NSObject
 
 /// 只有不可逆的动作才要二次确认（重启桌面）。锁屏/手电筒都是可逆的，不弹。
 + (BOOL)needsConfirmForButton:(QPButton *)b;
-
-/// 这一下**发不发得出去**（纯本地判断，一次 IPC 都不做）。
-///
-/// 🔴 为什么要在「收起面板之前」问这一句：正常动作都会让面板消失，所以
-///    「面板还在、卡片抖一下」本身就是最直接的答案。反过来（先收起、再发现发不出去）
-///    用户看到的是登录界面一样安静的屏幕 —— 他会说「点了没反应」，而我们没有任何东西能给他看。
-///    典型例子：动作选的是 `url` 但值还没填 ⇒ `URLWithString:@""` 返回 nil，什么都打不开。
-+ (BOOL)canRunButton:(QPButton *)b;
 
 /// 执行。返回值只表示「有没有把调用发出去」，不代表 App 真的开了 —— 后者不做兜底承诺。
 /// ⚠️ app / url 这两条是**异步**的（内部丢后台队列），所以返回值只代表「已受理」。
