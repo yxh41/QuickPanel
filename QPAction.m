@@ -586,10 +586,12 @@ static NSString *QPDescribePresenterResponderSafe(UIResponder *r) {
 
 static NSUInteger QPPresenterWindowCount(void) {
     NSUInteger n = 0;
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        if (![sc isKindOfClass:[UIWindowScene class]]) { continue; }
-        n += ((UIWindowScene *)sc).windows.count;
-    }
+    @try {                       // 自身兜底：这个数只是辅助信号，不值得为它崩进程
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) { continue; }
+            n += ((UIWindowScene *)sc).windows.count;
+        }
+    } @catch (NSException *e) { return 0; }
     return n;
 }
 
@@ -597,16 +599,17 @@ static NSUInteger QPPresenterWindowCount(void) {
 ///    （`QPLog` 是 fopen+fputs+fclose，不缓冲）。v0.0.59 把入参描述当参数写在
 ///    `QPLog(...)` 里 ⇒ 一旦描述那段崩了，连「进」都没有，看起来像「hook 没被调」。
 ///    这类「诊断件把自己的证据吃掉」的写法，本文件第 5 条铁律已经点过名。
-#define QP_HOOK_ENTER(tag) \
-    QPLog(@"[hook] " tag " 进"); \
-    @try { \
-        QPLog(@"[hook] " tag " 入参 %@", QPDescribePresenterResponderSafe(responder)); \
-    } @catch (NSException *e) { \
-        QPLog(@"[hook] " tag " 读入参抛异常：%@", e.reason); \
+static void QPHookEnter(NSString *tag, UIResponder *responder) {
+    QPLog(@"[hook] %@ 进", tag);          // 第一句：不碰任何对象，一定落盘
+    @try {
+        QPLog(@"[hook] %@ 入参 %@", tag, QPDescribePresenterResponderSafe(responder));
+    } @catch (NSException *e) {
+        QPLog(@"[hook] %@ 读入参抛异常：%@", tag, e.reason);
     }
+}
 
 static BOOL QPPresenterRepExternal(id self, SEL _cmd, UIResponder *responder) {
-    QP_HOOK_ENTER("外部入口")
+    QPHookEnter(@"外部入口", responder);
     NSUInteger before = 0;
     @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
     BOOL ok = NO;
@@ -624,7 +627,7 @@ static BOOL QPPresenterRepExternal(id self, SEL _cmd, UIResponder *responder) {
 }
 
 static BOOL QPPresenterRepStandalone(id self, SEL _cmd, UIResponder *responder) {
-    QP_HOOK_ENTER("独立入口")
+    QPHookEnter(@"独立入口", responder);
     NSUInteger before = 0;
     @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
     BOOL ok = NO;
