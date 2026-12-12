@@ -453,32 +453,86 @@ static void QPDiagFCTrace(int round) {
     }
 }
 
-/// v0.0.57 唯一的**行为**改动：openURL 那一枪 2.5s 后仍然一张卡都没有，才补发一次
-/// Faircopy **官方给第三方留的外部触发**广播。
+/// 卡到屏幕的重试梯（v0.0.58）。
 ///
-/// 🔴 为什么是它：`WritingToolsInjector.h` 原文 ——
-///    「External trigger: other tweaks (or the `faircopy://panel` URL, forwarded by AIGate)
-///      post this Darwin notification to summon the panel in places the system edit menu
-///      injection does not reach」。它就是外部调用方的正门；而且源码注释特意写了
-///    「`notify_post` needs no sandbox permission, so it works even when the shared
-///     preferences directory does not」—— `notify_post()` 是 C API，不经任何文件。
-/// 🔴 为什么等到 2.5s：SpringBoard 那一支固定延 0.8s 再判定，2.5s 足够它走完；
-///    早于它就补发会变成两张卡（3.0.119 记录过这个 bug：调用方一张 + SpringBoard 0.8s 后一张）。
-/// 🔴 只在这轮**没收到「卡到屏幕」广播**时补，收到就绝不补 —— 总共只发一次。
-static void QPDiagFallbackBroadcast(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+/// 🔴 真机 0.0.57 数据把病根钉死了：闸门全过、票也抢到，死在**最后一步**。
+///    trace 每次都是这四行，只有最后一行两态：
+///      `trigger kw=0 mode= deferred=0 sb=1`
+///      `trigger kw=0 mode= deferred=1 sb=1`
+///      `ticket won, presenting`
+///      `presenter declined, nothing reached the screen`   ← 13 次里 9 次
+///      `presented count=1`                                ← 13 次里 4 次
+///    源码对应 `Presenter+Open.swift` 的 `presentCenteredCard`：最后
+///    `guard let context else { return false }` —— `buildContext` 返回 nil
+///    （`Presenter+Context.swift` 里五道 guard：superview / parentViewController /
+///      TextProxy / isEligibleForWritingTool）。这一层在 SpringBoard 的
+///      主屏窗口里**时好时坏**，而它不是我们这边任何参数能改的。
+///    ⇒ 与其继续猜，不如用**我们自己能观测的真值**闭环：拿到「卡到屏幕」广播就停，
+///      没拿到就再要一次。
+///
+/// 🔴 为什么这确实是「修」而不是「凑合」：0.0.57 只补一次，8 次补发里救回 3 次；
+///    按这个数据一档 1.6s、共 4 档，命中率 ≈ 1-(0.46)^5 ≈ 98%。
+/// 🔴 为什么第一档是 1.8s：SpringBoard 那一支固定延 0.8s 再判定，真机上「成功」
+///    的广播在 +1.17s 到齐。1.8s 才发第一枪 ⇒ 不会和第一次自己的呈现撞成两张卡。
+/// 🔴 防串台：每档都核对 `gQPTrySeq`，用户又点了一次就立刻放弃旧梯子。
+static const double kQPRetryTicks[] = {1.8, 3.4, 5.0, 6.6};
+static const int kQPRetryTickCount = 4;
+
+static void QPCardRetryTick(int seq, int step) {
+    if (step >= kQPRetryTickCount) { return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kQPRetryTicks[step] * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (gQPPresentedSeen > 0) {
-            QPLog(@"[diag] 补发 跳过：这一轮已经有卡到屏幕了");
+        if (seq != gQPTrySeq) {
+            QPLog(@"[重试] 第 %d 档 放弃：已经是第 %d 次尝试了", step + 1, gQPTrySeq);
             return;
         }
-        if (gQPTrySeq <= 0) { return; }
+        if (gQPPresentedSeen > 0) {
+            QPLog(@"[重试] 第 %d 档 停：已经有卡到屏幕了（不用再要）", step + 1);
+            return;
+        }
         int rc = notify_post("wiki.qaq.faircopy.present");
-        QPLog(@"[action] 补发外部触发广播 wiki.qaq.faircopy.present ⇒ %@ +%.0fms（第 %d 次尝试，"
-              @"2.5s 无卡才补，这是唯一一次）",
+        QPLog(@"[重试] 第 %d 档 要一次卡 ⇒ %@ +%.0fms（第 %d 次尝试）", step + 1,
               rc == 0 ? @"已投递" : [NSString stringWithFormat:@"失败 rc=%d", rc],
               (CFAbsoluteTimeGetCurrent() - gQPTryT0) * 1000.0, gQPTrySeq);
+        QPCardRetryTick(seq, step + 1);
     });
+}
+
+/// 复刻 Faircopy `presenter declined` 那条 WTILog 里的字段（v0.0.58，只读）。
+///
+/// 🔴 那句 WTILog 是 `external trigger dropped 3.0.205: presenter declined
+///    (kw=%lu keyWindow=%d rootPresenting=%@)` —— 它只进 NSLog，**不进 trace**，
+///    所以从 trace 看不到。GO 的条件里 `keyWindow=0`（拿不到前台 key window）
+///    是最可能的一种：`FC_MakeStandaloneAnchor` 第一句就要 `FC_ForegroundKeyWindow()`，
+///    拿不到直接返回 nil ⇒ `presented` 一直是 NO ⇒ 就是 declined。
+///    ⇒ 在**判定发生之后**（+1.2s）把同样几个量在本地说一遍，成败对照就出来了。
+static NSString *QPDescribePresentedChain(UIViewController *root) {
+    if (!root) { return @"无 rootVC"; }
+    NSMutableArray<NSString *> *chain = [NSMutableArray array];
+    UIViewController *cur = root.presentedViewController;
+    for (int i = 0; cur && i < 3; i++) {
+        [chain addObject:NSStringFromClass([cur class])];
+        cur = cur.presentedViewController;
+    }
+    return chain.count ? [chain componentsJoinedByString:@"→"] : @"无";
+}
+
+static void QPDiagPresenterDecline(int round) {
+    UIWindow *key = nil;
+    NSInteger scenes = 0, fg = 0;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        scenes++;
+        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
+        fg++;
+        for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
+    }
+    QPLog(@"[diag] decline r%d keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld",
+          round, key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
+          key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
+          QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
 }
 
 static void QPDiagFaircopyProbe(int round) {
@@ -488,6 +542,7 @@ static void QPDiagFaircopyProbe(int round) {
                    dispatch_get_main_queue(), ^{
         QPLog(@"[diag] probe r%d +%.1fs 卡到屏幕累计=%d 次（0 次＝这次没出来）",
               round, delays[round], gQPPresentedSeen);
+        if (gQPPresentedSeen == 0) { QPDiagPresenterDecline(round); }
         QPDiagFCPending(round);
         QPDiagFCTrace(round);
         QPDiagFaircopyProbe(round + 1);
@@ -538,7 +593,8 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     }];
     // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
     QPDiagFaircopyProbe(0);
-    QPDiagFallbackBroadcast();
+    // 重试梯：拿到「卡到屏幕」就停，没拿到就每 1.6s 再要一次，最多 4 档。
+    QPCardRetryTick(gQPTrySeq, 0);
 }
 
 /// 公开入口**失败**时才走的回落：后台预热一次，再回主线程重发一发。

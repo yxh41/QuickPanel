@@ -1305,6 +1305,63 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.58：病根钉死在**最后一步** —— `ticket won, presenting` 之后 `presenter declined`
+
+0.0.57 真机一次跑出 13 次尝试，trace 每次都是这四行，**只有最后一行两态**：
+
+```
+1797061460 88541 com.apple.springboard trigger kw=0 mode= deferred=0 sb=1
+1797061461 88541 com.apple.springboard trigger kw=0 mode= deferred=1 sb=1
+1797061461 88541 com.apple.springboard ticket won, presenting
+1797061461 88541 com.apple.springboard presented count=1                        ← 4 次
+```
+
+```
+1797061467 88541 com.apple.springboard ticket won, presenting
+1797061468 88541 com.apple.springboard presenter declined, nothing reached the screen   ← 9 次
+```
+
+#### 这一串排除了之前所有猜测
+
+| 猜想 | 结论 |
+|---|---|
+| 预热污染（v0.0.55） | **排除**。`FC_ForeignPanelWasJustPresented` 那道从来没被触发过 |
+| 呈现计数泄漏 / 面板已在屏（`FC_PanelPresentationIsLocked`） | **排除**。从来没过，一路走到抢票 |
+| 抢票失败 | **排除**。每次都是 `ticket won` |
+| 注入器不在 SpringBoard | **排除**。`镜像命中 1 个：Faircopy.dylib`，`state=0(Active) keyWindow=SBHomeScreenWindow` |
+
+真正的死点在 `Presenter+Open.swift` 的 `presentCenteredCard` 末尾：
+
+```swift
+guard let context else {
+    // Could not build a context (no parent controller reachable, or the
+    // selection is still ineligible after select-all).
+    return false          // ← injector 这头看到的就是 "presenter declined"
+}
+```
+
+`buildContext` 在 `Presenter+Context.swift` 里有五道 guard，第一道就是
+`guard let parentView = fatherView.superview`、第二道 `fatherView.parentViewController`。
+这套东西挂在 **SpringBoard 的主屏窗口**上，**时好时坏**，而不是我们这边任何参数能改的。
+
+#### 所以改成「用真值闭环」
+
+既然 0.0.57 已经能拿到「卡到屏幕」这个权威真值，就不要再猜了：
+
+- **有卡 → 立刻停。**
+- **没卡 → 再要一次**，`1.8 / 3.4 / 5.0 / 6.6s` 四档，每档用 Faircopy 官方外部触发
+  `wiki.qaq.faircopy.present`（`notify_post`）。
+- 第一档 1.8s：SpringBoard 那一支固定延 0.8s，真机上「成功」的广播在 **+1.17s** 到齐
+  ⇒ 1.8s 才发第一枪，不会和自己撞成两张卡。
+- 每档核 `gQPTrySeq`：用户又点了一次，旧梯子立刻退场（防串台）。
+- 命中率按真机数据算：0.0.57 只补一次，8 次补发救回 3 次 ⇒ 单次成功 ≈ 46%；
+  四档后 ≈ `1-(0.46)^5 ≈ 98%`。
+
+另外加一条只读复刻：`presenter declined` 那条 WTILog 是
+`(kw=%lu keyWindow=%d rootPresenting=%@)`，**它只进 NSLog，不进 trace**，
+所以按 `keyWindow / rootVC / presented 链` 在本地（+1.2s，判定之后）重问一遍，
+下一轮就能看出成败和哪个字段相关。
+
 ### v0.0.57：0.0.56 那一轮 **trace 零信息量** —— marker 没在 SpringBoard 起来时存在
 
 0.0.56 真机日志（5 次尝试）最要紧的一行是：
