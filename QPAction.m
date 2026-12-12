@@ -51,6 +51,15 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 //     备路。ipadOSKiosk / ioscpy 里 source 都传 1。
 //   - 🔴 `lockDeviceAnimated:` 属于 **SBSLockScreenService**（SpringBoardServices 的 XPC 服务协议），
 //     不属于 SBLockScreenManager。旧版挂错类 ⇒ respondsToSelector 恒 NO ⇒ 只震动不锁屏。
+// 🔴 `parentViewController` 是 UIView 的**私有**属性（UIKit 内部头文件里才有）。
+//   Faircopy 那边（Swift）能用是因为它的 UIKit 接口把这条暴露出来了；我们这边
+//   不声明就编不过：`error: property 'parentViewController' not found on object of
+//   type 'UIView *'`。运行时这个选择器确实存在（`-[UIView parentViewController]`），
+//   所以自己声明一份即可，不需要链任何私有 framework。
+@interface UIView (QPPrivateParent)
+@property (nonatomic, readonly) UIViewController *parentViewController;
+@end
+
 @interface QPSpringBoardApp : NSObject
 - (void)_simulateLockButtonPress;
 @end
