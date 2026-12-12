@@ -499,6 +499,124 @@ static void QPCardRetryTick(int seq, int step) {
     });
 }
 
+/// 把 Faircopy 的 `presenter declined` 拆成**具体哪一道**（v0.0.59，纯只读）。
+///
+/// 🔴🔴🔴 为什么必须换成这一招（这一轮最贵的一课）：
+///    0.0.57/0.0.58 我一直在读 Faircopy 的 `trace` 文件，而它一共只有四行，
+///    最后一行是 `presenter declined, nothing reached the screen` —— 这句话是
+///    **一个结论，不是原因**。读了它源码才知道：`presentCenteredCard` 里有
+///    **四类**完全不同的失败，全部落到这同一个 `return false`：
+///      ① `(responder as? UIView)?.parentViewController` 为 nil
+///      ② `buildContext` 为 nil（里面还有五道：superview / parentViewController /
+///         TextProxy(delegatingView:) / `_eligibleForWritingTool` / 选中非空）
+///      ③ `present(_:animated:)` 被 UIKit 静默丢掉（`didPresent == false`）
+///      ④ 前两道就算都过，injector 还会再试一次 `presentToolControllerStandalone:`
+///         （专门为「前台没有可编辑文本」做的合成锚点）—— 它也可能再失败一次
+///    ⇒ 从外面看，四种病一个症状。而 Faircopy 自己的细分原因**只写 NSLog 不写 trace**
+///      （`external card: own-window presentation…` / `host is presenting …`），
+///      所以「读 trace」这条路从一开始就只能拿到症状。
+///    ⇒ 不再复刻、不再猜：直接把它的**两个入口**钩住，在**调用发生的那一刻**把
+///      入参 responder 的五道 guard 输入全打出来，再打返回值。
+///      一次真机就能看出是 ①②③④ 里的哪一个。
+///
+/// ⛔ 本段**不改任何行为**：hook 只记日志，然后原样调原实现并原值返回。
+///    ⛔ 不许在这里做任何「顺手修一下」的动作（一版只改一处，判据才认得出来）。
+static BOOL gQPPresenterHooked = NO;
+static IMP gQPOrigPresenterExternal = NULL;
+static IMP gQPOrigPresenterStandalone = NULL;
+
+static NSUInteger QPPresenterWindowCount(void) {
+    NSUInteger n = 0;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) { continue; }
+        n += ((UIWindowScene *)sc).windows.count;
+    }
+    return n;
+}
+
+/// 把 `buildContext` 那五道 guard 的**输入**逐项打出来（只读，不调用 Faircopy 的私有符号）。
+static NSString *QPDescribePresenterResponder(UIResponder *r) {
+    if (!r) { return @"nil（连 responder 都没有 ⇒ ①② 都谈不上）"; }
+    if (![r isKindOfClass:[UIView class]]) {
+        return [NSString stringWithFormat:@"%@（不是 UIView ⇒ guard① 直接 nil）",
+                                          NSStringFromClass([r class])];
+    }
+    UIView *v = (UIView *)r;
+    UIViewController *pvc = v.parentViewController;
+    UIWindow *w = v.window;
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"%@ ", NSStringFromClass([v class])];
+    [s appendFormat:@"superview=%@ ", v.superview ? NSStringFromClass([v.superview class]) : @"无"];
+    [s appendFormat:@"parentVC=%@ ", pvc ? NSStringFromClass([pvc class]) : @"无"];
+    [s appendFormat:@"window=%@", w ? NSStringFromClass([w class]) : @"无"];
+    if (w) { [s appendFormat:@"(winHidden=%d)", w.isHidden ? 1 : 0]; }
+    [s appendFormat:@" hidden=%d alpha=%.2f ", v.isHidden ? 1 : 0, v.alpha];
+    if ([v conformsToProtocol:@protocol(UITextInput)]) {
+        UITextRange *sr = [(id<UITextInput>)v selectedTextRange];
+        [s appendFormat:@"选中=%@ ", sr ? @"有" : @"无"];
+        if ([v isKindOfClass:[UITextView class]]) {
+            UITextView *tv = (UITextView *)v;
+            [s appendFormat:@"editable=%d 可交互=%d 字数=%lu tag=%ld",
+             tv.isEditable ? 1 : 0, tv.isUserInteractionEnabled ? 1 : 0,
+             (unsigned long)tv.text.length, (long)tv.tag];
+        } else if ([v isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)v;
+            [s appendFormat:@"enabled=%d 可交互=%d 字数=%lu",
+             tf.isEnabled ? 1 : 0, tf.isUserInteractionEnabled ? 1 : 0,
+             (unsigned long)tf.text.length];
+        }
+    } else {
+        [s appendString:@"非 UITextInput（TextProxy(delegatingView:) 必然 nil）"];
+    }
+    return s;
+}
+
+static BOOL QPPresenterRepExternal(id self, SEL _cmd, UIResponder *responder) {
+    NSUInteger before = QPPresenterWindowCount();
+    QPLog(@"[hook] 外部入口 进：%@（窗口 %lu 个）",
+          QPDescribePresenterResponder(responder), (unsigned long)before);
+    BOOL ok = NO;
+    if (gQPOrigPresenterExternal) {
+        ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterExternal)(self, _cmd, responder);
+    }
+    QPLog(@"[hook] 外部入口 出 ⇒ %@（窗口 %lu→%lu；窗口没变多＝连呈现都没走到）",
+          ok ? @"YES 已交出去" : @"NO 被拒",
+          (unsigned long)before, (unsigned long)QPPresenterWindowCount());
+    return ok;
+}
+
+static BOOL QPPresenterRepStandalone(id self, SEL _cmd, UIResponder *responder) {
+    NSUInteger before = QPPresenterWindowCount();
+    QPLog(@"[hook] 独立入口 进：%@（窗口 %lu 个）",
+          QPDescribePresenterResponder(responder), (unsigned long)before);
+    BOOL ok = NO;
+    if (gQPOrigPresenterStandalone) {
+        ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterStandalone)(self, _cmd, responder);
+    }
+    QPLog(@"[hook] 独立入口 出 ⇒ %@（窗口 %lu→%lu）",
+          ok ? @"YES 已交出去" : @"NO 被拒",
+          (unsigned long)before, (unsigned long)QPPresenterWindowCount());
+    return ok;
+}
+
+/// 装两个入口的 hook。**每次发 URL 前都调一次**（不是 dispatch_once）：
+/// Faircopy 的 Swift 类可能比我们的 ctor 晚注册，一次性装不上就永远装不上了。
+static void QPInstallPresenterEntryHooks(void) {
+    if (gQPPresenterHooked) { return; }
+    Class P = objc_getClass("WritingToolsPresenter");
+    if (!P) {
+        QPLog(@"[hook] presenter 入口 装不上：本进程没有 WritingToolsPresenter（Faircopy 没注入这里？）");
+        return;
+    }
+    Method m1 = class_getInstanceMethod(P, sel_registerName("presentToolControllerFromExternalSource:"));
+    Method m2 = class_getInstanceMethod(P, sel_registerName("presentToolControllerStandalone:"));
+    if (m1) { gQPOrigPresenterExternal = method_setImplementation(m1, (IMP)QPPresenterRepExternal); }
+    if (m2) { gQPOrigPresenterStandalone = method_setImplementation(m2, (IMP)QPPresenterRepStandalone); }
+    gQPPresenterHooked = (m1 != NULL);
+    QPLog(@"[hook] presenter 入口 装上 external=%d standalone=%d（只读，不改行为）",
+          m1 ? 1 : 0, m2 ? 1 : 0);
+}
+
 /// 复刻 Faircopy `presenter declined` 那条 WTILog 里的字段（v0.0.58，只读）。
 ///
 /// 🔴 那句 WTILog 是 `external trigger dropped 3.0.205: presenter declined
@@ -581,6 +699,7 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     gQPTraceLastEpoch = 0;
     QPInstallFCPresentedObserver();
     QPEnsureFCTraceMarker();
+    QPInstallPresenterEntryHooks();   // 必须在发 URL 之前：拦截是同步发生的
     QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
     QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
     QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
