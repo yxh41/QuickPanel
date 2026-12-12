@@ -191,9 +191,17 @@ static BOOL QPOpenApp(NSString *bundleID) {
                 if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
                     BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
                     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
-                    QPLog(@"[timing] 后台敏感入口 %@ +%.0fms", ok ? @"已发出" : @"被拒",
-                          (t1 - t0) * 1000.0);
-                    if (ok) return;   // 已从敏感入口发出，不必再走公开入口
+                    // 🔴🔴🔴 v0.0.51：这里的返回值**只记账，绝不当门**。
+                    //    真机血证（0.0.50）：同一 API 换线程后返回值会反 —— 主线程回 NO（被拒）、
+                    //    后台回 **YES（已发出）**，但 faircopy 依然打不开、微信首开还进安全模式。
+                    //    ⇒ 后台这个 YES 是**假阳性**：它压根没把 App 拉起来。
+                    //    0.0.50 就是 `if (ok) return;` 信了这个谎，跳过唯一真正有效的公开
+                    //    openURL ⇒ 打不开 + 崩。**返回 YES ≠ 打开了**（比「返回 NO ≠ 没做事」更坑）。
+                    //    ⇒ 探测唯一的作用是**预热**（先跑一趟让 LaunchServices 解析 handler），
+                    //      跑完无论回什么，都必须回主线程发公开 openURL —— 那才是真正唤起 App 的一步。
+                    QPLog(@"[timing] 后台敏感入口 %@ +%.0fms（仅预热，不作判据）",
+                          ok ? @"已发出" : @"被拒", (t1 - t0) * 1000.0);
+                    QPLog(@"[timing] 探测仅预热，公开入口必发");
                 }
             }
             dispatch_async(dispatch_get_main_queue(), ^{
