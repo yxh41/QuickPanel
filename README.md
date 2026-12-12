@@ -1305,6 +1305,58 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.54：真正的病灶 —— **我发 URL 的时候，自己的面板窗口还挂在屏幕上**
+
+一切都对上了。0.0.53 的真机日志里五次尝试，**先后顺序与结果 100% 相关，一个例外都没有**：
+
+| 动作 | `公开入口发起` 与 `已收起` 的先后 | 结果 |
+|---|---|---|
+| faircopy ×4 | 发起 **在前**，收起在后 | 全部打不开 |
+| `weixin://…` | 收起 **在前**，发起在后 | 正常打开 |
+
+#### 机制（读 `yxh41/Faircopy` 源码）
+
+`WritingToolsInjector.m` 的 injector **直接 hook 了 `UIApplication` 的两个 `openURL:`**：
+
+```objc
+static BOOL FC_ShouldPresentFaircopyPanelInPlace(NSURL *url) {
+    if (![url.scheme isEqualToString:@"faircopy"]) { return NO; }
+    if (![url.host isEqualToString:@"panel"]) { return NO; }
+    if (bundleId == @"wiki.qaq.AIGate") { return NO; }
+    if (!FC_ForegroundKeyWindow()) { return NO; }     // 当前进程有前台 key window
+    return YES;
+}
+```
+
+命中就**就地弹面板并立刻 `completion(YES)`，AIGate 根本不启动**（所以 `已打开` 只比发送
+晚 13~53ms —— 真启动一个 App 不可能这么快）。
+
+⇒ 我发得太早时，那个「前台 key window」就是**我们自己的面板窗口**，面板被弹进这个
+即将隐藏的窗口里，窗口一 `hidden = YES` 就跟着消失。微信看不出这个病，因为它只是走
+LaunchServices 起 App，不往当前 key window 里弹 UI。
+
+#### 也解释了「同一份代码，相反结论」
+
+0.0.47 的敏感探测跑在**主线程**，白等 37~704ms。那段阻塞**恰好**把收起让了过去，
+发 URL 时窗口已经隐藏 ⇒ 能打开。探测快的那些次（37ms）抢在收起前面发 ⇒ 失败。
+0.0.47 与 0.0.49 代码逐字节相同却结论相反，差别就在这里：**旧版是靠偶然的阻塞时长蒙对的，
+从没真正保证过顺序。**
+
+#### 这一版怎么改（唯一的行为改动）
+
+新增只读 `QPIsPanelWindowVisible()`（查 `_window.hidden`，**不是** `QPIsPanelOpen()` ——
+那个布尔在 `hide` 一开始就翻 NO，会早发几百毫秒），发送动作改成轮询等窗口真的消失
+（16ms 一跳，上限 ≈640ms），再发公开 `openURL:`。
+
+- 超时兜底：窗口一直不消失也**必须发**，否则动作永久失效；且必须留痕
+  （`面板窗口 640ms 仍未消失 ⇒ 照发`）。
+- 日志新增 `公开入口发起 …（面板窗口已消失=1，等 N 轮）`，一眼能看出这次顺序对不对。
+
+⚠️ 这一版**没有**动 Faircopy 那 0.8s 的 SpringBoard 延后（`kFCSpringBoardPresentationDelay`），
+也没动敏感入口预热。那些等这次顺序修正后拿到干净数据再说。
+
+一版一件事，坏了直接 `git revert` 到 v0.0.53。
+
 ### v0.0.53：0.0.52 量到的是「API 不存在」；更要紧的是 `prevKey=` 这个判据本身是假的
 
 真机 0.0.52 日志（496 行，session 头在 443 行）：

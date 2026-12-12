@@ -1,6 +1,7 @@
 #import "QPAction.h"
 #import "QPShortcutCatalog.h"
 #import "QPShortcutRunner.h"
+#import "QPPanel.h"          // QPIsPanelWindowVisible()
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
@@ -188,6 +189,52 @@ static void QPDiagWorkspaceMethods(void) {
     QPLog(@"[diag] 方法表 结束");
 }
 
+/// 等面板窗口**真的**从屏幕上消失，再发公开 `openURL:`。轮询上界约 640ms。
+///
+/// 🔴🔴🔴 为什么必须等（这是 v0.0.54 唯一的行为改动）：
+///    真机 0.0.53 日志里五次尝试，先后顺序与结果 **100% 相关，一个例外都没有**：
+///      · faircopy 四次：「公开入口发起」都在「已收起」**之前** ⇒ 全部打不开
+///      · 微信 一次：  「已收起」在「公开入口发起」**之前** ⇒ 正常打开
+///    机制（读 `yxh41/Faircopy` 源码，`WritingToolsInjector.m`）：Faircopy 的 injector
+///    hook 了 `UIApplication` 的两个 `openURL:`，只要 scheme=faircopy、host=panel、
+///    当前进程**有前台 key window**，就地弹面板并立刻回 `completion(YES)`，
+///    根本不启动 AIGate（所以 `已打开` 只比发送晚 13~53ms）。
+///    ⇒ 我发得太早时，那个 key window 就是**我们自己的面板窗口**，
+///      面板被弹进这个即将隐藏的窗口里，窗口一 `hidden = YES` 就跟着消失。
+///    别的动作看不出这个病：微信只是走 LaunchServices 起 App，不往当前 key window 里弹 UI。
+/// 🔴 也解释了 0.0.47 为什么「能打开」、0.0.49（同一份逐字节代码）为什么不能：
+///    0.0.47 的敏感探测跑在主线程，白等 37~704ms —— 那段阻塞**恰好**把收起让了过去，
+///    发 URL 时窗口已经隐藏。探测快的那些次（37ms）就抢在收起前面发 ⇒ 失败。
+///    也就是说：旧版靠「偶然的阻塞时长」蒙对，从没真正保证过顺序。这里把它变成确定性的。
+///
+/// 🔴 超时兜底：窗口一直不消失也必须发，否则动作永久失效。两路都只发一次。
+static const int kQPWaitPanelGoneMaxAttempts = 40;   // 16ms × 40 ≈ 640ms
+
+static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
+                                       CFAbsoluteTime t0, int attempt) {
+    if (QPIsPanelWindowVisible()) {
+        if (attempt < kQPWaitPanelGoneMaxAttempts) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.016 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                QPFireOpenURLWhenPanelGone(u, value, t0, attempt + 1);
+            });
+            return;
+        }
+        // 走到这里说明面板窗口 640ms 都没消失（正常退场约 0.2s）。必须留痕：
+        // 这行一旦出现，说明下面这次发送又是在窗口还挂着的时候发的。
+        QPLog(@"[timing] 面板窗口 640ms 仍未消失 ⇒ 照发（顺序没保证，这条必须留痕）");
+    }
+    QPLog(@"[timing] 公开入口发起 +%.0fms（面板窗口已消失=%d，等 %d 轮）",
+          (CFAbsoluteTimeGetCurrent() - t0) * 1000.0,
+          QPIsPanelWindowVisible() ? 0 : 1, attempt);
+    [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
+        QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
+              success ? @"已打开" : @"失败",
+              (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+        if (!success) QPFailFeedback();
+    }];
+}
+
 @implementation QPAction
 
 + (BOOL)needsConfirmForButton:(QPButton *)b {
@@ -287,14 +334,7 @@ static void QPDiagWorkspaceMethods(void) {
                 }
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
-                QPLog(@"[timing] 公开入口发起 +%.0fms", (t2 - t0) * 1000.0);
-                [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
-                    QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
-                          success ? @"已打开" : @"失败",
-                          (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
-                    if (!success) QPFailFeedback();
-                }];
+                QPFireOpenURLWhenPanelGone(u, value, t0, 0);
             });
         });
         return YES;   // 语义 = 「已受理」，不是「已打开」

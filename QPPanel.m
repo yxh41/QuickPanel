@@ -1255,6 +1255,14 @@ static UIWindow *gQPPanelWindow = nil;
 
 BOOL QPIsPanelOpen(void) { return gQPPanelOpen; }
 
+/// 见 QPPanel.h：窗口**真的**还在屏幕上吗。
+/// 🔴 只读一个 `hidden`，不碰 `_hiding`、不碰 `gQPPanelOpen` —— 那两个都是「开始收」
+///    的标记，而这条判据问的是「收完了没」，只能由窗口自己回答。
+BOOL QPIsPanelWindowVisible(void) {
+    if (!gQPPanelWindow) return NO;
+    return !gQPPanelWindow.hidden;
+}
+
 BOOL QPIsPanelWindow(id window) {
     if (!window || !gQPPanelWindow) return NO;
     return window == gQPPanelWindow;

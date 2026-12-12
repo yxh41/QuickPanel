@@ -57,6 +57,14 @@ extern "C" {
 /// 面板现在开着吗。**热路径专用**：一个 C 函数 + 一个布尔，不走消息。
 BOOL QPIsPanelOpen(void);
 
+/// 面板窗口现在**真的还在屏幕上**吗（`_window.hidden == NO`）。
+///
+/// 🔴 与 `QPIsPanelOpen()` **不是一回事**，别拿它替代：
+///    `QPIsPanelOpen()` 读的 `gQPPanelOpen` 在 `hide` **一开始**就翻 NO，
+///    而窗口要等退场动画跑完、`finishHiding` 里才真正 `hidden = YES`。
+///    「发 URL 必须等面板消失」这条判据只能看窗口，看布尔会早发几百毫秒。
+BOOL QPIsPanelWindowVisible(void);
+
 /// 这个窗口是面板自己的窗口吗。
 BOOL QPIsPanelWindow(id window);
 
