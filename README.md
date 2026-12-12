@@ -1050,6 +1050,40 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 - 设置页关（`handleDone:`）与面板收（`hide`）各清一次，另外 `hide` / `presentSettings` 里
   把残留的设置页/alert 一并收掉：**面板藏起来它们不会自己走**，下一轮展开就会停在设置页 + 键盘上。
 
+## 面板收不起来（v0.0.43）
+
+真机报告：**点面板上任何一个 URL 动作都不打开；再点任何按钮面板都不动，只弹键盘；长按也不出设置。**
+
+### 根因：`gQPPanelOpen` 和「屏幕上到底有没有面板」脱钩了
+
+`hide` 原来第一句是：
+
+```objc
+if (!gQPPanelOpen) return;      // ← 这一句是灾难
+gQPPanelOpen = NO;
+QPDismissKeyboard();            // 收键盘
+[_window endEditing:YES];
+... dismiss 设置页 ...
+```
+
+布尔一旦和真实可见状态对不上（任何一条提前返回、任何一次动画完成回调没跑，都能造成），
+**后面所有 `hide` 都被第一句挡掉**，而**所有清理都排在那句之后** —— 收键盘、关设置页、
+复位吞触摸，一起失效。真机上的样子正好就是这三件：面板不动、键盘还在、点什么都弹键盘。
+
+### 改法（三条，都是「以实测为准 + 能自愈」）
+
+1. **`hide` 只看窗口**：`if (!_window || _window.hidden)` 才算“已经收起”，`_hiding` 只防重入、不当状态。
+2. **收起加超时兜底**：`UIView` 的动画完成回调在「视图已移出 window / 动画被接管 / 系统关了动画」
+   时**不一定跑**。一次不跑就等于面板永久收不起来 ⇒ 0.6s 后无条件再走一遍 `finishHiding`，
+   它自己幂等。**偶发失败不许升级成永久故障。**
+3. **`showFrom:` 开头先按窗口实测对齐布尔**：否则「其实看不见的面板」会被当成已展开，
+   按下拉永远不再展开，而日志里还写着“已展开”。
+
+配套：`showFrom:` 里把 `_panel.view` 提到最前（万一有卡住的 modal 视图残留在窗口上，
+它会吃掉全部点击 —— 那正是「点哪个按钮都没反应，只弹键盘」）；点格子时先 `QPDismissKeyboard()`；
+关设置页改用 `dismissViewControllerAnimated:NO`（过渡动画走到一半被 `modalGone` 改窗口尺寸时，
+modal 的 view 可能停在窗口上不消失）。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：

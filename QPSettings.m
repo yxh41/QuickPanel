@@ -1366,7 +1366,11 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     //    两条都走一遍，孤儿输入框（已经被 reload 移除的那些）也能兜住。
     [self.view endEditing:YES];
     QPDismissKeyboard();
-    [self dismissViewControllerAnimated:YES completion:nil];
+    // 🔴 用 `animated:NO`：我们的面板窗口是自定义的，关闭过程中它还会被
+    //    `modalGone` 改成卡片大小 —— 过渡动画走到一半被改尺寸，modal 的 view 可能
+    //    停在窗口上不消失（那种残留是全屏的，会把面板的点击全吃掉）。
+    //    设置页是自己的一张全屏列表，瞬间收起在真机上不刺眼；留一个卡住的模态才是灾难。
+    [self dismissViewControllerAnimated:NO completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 5; }

@@ -896,6 +896,12 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
 - (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
     [cv deselectItemAtIndexPath:indexPath animated:NO];
 
+    // 🔴 点格子这一下顺手把键盘收掉。
+    //    设置页留下的第一响应者如果还活着（输入框被 reload 移出视图树之后就成了孤儿），
+    //    它会跟着下一次触摸把键盘重新顶起来 —— 用户看到的是「点哪个按钮都弹键盘」。
+    //    在这里清一次是最靠近用户的那个点：能走到这一行，说明这一次点击真的到了格子上。
+    QPDismissKeyboard();
+
     // 🔴 第二道闸（第一道是 `_cardPan.cancelsTouchesInView = YES`）：万一手势成立以后
     //    系统还是把「松手」补发给了格子，这里必须拦住 —— 否则「滑动关面板」会顺手把
     //    手指底下的功能执行掉（真机原话：「滑动关闭的时候，手指是碰到按钮，按钮会生效」）。
@@ -997,6 +1003,8 @@ static void QPDismissControlCenterIfPresented(void) {
 @interface QPQuickPanel ()
 - (void)expandWindowToScreen;
 - (void)tightenWindowToCard;
+/// 收起的最后一步（幂等）。`hide` 里两路都会调它：动画完成 + 超时兜底。
+- (void)finishHiding;
 @end
 
 /// 🔴 面板「开着没」只有这一份存储 —— `-[QPQuickPanel isOpen]` 也读它。
@@ -1014,6 +1022,8 @@ static UIWindow *gQPPanelWindow = nil;
     UIWindow *_window;
     QPPanelController *_panel;
     __weak UIWindow *_previousKeyWindow;
+    /// 正在收起的标记。**只防重入，不当状态用** —— `finishHiding` 和超时兜底都会清它。
+    BOOL _hiding;
 }
 
 + (instancetype)shared {
@@ -1095,8 +1105,14 @@ static UIWindow *gQPPanelWindow = nil;
 - (BOOL)show { return [self showFrom:QPAnchorAuto]; }
 
 - (BOOL)showFrom:(QPAnchor)anchor {
+    // 🔴 先以**窗口实测**对齐状态，再看布尔：布尔脱钩时（见 `hide` 的注释）这里若照旧
+    //    `if (gQPPanelOpen) return YES;`，就会把一个"其实看不见的面板"当成已展开 ——
+    //    于是永远不再展开，用户按下拉完全没反应，而日志里还写着"已展开"。
+    if (!_window || _window.hidden) gQPPanelOpen = NO;
     if (gQPPanelOpen) return YES;
     if (![self ensureWindow]) return NO;
+    // 上一轮若还在"收集中"（兜底还没跑到），这一轮展开要把标记复位，否则下一次 hide 会被幂等挡住。
+    _hiding = NO;
     // 上一轮「面板外触摸」若因为某个异常路径没走到复位（触摸序列被系统取消、
     // 面板在手指还按着时就已经收起），标记会残留 ⇒ 这一轮第一下会被吞掉且不收起。
     // 展开时清一次，比在钩子里猜「现在算不算还按着」可靠。
@@ -1117,6 +1133,10 @@ static UIWindow *gQPPanelWindow = nil;
     [self expandWindowToScreen];
     _window.hidden = NO;
     [_window makeKeyAndVisible];
+    // 🔴 万一窗口里还留着别的层级（设置页 dismiss 卡在半路、alert 的 view 没拆干净），
+    //    它们会盖在面板上面把点击全吃掉 —— 用户看到的就是「点哪个按钮都没反应，只弹键盘」。
+    //    展开时把面板视图提到最前，是我们唯一能保证「看得见的面板就是能点的那个」的动作。
+    [_window bringSubviewToFront:_panel.view];
     [_panel syncScreenMetrics];
     // 再铺一次：`screenBounds` 刚被刷新过，建窗之后转过屏的话上一次铺的是旧矩形。
     [self expandWindowToScreen];
@@ -1154,19 +1174,28 @@ static UIWindow *gQPPanelWindow = nil;
 }
 
 - (void)hide {
-    if (!gQPPanelOpen) return;
+    // 🔴 不看 `gQPPanelOpen`，看**窗口到底可不可见**。
+    //    布尔一旦和「屏幕上到底有没有面板」脱钩（任何一条提前返回、任何一次动画完成回调没跑
+    //    都能造成），后面所有 hide 都会被第一句挡掉 —— 面板永远收不起来，
+    //    而**所有清理（收键盘、关设置页、复位吞触摸）都排在那句之后，一起失效**。
+    //    真机上的样子就是「点按钮面板不动 + 键盘还盖在上面」。
+    if (!_window || _window.hidden) {
+        // 已经收着了：只把状态对齐，别重放动画（重放会让 key window 被反复切换）。
+        gQPPanelOpen = NO;
+        gQPSwallowTouch = NO;
+        return;
+    }
+    if (_hiding) return;                 // 已在收：幂等
+    _hiding = YES;
     gQPPanelOpen = NO;
-    // 🔴 收起前先结束编辑。键盘是**独立窗口**，面板窗口一隐藏它不会自己走 ——
-    //    表现就是「面板没了、键盘还杵在那儿，再叫面板一叫就只弹键盘」。
-    //    两条一起走，缺一条就治不全：
-    //    ① 第一响应者链（不依赖视图树）——治「输入框已经被 reload 移出视图树」的孤儿；
-    //    ② 窗口的视图树 —— 正常路径，先让它按 UIKit 的正规顺序退位（会发 DidEnd 回调写回值）。
+
+    // ① 收键盘。两条一起走，缺一条治不全（见 `QPDismissKeyboard` 的注释）：
+    //    第一响应者链治「输入框已被 reload 移出视图树」的孤儿；窗口视图树走正规顺序。
     QPDismissKeyboard();
     [_window endEditing:YES];
 
-    // 🔴 设置页也是「一处状态」：面板被藏起来它不会跟着走，下次展开就会**停在设置页 + 键盘**上
-    //    （用户看到「一叫面板就弹键盘」）。v0.0.37 只在 `showFrom:` 里收它，
-    //    等于把清理推给了下一轮 —— 而下一轮可能先被别的东西 present 挡住。
+    // ② 设置页 / 确认 alert 也是「一处状态」：面板被藏起来它们不会跟着走，
+    //    下次展开就会**停在设置页 + 键盘**上。
     UIViewController *modal = _panel.presentedViewController;
     if (modal) {
         // 顺手把 onFinish 摘掉：它里面的 `modalGone` 会把窗口收回**卡片**大小，
@@ -1181,17 +1210,34 @@ static UIWindow *gQPPanelWindow = nil;
         [_panel dismissViewControllerAnimated:NO completion:nil];
     }
 
-    // 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
+    // ③ 退场位移是往屏幕外走的，窗口只有卡片大小时会被裁掉 ⇒ 先铺满。
     [self expandWindowToScreen];
     __weak typeof(self) weakSelf = self;
     [_panel dismissAnimatedWithCompletion:^{
         QPQuickPanel *s = weakSelf;
-        if (!s) return;
-        s->_window.hidden = YES;
-        [s tightenWindowToCard];      // 下次展开会再铺满，稳态一律是「只盖卡片」
-        if (s->_previousKeyWindow) [s->_previousKeyWindow makeKeyWindow];
-        QPLog(@"[panel] 已收起");
+        if (s) [s finishHiding];
     }];
+    // 🔴 ④ 兜底：`UIView` 的动画完成回调在「视图已移出 window / 动画被接管 / 系统关了动画」
+    //    这几种情况下**不一定跑**。一次不跑就等于面板永久收不起来 ——
+    //    一个偶发失败会被升级成永久故障，所以这里必须自带超时。两路都调 `finishHiding`，
+    //    它自己幂等，谁先到都一样。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPQuickPanel *s = weakSelf;
+        if (s) [s finishHiding];
+    });
+}
+
+/// 收起的最后一步。**幂等**：动画回调和超时兜底都会进来，只认第一次。
+- (void)finishHiding {
+    if (!_hiding) return;
+    _hiding = NO;
+    _window.hidden = YES;
+    [self tightenWindowToCard];      // 下次展开会再铺满，稳态一律是「只盖卡片」
+    if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
+    // 吞触摸的标记必须在收起完成时复位：残留一次，下一轮的第一下触摸会被白吞掉。
+    gQPSwallowTouch = NO;
+    QPLog(@"[panel] 已收起");
 }
 
 - (BOOL)toggle {
