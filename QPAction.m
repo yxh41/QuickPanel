@@ -210,6 +210,11 @@ static void QPDiagWorkspaceMethods(void) {
 /// 🔴 超时兜底：窗口一直不消失也必须发，否则动作永久失效。两路都只发一次。
 static const int kQPWaitPanelGoneMaxAttempts = 40;   // 16ms × 40 ≈ 640ms
 
+// 前置声明：这两个都在本函数**下面**定义，而 block 里要调它们。
+// （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。）
+static void QPDiagFaircopyTickets(NSString *value, int round);
+static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0);
+
 static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
                                        CFAbsoluteTime t0, int attempt) {
     if (QPIsPanelWindowVisible()) {
@@ -231,8 +236,96 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
               success ? @"已打开" : @"失败",
               (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
-        if (!success) QPFailFeedback();
+        QPDiagFaircopyTickets(value, 0);
+        if (!success) QPPreheatThenRetry(u, value, t0);
     }];
+}
+
+/// 只读诊断 v0.0.55：1.2s / 3.2s 各读一次 Faircopy 自己那两张票据文件，看它走到哪一步。
+///
+/// 🔴 为什么要读**它的**文件而不是再加日志：链子后半段全在 Faircopy 进程里
+///    （`WritingToolsInjector.m`），QuickPanel 这边加多少探针都看不到。
+///    而它自己有两个现成的判据文件：
+///      · `faircopy_panel_pending.json` —— AIGate 那条兜底路才写（in-place 拦截**不写**）
+///      · `faircopy_panel_claim.json`   —— 谁抢到「这张卡归我弹」的票（`bundle` / `pid` / `fg`）
+///    判读：
+///      · pending 有 + claim 有 ⇒ 走的是 AIGate 兜底路，in-place 拦截没命中
+///      · pending 无 + claim 有 ⇒ 拦截命中了，票也抢到了 ⇒ 卡在最终呈现
+///      · pending 无 + claim 无 ⇒ 拦截命中了但**一步都没往下走**（被 stand down）
+///    SpringBoard 里这个目录**读得到**（`FCDiagnostics.m` 自己就是这么说的：
+///    「the file is authoritative where it is really ours（SpringBoard, the app, the daemon）」）。
+///
+/// 🔴🔴🔴 **必须打文件年龄**：这两张票据是**持久文件**，上一轮尝试留下的会一直在。
+///    只打「有/无」就等于再造一个 `prevKey=SBHomeScreenWindow` 式的恒真判据
+///    （0.0.52 的血证：那个值在成功和失败时空值相同，分辨力为零，整条推理作废）。
+///    ⇒ 每条都带 `age`（秒）：只有 age 明显小于本次点击之后的等待时间才算「这一轮的」。
+/// 🔴 两次读的理由：AIGate 冷启动可能 1~3s，只读 1.2s 会把「还没写」误判成「不走兜底路」。
+static void QPDiagFaircopyTickets(NSString *value, int round) {
+    double delay = (round == 0) ? 1.2 : 2.0;   // 累计 1.2s / 3.2s
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate";
+        if (![fm fileExistsAtPath:dir]) {
+            QPLog(@"[diag] 票据 目录不存在（该 App 不在这台机器上 / 或非本链） %@", value);
+            return;
+        }
+        double now = CFAbsoluteTimeGetCurrent();
+        for (NSString *name in @[@"faircopy_panel_pending.json", @"faircopy_panel_claim.json"]) {
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+            if (!attrs) { QPLog(@"[diag] 票据 r%d %@ ⇒ 无", round, name); continue; }
+            NSDate *m = attrs[NSFileModificationDate];
+            double age = m ? (now - m.timeIntervalSinceReferenceDate) : -1.0;
+            NSData *d = [NSData dataWithContentsOfFile:path];
+            NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+            if (![txt isKindOfClass:[NSString class]]) txt = nil;
+            if (txt.length > 220) txt = [txt substringToIndex:220];
+            QPLog(@"[diag] 票据 r%d %@ ⇒ %lu B age=%.1fs（<本次等待才算新）：%@",
+                  round, name, (unsigned long)d.length, age,
+                  [(txt ?: @"(非 UTF-8)") stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
+        }
+        QPLog(@"[diag] 票据 r%d 读完 %@", round, value);
+        if (round == 0) QPDiagFaircopyTickets(value, 1);
+    });
+}
+
+/// 公开入口**失败**时才走的回落：后台预热一次，再回主线程重发一发。
+///
+/// 🔴🔴🔴 v0.0.55 把它从「先发」改成「失败才发」，理由见 `url` 分支顶部那段注释：
+///    用户在 Actra 的「打开链接」动作里填同一个 `faircopy://panel` **能打开**，
+///    而 Actra 从不在前面多打这一枪。预热先把 AIGate 叫醒 ⇒ SpringBoard 的就地呈现
+///    被 `FC_ForeignPanelWasJustPresented()` 退让掉 ⇒ 谁都没弹。
+///    ⇒ 第一枪必须干净（和 Actra 完全一致），只有它**真的失败**才动用预热。
+/// 🔴 但这一枪不能删（v0.0.48 血证：完全不调预热时微信首开进安全模式）——
+///    失败时仍然预热 + 重发，老路保得住。
+static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
+    QPLog(@"[timing] 公开入口失败 ⇒ 走预热后重发（只在失败时出现，出现即说明第一枪没成）");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsCls) {
+            // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
+            //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
+            QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+            if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
+                BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
+                CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+                // 🔴🔴 v0.0.51：这个返回值**只记账，绝不当门**（0.0.50 的 `if (ok) return;`
+                //    信了后台的假阳性 YES ⇒ 跳过唯一有效的公开 openURL ⇒ 打不开 + 崩）。
+                QPLog(@"[timing] 重发前预热 %@ +%.0fms（仅预热，不作判据）",
+                      ok ? @"已发出" : @"被拒", (t1 - t0) * 1000.0);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            QPLog(@"[timing] 重发公开入口 +%.0fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+            [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
+                QPLog(@"[action] url %@ ⇒ %@（重发后）+%.0fms", value,
+                      success ? @"已打开" : @"失败",
+                      (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+                if (!success) QPFailFeedback();
+            }];
+        });
+    });
 }
 
 @implementation QPAction
@@ -284,21 +377,33 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
 
-        // 🔴🔴 v0.0.50：这趟敏感入口探测**必须保留**，只换线程。
-        //    为什么必须保留：v0.0.48 曾用 scheme 白名单跳过它 ⇒ 真机 faircopy 打不开 +
-        //    微信首开进安全模式（日志两个 session 隔 48s 重启）。它返回「被拒」只是没从那条
-        //    发出，但它触发了 LaunchServices 的 handler 解析/预热，是后面公开 openURL 成功的
-        //    前置条件。**返回 NO ≠ 没做事**。
-        //    为什么必须换线程：这趟是**同步 XPC 跑在主线程**，每次都要白等到「被拒」⇒
-        //    用户「url 动作每次都慢」，且收起动画被顶到它之后。对比 app 动作：它早就在
-        //    `dispatch_async(global_queue)` 里调 LSApplicationWorkspace 的另一个方法
-        //    （`openApplicationWithBundleID:`）并长期稳定 ⇒ 这类调用后台是安全的。
-        //    ⇒ 探测挪后台（保留副作用、不占主线程），完成后回主线程发公开 openURL。
-        //    🔴 顺序不变：探测在前、公开入口在后 —— 这个先后正是 handler 能被唤起的前提。
+        // 🔴🔴🔴 v0.0.55：第一枪改成**干净的公开 `openURL:`**，一个字节都不多打。
+        //
+        //    撤掉的是 v0.0.20~v0.0.54 一直在最前面打的那一枪
+        //    `openSensitiveURL:withOptions:`（后台同步 XPC，回 YES=「已发出」）。
+        //    撤它的理由不是它没用，而是**它可能就是 faircopy 打不开的原因**，而且有真机对照：
+        //
+        //      · 用户在 **Actra** 的「打开链接」动作里填同一个 `faircopy://panel` —— **能打开**。
+        //        Actra 没有自己的窗口、也**从不做任何 LS 预热**，就是干干脆脆发一发公开 openURL。
+        //      · QuickPanel 每次都先打预热那一枪（先把 AIGate 拉起来），再发公开那一枪。
+        //        0.0.54 真机日志里 `已打开` 只比 `公开入口发起` 晚 **1~2ms**（微信那次是 60ms）
+        //        ⇒ LaunchServices 秒回 YES，可面板就是不出来。
+        //
+        //    机制（读 `yxh41/Faircopy` 的 `WritingToolsInjector.m`）：AIGate 被唤醒后会
+        //    **主动藏起自己全部窗口**、写 pending、0.3s 后弹回调用方，而 SpringBoard 这支
+        //    就地呈现前有四道 stand down，头一道就是 `FC_ForeignPanelWasJustPresented()`
+        //    ——「刚有别的面板呈现过就退让」。预热那一枪**恰好**先把 AIGate 叫醒，
+        //    于是轮到 SpringBoard 真该弹的时候自己退让了 ⇒ 谁都没弹。
+        //    Actra 不预热 ⇒ 这个「foreign」标志不成立 ⇒ 它弹得出来。这条链能同时解释
+        //    0.0.47（阻塞 37~704ms 让过窗口）与 0.0.49（同字节代码却失败）。
+        //
+        //    🔴 微信那条路没被丢：`QPPreheatThenRetry` 把它挪到「公开入口**失败**才发」。
+        //       这既是本版要验的假设，也保住了 v0.0.48 那次的血证（完全不调预热时
+        //       微信首开进安全模式）—— 失败时仍然会预热并重发。
         // 🔴 `[timing]` 是这一版的验证手段（只读，不改行为）：「每次都慢」到底慢在探测、
         //    还是慢在公开入口发起/回调，只能靠这组数字说清，不再凭日志顺序猜（已猜错两版）。
         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-        QPLog(@"[timing] 入口 t=%.3f", t0);
+        QPLog(@"[timing] 入口 t=%.3f（干净一枪：预热已挪到失败回落）", t0);
         // 只读诊断（v0.0.53，不改行为）：问一次「系统认不认这个 scheme」。
         // 🔴 放主线程：`canOpenURL:` 是 UIApplication 的方法，按规矩不在后台碰 UI 对象。
         //    每个进程只量一次 —— 第一次即可回答，之后不必再付这几毫秒。
@@ -312,30 +417,9 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
             // 一次性问清「这个类到底有哪些 API」。每进程一次。
             static BOOL dumpDone = NO;
             if (!dumpDone) { dumpDone = YES; QPDiagWorkspaceMethods(); }
-            Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-            if (wsCls) {
-                // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
-                //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
-                QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
-                if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
-                    BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
-                    CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
-                    // 🔴🔴🔴 v0.0.51：这里的返回值**只记账，绝不当门**。
-                    //    真机血证（0.0.50）：同一 API 换线程后返回值会反 —— 主线程回 NO（被拒）、
-                    //    后台回 **YES（已发出）**，但 faircopy 依然打不开、微信首开还进安全模式。
-                    //    ⇒ 后台这个 YES 是**假阳性**：它压根没把 App 拉起来。
-                    //    0.0.50 就是 `if (ok) return;` 信了这个谎，跳过唯一真正有效的公开
-                    //    openURL ⇒ 打不开 + 崩。**返回 YES ≠ 打开了**（比「返回 NO ≠ 没做事」更坑）。
-                    //    ⇒ 探测唯一的作用是**预热**（先跑一趟让 LaunchServices 解析 handler），
-                    //      跑完无论回什么，都必须回主线程发公开 openURL —— 那才是真正唤起 App 的一步。
-                    QPLog(@"[timing] 后台敏感入口 %@ +%.0fms（仅预热，不作判据）",
-                          ok ? @"已发出" : @"被拒", (t1 - t0) * 1000.0);
-                    QPLog(@"[timing] 探测仅预热，公开入口必发");
-                }
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                QPFireOpenURLWhenPanelGone(u, value, t0, 0);
-            });
+        });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            QPFireOpenURLWhenPanelGone(u, value, t0, 0);
         });
         return YES;   // 语义 = 「已受理」，不是「已打开」
     }

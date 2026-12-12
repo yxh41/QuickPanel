@@ -1305,6 +1305,66 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.55：0.0.54 修对了顺序，但**前面那一枪预热会让人退让**
+
+0.0.54 真机日志证明「等窗口消失」确实生效了：
+
+```
+[panel] 已收起
+[timing] 公开入口发起 +329ms（面板窗口已消失=1，等 1 轮）
+[action] url faircopy://panel ⇒ 已打开 +330ms        ← 只差 1ms
+```
+
+同一段里微信是 `发起 +214ms → 已打开 +274ms`（差 **60ms**）。1ms 与 60ms 的差别就是
+「就地拦截命中」与「真走 LaunchServices 起 App」的差别，说明 **in-place 确实拦到了**，
+可面板就是不出来。⇒ 顺序不是（唯一的）原因，得再往上找一层。
+
+#### 用户的对照组（一句话省掉我六版）
+
+> 我用 actra 这个手势插件的打开链接这个动作填这个 `faircopy://panel` 都能调用打开
+
+**Actra 能开**。它没有自己的窗口，也**从不做任何 LaunchServices 预热**，就是干干脆脆
+发一发公开 `openURL:`。而 QuickPanel 从 v0.0.20 起，每次都在前面多打一枪
+`openSensitiveURL:withOptions:`（后台同步 XPC，回 `YES` = 「已发出」）。
+
+#### 机制：预热先把 AIGate 叫醒，SpringBoard 的就地呈现于是自己退让
+
+SpringBoard 这一支不是立刻弹，而是 `dispatch_after` **0.8s**（`kFCSpringBoardPresentationDelay`）
+再以 `deferred=YES` 二次进入，然后过四道 stand down：
+
+```objc
+if (FC_ForeignPanelWasJustPresented()) return;   // ← 刚有别的面板呈现过就让开
+if (FC_PanelPresentationIsLocked())    return;
+if (!FC_TryClaimPanelTicket())         return;   // ← 抢票，写 faircopy_panel_claim.json
+FC_PresentPanel(...);
+```
+
+预热那一枪会把 **AIGate 拉起来**（AIGate 被唤醒后主动藏起自己全部窗口、写 pending、
+0.3s 后弹回调用方）⇒ `FC_ForeignPanelWasJustPresented()` 成立 ⇒ 轮到 SpringBoard
+真该弹的时候它退让了 ⇒ **两边都没弹**。Actra 不预热，这个标志不成立，所以它弹得出来。
+
+这条链同时解释了 0.0.47（主线程阻塞 37~704ms 恰好让过窗口）与 0.0.49（逐字节相同代码
+却失败）—— 旧版一直是靠**偶然的阻塞时长**蒙对的。
+
+#### 这一版怎么改
+
+1. **第一枪改成纯净的公开 `openURL:`**，和 Actra 完全一致，一行都不多打。
+2. 预热**不删**，挪到「公开入口**真的失败**才发」（`QPPreheatThenRetry`）。
+   v0.0.48 的血证是「完全不调预热 ⇒ 微信首开进安全模式」，所以它必须还在，
+   只是不许再跑到第一枪前面去。
+3. 加一个只读探针（1.2s / 3.2s 各读一次），直接读 **Faircopy 自己的**票据文件：
+
+| pending | claim | 含义 |
+|---|---|---|
+| 有 | 有 | 走的是 AIGate 兜底路，in-place 没命中 |
+| 无 | 有 | 拦到了、票也抢到 ⇒ 卡在最终呈现 |
+| 无 | 无 | 拦到了但一步没往下走（被 stand down） |
+
+🔴 每条票据都带 `age`（文件年龄）。这两个是**持久文件**，上一轮留下的会一直在 ——
+只打「有/无」就是一个分辨力为零的判据，`prevKey=SBHomeScreenWindow` 刚用这招骗过一整轮。
+
+一版一件事：唯一的行为改动是「预热的位置」。坏了 `git revert` 回 v0.0.54。
+
 ### v0.0.54：真正的病灶 —— **我发 URL 的时候，自己的面板窗口还挂在屏幕上**
 
 一切都对上了。0.0.53 的真机日志里五次尝试，**先后顺序与结果 100% 相关，一个例外都没有**：
