@@ -1273,6 +1273,38 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事，坏了直接 `git revert` 到 v0.0.50。
 
+### v0.0.52：四种发法全无效 ⇒ 改问「系统认不认这个 scheme」（纯诊断）
+
+真机 0.0.51：「faircopy://panel 还是不行」。日志里 faircopy 四次**全部** `已打开`
+（`success=YES`），但下一次唤面板时 `prevKey=SBHomeScreenWindow` ⇒ **Faircopy 从没到前台**。
+微信同样回 `已打开` 却真的起来了 ⇒ `openURL` 的 completion **也不能当「打开了」用**
+（和敏感入口那个 YES 同性质，第三层假阳性）。
+
+已排除的四种发法（全部失败）：
+
+| 版本 | 探测 | 公开 openURL | 结果 |
+|---|---|---|---|
+| 0.0.48 | 跳过 | 发 | 打不开 |
+| 0.0.49 | 主线程 | 发 | 打不开 |
+| 0.0.50 | 后台 | 信返回值 ⇒ 跳过 | 打不开 |
+| 0.0.51 | 后台 | 无条件发 | 打不开 |
+
+四种组合都无效 ⇒ 瓶颈很可能**不在我们怎么发**，而在「系统里有没有 App 认领
+`faircopy://`」。这个量从头到尾没打过，是这条链上唯一的空白。
+
+⇒ v0.0.52 **不改任何行为**，只加只读查询：后台调
+`LSApplicationWorkspace -applicationsForOpeningURL:`，打印认领该 URL 的 App bundleId。
+
+```
+[diag] 认领 faircopy://panel ⇒ (空) 没有 App 认领这个 scheme   ← 若是这行，问题不在 QuickPanel
+[diag] 认领 faircopy://panel ⇒ 1 个：com.xxx.faircopy          ← 若认领正常，问题在激活/展示层
+```
+
+判读：**空** ⇒ 无论怎么 openURL 都不可能打开（去查 App 是否安装 / scheme 是否注册）；
+**有认领** ⇒ 才轮到查为什么激活不生效。查询本身不 openURL、不拿返回值做判断。
+
+一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：

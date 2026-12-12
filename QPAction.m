@@ -39,6 +39,9 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 ///    `UIApplication -openURL:options:completionHandler:` 对它们一律回 success=NO，
 ///    界面上就是「点了没反应」（completionHandler 里没有任何 UI）。
 - (BOOL)openSensitiveURL:(NSURL *)url withOptions:(NSDictionary *)options;
+/// 只读诊断用：问 LaunchServices「谁认领这个 URL」。返回 App proxy 数组。
+/// 🔴 只声明、只在 respondsToSelector 通过后调，签名按 community 通用形状 `@@:@`。
+- (NSArray *)applicationsForOpeningURL:(NSURL *)url;
 @end
 
 // 🔴 锁屏方法的归属（核对过 theos 官方头文件 + Perseus / PassBy / Clauditis / FaceDown 的实现）：
@@ -118,6 +121,51 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return ok;
 }
 
+/// 只读诊断：问 LaunchServices「到底谁认领这个 URL scheme」。
+///
+/// 🔴🔴 为什么必须量这一条：faircopy://panel 已经用四种发法试过（跳过探测 / 主线程探测 /
+///    后台探测信返回值 / 后台探测不信返回值），openURL 每次都回 success=YES，但
+///    `prevKey=SBHomeScreenWindow` 证明 Faircopy 从没到前台。四个组合都无效 ⇒ 瓶颈很可能
+///    **不在我们怎么发**，而在「系统里有没有 App 认领这个 scheme」。
+///    这个量从头到尾没打过，是这条链上唯一的空白。
+/// ⚠️ 纯只读：不 openURL、不改状态、不拿返回值做任何判断；拿不到就只说拿不到。
+static void QPDiagURLHandler(NSString *value, NSURL *u, id ws) {
+    if (!ws || !u) return;
+    SEL sel = NSSelectorFromString(@"applicationsForOpeningURL:");
+    if (![ws respondsToSelector:sel]) {
+        QPLog(@"[diag] 认领 %@ ⇒ applicationsForOpeningURL 不可用（换一条诊断）", value);
+        return;
+    }
+    id ret = ((id (*)(id, SEL, id))objc_msgSend)(ws, sel, u);
+    if (![ret isKindOfClass:[NSArray class]]) {
+        QPLog(@"[diag] 认领 %@ ⇒ 返回的不是数组（%@）", value,
+              ret ? NSStringFromClass([ret class]) : @"nil");
+        return;
+    }
+    NSArray *apps = (NSArray *)ret;
+    if (apps.count == 0) {
+        // 🔴 这句是关键判据：没有任何 App 认领 ⇒ 后面怎么 openURL 都不可能打开。
+        QPLog(@"[diag] 认领 %@ ⇒ (空) 没有 App 认领这个 scheme", value);
+        return;
+    }
+    NSMutableArray *names = [NSMutableArray array];
+    for (id p in apps) {
+        // 只读 bundleIdentifier：先问 respondsToSelector，再发消息。
+        // 🔴 不用 valueForKey: —— KVC 对不认识的键会抛 NSUnknownKeyException，
+        //    在后台队列上没人接就是整进程崩，而这里只是拿个名字。
+        NSString *bid = nil;
+        SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
+        if ([p respondsToSelector:bidSel]) {
+            bid = ((id (*)(id, SEL))objc_msgSend)(p, bidSel);
+        }
+        // 不是字符串就当没拿到：`.length` 打在非字符串上同样会崩。
+        BOOL isStr = [bid isKindOfClass:[NSString class]] && [bid length] > 0;
+        [names addObject:isStr ? bid : (NSStringFromClass([p class]) ?: @"?")];
+    }
+    QPLog(@"[diag] 认领 %@ ⇒ %lu 个：%@", value, (unsigned long)apps.count,
+          [names componentsJoinedByString:@","]);
+}
+
 @implementation QPAction
 
 + (BOOL)needsConfirmForButton:(QPButton *)b {
@@ -188,6 +236,8 @@ static BOOL QPOpenApp(NSString *bundleID) {
                 // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
                 //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
                 QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+                // 只读诊断：先问「谁认领这个 scheme」，再照原路走。不改变任何行为。
+                QPDiagURLHandler(value, u, ws);
                 if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
                     BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
                     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
