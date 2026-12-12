@@ -270,17 +270,40 @@ static BOOL QPPresentedForSeq(int seq) {
     return gQPPresentedSeqOf[seq & (QP_SEQ_SLOTS - 1)] == seq;
 }
 
+/// 🔴🔴 v0.0.66：广播必须落在「这次尝试还活着」的时间窗内，超窗的一律不算。
+///
+/// 0.0.65 那份日志的**第 1 行**就是这条规则的证据：
+///     `[diag] 卡到屏幕 第 6 次尝试收到 Faircopy 广播 +2339818ms（累计 2 次）`
+/// —— 一次**迟到 39 分钟**的广播（上一个 SpringBoard 进程里留下的 `gQPTryT0`），
+/// 被算成「第 6 次尝试的卡，累计 2 次」。两个数都是假的：`+2339818ms` 没有意义，
+/// 「累计 2 次」看着就像**两张卡** —— 正是那种会让人往错方向查一整轮的假信号
+/// （跟 `[diag] decline` 那次同一个病：**标签条件不等于它量的事**）。
+///
+/// 窗口取 30s：兜底档 6s、探针最晚 8s，一次尝试 30s 后必然结束了；
+/// 而真机最慢的呈现也只到 4.5s，30s 足够宽，不会漏掉任何属于本次的广播。
+/// ⛔ 超窗时**不记账**（不写 `gQPPresentedSeqOf`、不动 `gQPPresentedSeen`）：
+///    留一个假「有卡」只会让闸门①在下次点击时读到别人的卡。但必须留一行痕迹，
+///    否则「广播来过」这件事就静默消失了（静音≠删探针）。
+static const double kQPBroadcastWindow = 30.0;
+
 /// 「真的有卡到屏幕」的权威信号。Darwin 广播，回调线程不确定 ⇒ 只置标志 + 记一行，
 /// 不碰任何 UI 对象（QPLog 内部自带互斥锁，任意线程安全）。
 static void QPFCPresentedCallback(CFNotificationCenterRef center, void *observer,
                                   CFStringRef name, const void *object,
                                   CFDictionaryRef userInfo) {
     if (gQPTryT0 <= 0) { return; }
+    double elapsed = CFAbsoluteTimeGetCurrent() - gQPTryT0;
+    if (elapsed > kQPBroadcastWindow) {
+        QPLog(@"[diag] 广播 迟到/外来：距上次尝试 %.0fs（>%.0fs 窗口）⇒ **不算**到第 %d 次头上"
+               "（这条不是我们的卡，别把它读成「两张卡」）",
+              elapsed, kQPBroadcastWindow, gQPTrySeq);
+        return;
+    }
     gQPPresentedAt = CFAbsoluteTimeGetCurrent();
     gQPPresentedSeen = gQPPresentedSeen + 1;
     gQPPresentedSeqOf[gQPTrySeq & (QP_SEQ_SLOTS - 1)] = gQPTrySeq;
-    QPLog(@"[diag] 卡到屏幕 第 %d 次尝试收到 Faircopy 广播 +%.0fms（累计 %d 次）",
-          gQPTrySeq, (gQPPresentedAt - gQPTryT0) * 1000.0, gQPPresentedSeen);
+    QPLog(@"[diag] 卡到屏幕 第 %d 次尝试收到 Faircopy 广播 +%.0fms（计数器 %d）",
+          gQPTrySeq, elapsed * 1000.0, gQPPresentedSeen);
 }
 
 static void QPInstallFCPresentedObserver(void) {
@@ -762,7 +785,9 @@ static NSString *QPDescribePresentedChain(UIViewController *root) {
 ///   真失败和「广播迟到」当场就能分开，不用再拿两份日志对时间。
 ///
 /// 病根是**提示语与判定不同源**（铁律 12）。这一行改过两次名字，是这条铁律最贵的例子。
-static void QPDiagNoCardYet(int seq, int round, double at) {
+///
+/// v0.0.66：`卡在不在屏幕上` 由调用方读好传进来（探针每轮已经读了一次，不重复扫场景）。
+static void QPDiagNoCardYet(int seq, int round, double at, BOOL onScreen, NSString *screenDesc) {
     UIWindow *key = nil;
     NSInteger scenes = 0, fg = 0;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
@@ -773,14 +798,10 @@ static void QPDiagNoCardYet(int seq, int round, double at) {
         fg++;
         for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
     }
-    // v0.0.65：同一行的第三段 —— 卡到底在不在屏幕上（跟「广播到没到」是两个量）。
-    NSString *why = nil, *observed = nil;
-    BOOL onScreen = QPCardOnScreenNow(&why, &observed);
     QPLog(@"[diag] 到 +%.1fs 还没收到广播（第 %d 次/第 %d 轮）｜卡在屏幕上=%d（%@）"
            "｜keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld"
            "｜⛔ 广播没到≠卡没出来，也≠Faircopy 拒绝",
-          at, seq, round + 1, onScreen ? 1 : 0,
-          onScreen ? (why ?: @"呈现链命中") : [NSString stringWithFormat:@"看到 %@", observed ?: @"无"],
+          at, seq, round + 1, onScreen ? 1 : 0, screenDesc ?: @"无",
           key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
           key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
           QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
@@ -795,19 +816,32 @@ static void QPDiagNoCardYet(int seq, int round, double at) {
 /// 现在两个量都印：`seq` 归哪次点击、`r%d` 是这条链的第几轮；
 /// 判断改用 `QPPresentedForSeq(seq)`（按次记账，见上面那组槽）。
 /// ⛔ 仍然不因新点击而中止旧链 —— 探针只读，量完更有价值。
+///
+/// 🔴🔴🔴 v0.0.66：每轮都打 `卡在屏幕上=` —— 这是**在真机上验证闸门②的办法**。
+///   0.0.65 真机 7 次点击：广播 +1083~1232ms，全在 6s 档之前 ⇒ 闸门②（`QPCardOnScreenNow`）
+///   **一次都没执行过**，`卡在屏幕上=` 一次都没打。也就是说「防两张卡」实际只剩闸门①，
+///   而闸门①的余量面对最慢 4.539s 只有 1.5s；类名条件要是写错，谁也不会知道。
+///   ⇒ 每轮顺手读一次呈现链：+1.2s 那一刻卡**几乎总在屏幕上**（0.0.64 已证），
+///     所以每一次点击都变成对闸门②的一次免费验证。
+///   ⇒ 特别要看的是 **`广播=0 而 卡在屏幕上=1`** 这种组合：它正是闸门②存在的理由
+///     （0.0.64 的第 3 次就是这样：+1.2s 卡已在屏上、广播 +4539ms 才到）。
 static void QPDiagFaircopyProbe(int seq, int round) {
     static const double delays[] = {1.2, 3.2, 8.0};
     if (round < 0 || round > 2) { return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         BOOL mine = QPPresentedForSeq(seq);
-        // v0.0.65：`广播` 与 `计数器` 分开写。0.0.64 日志里出现过
-        // `卡到屏幕=1 … 全局累计=0 次` 这种看着自相矛盾的行：那是**这一次有卡、
-        // 而计数器已经被后面那次点击清 0**（旧链晚醒）。现在把话说全，省一次疑惑。
-        QPLog(@"[diag] probe 第 %d 次 r%d +%.1fs 广播=%d（0＝这次到这一刻还没收到）"
+        NSString *cardWhy = nil, *cardSeen = nil;
+        BOOL onScreen = QPCardOnScreenNow(&cardWhy, &cardSeen);
+        NSString *screenDesc = onScreen ? (cardWhy ?: @"呈现链命中")
+                                        : [NSString stringWithFormat:@"看到 %@", cardSeen ?: @"无"];
+        // `广播` 与 `计数器` 分开写：0.0.64 日志里出现过 `广播=1 而计数器=0` 的行
+        // （旧链晚醒、计数器已被后面的点击清 0），看着自相矛盾。
+        QPLog(@"[diag] probe 第 %d 次 r%d +%.1fs 广播=%d｜卡在屏幕上=%d（%@）"
                "｜计数器=%d（每次点击清 0，可能归别的点击）",
-              seq, round, delays[round], mine ? 1 : 0, gQPPresentedSeen);
-        if (!mine) { QPDiagNoCardYet(seq, round, delays[round]); }
+              seq, round, delays[round], mine ? 1 : 0, onScreen ? 1 : 0, screenDesc,
+              gQPPresentedSeen);
+        if (!mine) { QPDiagNoCardYet(seq, round, delays[round], onScreen, screenDesc); }
         QPDiagFCPending(seq, round);
         QPDiagFCTrace(seq, round);
         QPDiagFaircopyProbe(seq, round + 1);
