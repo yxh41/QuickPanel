@@ -1,0 +1,27 @@
+#!/bin/sh
+# QuickPanel v0.0.56 —— 在 SpringBoard 起来之前，把 Faircopy 的决策 trace 打开。
+#
+# 🔴 为什么必须在这里做，不能在 QuickPanel 运行时做：
+#    Faircopy 的注入器（`WritingToolsInjector.m` 的 `FC_TraceLine`）对 `faircopy_debug`
+#    这个标记文件**每个进程只在启动时读一次**（`__fc_traceDecided`），原文注释写着
+#    "dropping or removing it while an app is already running changes nothing until
+#    that app is relaunched"。装完 deb 会 respring = SpringBoard 重启，这里正好赶上。
+#    放到运行时再 touch，只能对**下一次** respring 生效，白等一轮真机。
+#
+# 这个标记只让 Faircopy 往 /var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_panel.log
+# 追加「每做一次呈现决策一行」。不想留可以 rm 掉，下次 respring 就不再写。
+# Faircopy 没装（目标目录不存在）时什么都不做。
+set -u
+
+DIR=/var/mobile/Library/Preferences/wiki.qaq.ai.gate
+MARK="$DIR/faircopy_debug"
+
+if [ -d "$DIR" ]; then
+    : > "$MARK" 2>/dev/null || true
+    if [ -f "$MARK" ]; then
+        chown mobile:mobile "$MARK" 2>/dev/null || true
+        chmod 0644 "$MARK" 2>/dev/null || true
+    fi
+fi
+
+exit 0

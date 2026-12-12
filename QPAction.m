@@ -210,9 +210,166 @@ static void QPDiagWorkspaceMethods(void) {
 /// 🔴 超时兜底：窗口一直不消失也必须发，否则动作永久失效。两路都只发一次。
 static const int kQPWaitPanelGoneMaxAttempts = 40;   // 16ms × 40 ≈ 640ms
 
-// 前置声明：这两个都在本函数**下面**定义，而 block 里要调它们。
+/// Faircopy 现场探针（v0.0.56，**只读**，不改任何发送行为）。
+///
+/// 🔴 为什么把 v0.0.55 那套「读票据」整个换掉 —— 它两条读数**一条分辨力都没有**：
+///    · `faircopy_panel_claim.json`：读源码（`FC_TryClaimPanelTicket`，3.0.192）才知道，
+///      roothide 上它**先问 AIGate 网关** `http://127.0.0.1:5540/metrics?query=claim`，
+///      网关答了就把票放在内存里（`gFCPanelClaimViaGateway = YES`）**根本不建文件**。
+///      ⇒ 「claim 无」既可能是「没走到抢票」也可能是「走网关抢到了」。零分辨力。
+///    · `faircopy_panel_pending.json`：只有 AIGate 那条兜底路才写，且会被 AIGate 自己删。
+///      ⇒ 「无」同样两义。两个文件都只能当「有 = 确定」的单向证据。
+///    真机 0.0.55 日志恰好印证：六次尝试全是 `pending 无 + claim 无`，可用户说
+///    「偶尔面板有出来」—— 同一串读数既对应成功也对应失败，这就是判据本身坏了。
+///
+/// 这一版改成两样**真能分开**的量：
+///   ① **真值**：Faircopy 自己在「真的有一张卡到了屏幕上」时发一条 Darwin 广播
+///      `wiki.qaq.faircopy.presented`（源码 `FC_AnnouncePanelPresented`，只在呈现计数
+///      0→1 那一下发一次，任何路径都发）。⇒ 每次尝试的成败变成日志里的一个计数，
+///      不用再问用户「这次出来没」。
+///   ② **原因**：它自己的决策 trace `faircopy_panel.log`，每个闸门都留一行
+///      （`SpringBoard stands down, a card is already up elsewhere` /
+///        `stand down, this process already has a card up` /
+///        `stand down, the ticket belongs to another process` /
+///        `ticket won, presenting` / `presenter declined, nothing reached the screen`）。
+///      trace 由 `faircopy_debug` 标记控制，而该标记**每个进程只在启动时读一次**
+///      ⇒ 必须由 deb 的 `postinst` 在 SpringBoard 起来之前放好（见 layout/DEBIAN/postinst）。
+static NSString *const kQPFCDir     = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate";
+static NSString *const kQPFCTrace   = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_panel.log";
+static NSString *const kQPFCMarker  = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_debug";
+static NSString *const kQPFCPending = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_panel_pending.json";
+
+static CFAbsoluteTime gQPTryT0 = 0;          // 本次尝试起点（算耗时用）
+static double gQPTryUnix = 0;                // 本次尝试起点（Unix 秒，用来筛 trace 行）
+static int gQPTrySeq = 0;                     // 第几次尝试
+static volatile int gQPPresentedSeen = 0;     // 本次尝试收到几次「卡到屏幕」广播
+static volatile CFAbsoluteTime gQPPresentedAt = 0;
+static double gQPTraceLastEpoch = 0;          // 已经打过的 trace 行时间戳，避免重复打印
+
+/// 「真的有卡到屏幕」的权威信号。Darwin 广播，回调线程不确定 ⇒ 只置标志 + 记一行，
+/// 不碰任何 UI 对象（QPLog 内部自带互斥锁，任意线程安全）。
+static void QPFCPresentedCallback(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object,
+                                  CFDictionaryRef userInfo) {
+    if (gQPTryT0 <= 0) { return; }
+    gQPPresentedAt = CFAbsoluteTimeGetCurrent();
+    gQPPresentedSeen = gQPPresentedSeen + 1;
+    QPLog(@"[diag] 卡到屏幕 第 %d 次尝试收到 Faircopy 广播 +%.0fms（累计 %d 次）",
+          gQPTrySeq, (gQPPresentedAt - gQPTryT0) * 1000.0, gQPPresentedSeen);
+}
+
+static void QPInstallFCPresentedObserver(void) {
+    static BOOL done = NO;
+    if (done) { return; }
+    done = YES;
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                   NULL, QPFCPresentedCallback,
+                                   CFSTR("wiki.qaq.faircopy.presented"),
+                                   NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    QPLog(@"[diag] 广播 已观察 wiki.qaq.faircopy.presented（这一行出现＝探针装上了）");
+}
+
+static NSString *QPFCMarkerState(void) {
+    return [[NSFileManager defaultManager] fileExistsAtPath:kQPFCMarker] ? @"有" : @"无";
+}
+
+/// 标记文件缺失时补一个 —— 对**当前**进程无效（Faircopy 启动时已读过一次），
+/// 只保证下一次 SpringBoard 起来就带 trace。postinst 是为了让本次装完就生效。
+static void QPFCTouchMarker(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:kQPFCDir]) { return; }      // Faircopy 没装，什么都不动
+    if ([fm fileExistsAtPath:kQPFCMarker]) { return; }
+    if ([fm createFileAtPath:kQPFCMarker contents:[NSData data] attributes:nil]) {
+        QPLog(@"[diag] marker 已补建 faircopy_debug（最迟下一次 respring 起 trace 才生效）");
+    }
+}
+
+static void QPDiagFCPending(int round) {
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCPending error:NULL];
+    if (!attrs) {
+        QPLog(@"[diag] pending r%d ⇒ 无（两义：没走 AIGate 兜底路，或被 AIGate 自己删了）", round);
+        return;
+    }
+    NSDate *m = attrs[NSFileModificationDate];
+    double age = m ? ([[NSDate date] timeIntervalSince1970] - m.timeIntervalSince1970) : -1.0;
+    NSData *d = [NSData dataWithContentsOfFile:kQPFCPending];
+    NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+    if (![t isKindOfClass:[NSString class]]) { t = nil; }
+    if (t.length > 200) { t = [t substringToIndex:200]; }
+    QPLog(@"[diag] pending r%d ⇒ 有 %lu B age=%.1fs：%@", round, (unsigned long)d.length, age,
+          [(t ?: @"(非 UTF-8)") stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
+}
+
+/// 读 Faircopy 的决策 trace，只打「本次尝试之后写的、还没打过的那几行」。
+/// 🔴 行格式（`FC_TraceLine`）：`<epoch 秒> <pid> <bundle> <message>`。
+///    注意它是 Unix 秒（`timeIntervalSince1970`），不是 CFAbsoluteTime（ReferenceDate）
+///    —— 两个纪元差 978307200 秒，直接用 t0 比会把整段都筛掉（这条自己踩过）。
+static void QPDiagFCTrace(int round) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:kQPFCTrace error:NULL];
+    NSString *marker = QPFCMarkerState();
+    if (!attrs) {
+        QPLog(@"[diag] trace r%d ⇒ 无 faircopy_panel.log（marker=%@）", round, marker);
+        return;
+    }
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:kQPFCTrace];
+    if (!fh) { QPLog(@"[diag] trace r%d 打不开 size=%llu marker=%@", round, size, marker); return; }
+    unsigned long long back = (size > 65536ULL) ? 65536ULL : size;
+    NSData *d = nil;
+    @try {
+        [fh seekToFileOffset:size - back];
+        d = [fh readDataToEndOfFile];
+    } @catch (NSException *e) {
+        d = nil;
+    }
+    [fh closeFile];
+    NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+    if (![txt isKindOfClass:[NSString class]]) { txt = nil; }
+
+    NSMutableArray<NSString *> *hit = [NSMutableArray array];
+    for (NSString *raw in (txt ? [txt componentsSeparatedByString:@"\n"] : @[])) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length == 0) { continue; }
+        NSRange sp = [line rangeOfString:@" "];
+        if (sp.location == NSNotFound) { continue; }
+        double epoch = [[line substringToIndex:sp.location] doubleValue];
+        if (gQPTryUnix > 0 && epoch < gQPTryUnix - 2.0) { continue; }   // 只要本次尝试之后的
+        if (gQPTraceLastEpoch > 0 && epoch <= gQPTraceLastEpoch) { continue; }  // 上一轮已打过
+        [hit addObject:line];
+        if (hit.count > 40) { [hit removeObjectAtIndex:0]; }
+    }
+    if (hit.count > 0) {
+        NSString *last = hit.lastObject;
+        NSRange sp = [last rangeOfString:@" "];
+        if (sp.location != NSNotFound) {
+            gQPTraceLastEpoch = [[last substringToIndex:sp.location] doubleValue];
+        }
+    }
+    QPLog(@"[diag] trace r%d size=%llu marker=%@ 新增 %lu 行", round, size, marker,
+          (unsigned long)hit.count);
+    NSUInteger from = (hit.count > 6) ? hit.count - 6 : 0;
+    for (NSUInteger i = from; i < hit.count; i++) {
+        QPLog(@"[diag] trace r%d | %@", round, hit[i]);
+    }
+}
+
+static void QPDiagFaircopyProbe(int round) {
+    static const double delays[] = {1.2, 3.2, 8.0};
+    if (round < 0 || round > 2) { return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[diag] probe r%d +%.1fs 卡到屏幕累计=%d 次（0 次＝这次没出来）",
+              round, delays[round], gQPPresentedSeen);
+        QPDiagFCPending(round);
+        QPDiagFCTrace(round);
+        QPDiagFaircopyProbe(round + 1);
+    });
+}
+
+
+// 前置声明：`QPPreheatThenRetry` 在本函数**下面**定义，block 里要调它。
 // （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。）
-static void QPDiagFaircopyTickets(NSString *value, int round);
 static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0);
 
 static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
@@ -232,62 +389,26 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     QPLog(@"[timing] 公开入口发起 +%.0fms（面板窗口已消失=%d，等 %d 轮）",
           (CFAbsoluteTimeGetCurrent() - t0) * 1000.0,
           QPIsPanelWindowVisible() ? 0 : 1, attempt);
+    // 探针起算要在**发之前**：广播可能在 completion 之前就到（in-place 拦截是先弹面板、
+    // 再把 completion 丢到主队列），起算晚了会把这一枪自己的广播漏掉。
+    gQPTryT0 = t0;
+    gQPTryUnix = [[NSDate date] timeIntervalSince1970];
+    gQPTrySeq++;
+    gQPPresentedSeen = 0;
+    gQPPresentedAt = 0;
+    gQPTraceLastEpoch = 0;
+    QPInstallFCPresentedObserver();
+    QPFCTouchMarker();
+    QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
+          gQPTrySeq, QPFCMarkerState());
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
         QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,
               success ? @"已打开" : @"失败",
               (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
-        QPDiagFaircopyTickets(value, 0);
         if (!success) QPPreheatThenRetry(u, value, t0);
     }];
-}
-
-/// 只读诊断 v0.0.55：1.2s / 3.2s 各读一次 Faircopy 自己那两张票据文件，看它走到哪一步。
-///
-/// 🔴 为什么要读**它的**文件而不是再加日志：链子后半段全在 Faircopy 进程里
-///    （`WritingToolsInjector.m`），QuickPanel 这边加多少探针都看不到。
-///    而它自己有两个现成的判据文件：
-///      · `faircopy_panel_pending.json` —— AIGate 那条兜底路才写（in-place 拦截**不写**）
-///      · `faircopy_panel_claim.json`   —— 谁抢到「这张卡归我弹」的票（`bundle` / `pid` / `fg`）
-///    判读：
-///      · pending 有 + claim 有 ⇒ 走的是 AIGate 兜底路，in-place 拦截没命中
-///      · pending 无 + claim 有 ⇒ 拦截命中了，票也抢到了 ⇒ 卡在最终呈现
-///      · pending 无 + claim 无 ⇒ 拦截命中了但**一步都没往下走**（被 stand down）
-///    SpringBoard 里这个目录**读得到**（`FCDiagnostics.m` 自己就是这么说的：
-///    「the file is authoritative where it is really ours（SpringBoard, the app, the daemon）」）。
-///
-/// 🔴🔴🔴 **必须打文件年龄**：这两张票据是**持久文件**，上一轮尝试留下的会一直在。
-///    只打「有/无」就等于再造一个 `prevKey=SBHomeScreenWindow` 式的恒真判据
-///    （0.0.52 的血证：那个值在成功和失败时空值相同，分辨力为零，整条推理作废）。
-///    ⇒ 每条都带 `age`（秒）：只有 age 明显小于本次点击之后的等待时间才算「这一轮的」。
-/// 🔴 两次读的理由：AIGate 冷启动可能 1~3s，只读 1.2s 会把「还没写」误判成「不走兜底路」。
-static void QPDiagFaircopyTickets(NSString *value, int round) {
-    double delay = (round == 0) ? 1.2 : 2.0;   // 累计 1.2s / 3.2s
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSString *dir = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate";
-        if (![fm fileExistsAtPath:dir]) {
-            QPLog(@"[diag] 票据 目录不存在（该 App 不在这台机器上 / 或非本链） %@", value);
-            return;
-        }
-        double now = CFAbsoluteTimeGetCurrent();
-        for (NSString *name in @[@"faircopy_panel_pending.json", @"faircopy_panel_claim.json"]) {
-            NSString *path = [dir stringByAppendingPathComponent:name];
-            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
-            if (!attrs) { QPLog(@"[diag] 票据 r%d %@ ⇒ 无", round, name); continue; }
-            NSDate *m = attrs[NSFileModificationDate];
-            double age = m ? (now - m.timeIntervalSinceReferenceDate) : -1.0;
-            NSData *d = [NSData dataWithContentsOfFile:path];
-            NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-            if (![txt isKindOfClass:[NSString class]]) txt = nil;
-            if (txt.length > 220) txt = [txt substringToIndex:220];
-            QPLog(@"[diag] 票据 r%d %@ ⇒ %lu B age=%.1fs（<本次等待才算新）：%@",
-                  round, name, (unsigned long)d.length, age,
-                  [(txt ?: @"(非 UTF-8)") stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
-        }
-        QPLog(@"[diag] 票据 r%d 读完 %@", round, value);
-        if (round == 0) QPDiagFaircopyTickets(value, 1);
-    });
+    // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
+    QPDiagFaircopyProbe(0);
 }
 
 /// 公开入口**失败**时才走的回落：后台预热一次，再回主线程重发一发。

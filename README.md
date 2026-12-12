@@ -1305,6 +1305,56 @@ LaunchServices 冷启动，之后 37~38ms）。
 
 一版一件事（这一版是诊断，不改行为），坏了直接 `git revert` 到 v0.0.51。
 
+### v0.0.56：「偶尔有，不是次次有」—— 先拿到每次尝试的**成败真值**，再谈原因
+
+0.0.55 真机日志（最后一段 session，连续 6 次）全是这一串：
+
+```
+[timing] 公开入口发起 +207ms（面板窗口已消失=1，等 11 轮）
+[action] url faircopy://panel ⇒ 已打开 +207ms          ← 0ms
+[diag] 票据 r0 faircopy_panel_pending.json ⇒ 无
+[diag] 票据 r0 faircopy_panel_claim.json  ⇒ 无
+[diag] 票据 r1 … 同样两个「无」
+```
+
+而用户的判断是「**偶尔面板有出来，不是次次都有**」。
+
+#### 那两条读数一条分辨力都没有（又一次判据自欺）
+
+读 `yxh41/Faircopy` 源码（`WritingToolsInjector.m`，3.0.192 起）才知道：
+
+```objc
+static BOOL FC_TryClaimPanelTicket(void) {
+    NSDictionary *gateway = FC_GatewayPanelClaimSync(@"claim");   // ← 先问 AIGate 网关
+    if (gateway) { … gFCPanelClaimViaGateway = YES; return YES; } // ← 赢了，票在内存里
+    … open(path, O_CREAT|O_EXCL) …                                // ← 只有网关不通才建文件
+}
+```
+
+roothide 上 `AIGate` 的网关（`http://127.0.0.1:5540/metrics?query=claim`）一直在线
+⇒ **抢到票也不建 `faircopy_panel_claim.json`**。所以「claim 无」既可能是「没走到抢票」，
+也可能是「走网关抢到了」。`pending` 同样两义（只有 AIGate 那条兜底路才写，且会被它自己删）。
+
+⇒ 同一串读数既对应成功也对应失败。这就是判据本身坏了，不是数据不够。
+
+#### 换成两样真能分开的量
+
+| 用途 | 来源 | 为什么可信 |
+|---|---|---|
+| **成败真值** | Darwin 广播 `wiki.qaq.faircopy.presented` | 源码 `FC_AnnouncePanelPresented`，只在「呈现计数 0→1」那一刻发一次，**任何路径把卡送上屏幕都会发** |
+| **原因** | `faircopy_panel.log`（它自己的决策 trace） | 每个闸门各一行：`SpringBoard stands down…` / `stand down, this process already has a card up` / `stand down, the ticket belongs to another process` / `ticket won, presenting` / `presenter declined` |
+
+trace 由 `faircopy_debug` 标记控制，而该标记**每个进程只在启动时读一次**
+（源码原话：*dropping or removing it while an app is already running changes nothing
+until that app is relaunched*）⇒ 必须由 deb 的 `layout/DEBIAN/postinst` 在 SpringBoard
+起来之前放好。装完 respring 正好赶上。
+
+每次尝试现在都会打出：`第 N 次` + `marker` 状态 → 1.2s / 3.2s / 8.0s 三轮
+（`卡到屏幕累计=N 次` + `pending` + `trace 本次新增几行，逐行内容`）。
+
+🔴 这一版**不改任何发送行为**，只换量法。原因很简单：前六版都是「猜一个原因就去改」，
+而手上从来没有「这次到底成没成」的逐次真值 —— 所以每次只能靠用户一句「还是没出来」判胜负。
+
 ### v0.0.55：0.0.54 修对了顺序，但**前面那一枪预热会让人退让**
 
 0.0.54 真机日志证明「等窗口消失」确实生效了：
