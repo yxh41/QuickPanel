@@ -620,6 +620,61 @@ static void QPFCResetStaleEditingResponder(NSString *when) {
     QPLog(@"[url] %@：清掉 stale responder %@ ⇒ 让它回落到前台 key window", when, desc);
 }
 
+/// 把 Faircopy 的 `presenter declined` 拆成「界面上到底缺什么」——**只读**。
+///
+/// 🔴 那句 WTILog 是 `external trigger dropped 3.0.205: presenter declined`
+///    `(kw=%lu keyWindow=%d rootPresenting=%@)` —— 它只进 NSLog，**不进 trace**，
+///    所以从 trace 看不到。GO 的条件里 `keyWindow=0`（拿不到前台 key window）
+///    是最可能的一种：`FC_MakeStandaloneAnchor` 第一句就要 `FC_ForegroundKeyWindow()`，
+///    拿不到直接返回 nil ⇒ `presented` 一直是 NO ⇒ 就是 declined。
+///    ⇒ 在**判定发生之后**（+1.2s）把同样几个量在本地说一遍，成败对照就出来了。
+static NSString *QPDescribePresentedChain(UIViewController *root) {
+    if (!root) { return @"无 rootVC"; }
+    NSMutableArray<NSString *> *chain = [NSMutableArray array];
+    UIViewController *cur = root.presentedViewController;
+    for (int i = 0; cur && i < 3; i++) {
+        [chain addObject:NSStringFromClass([cur class])];
+        cur = cur.presentedViewController;
+    }
+    return chain.count ? [chain componentsJoinedByString:@"→"] : @"无";
+}
+
+static void QPDiagPresenterDecline(int round) {
+    UIWindow *key = nil;
+    NSInteger scenes = 0, fg = 0;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        scenes++;
+        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
+        fg++;
+        for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
+    }
+    QPLog(@"[diag] decline r%d keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld",
+          round, key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
+          key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
+          QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
+}
+
+static void QPDiagFaircopyProbe(int round) {
+    static const double delays[] = {1.2, 3.2, 8.0};
+    if (round < 0 || round > 2) { return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[diag] probe r%d +%.1fs 卡到屏幕累计=%d 次（0 次＝这次没出来）",
+              round, delays[round], gQPPresentedSeen);
+        if (gQPPresentedSeen == 0) { QPDiagPresenterDecline(round); }
+        QPDiagFCPending(round);
+        QPDiagFCTrace(round);
+        QPDiagFaircopyProbe(round + 1);
+    });
+}
+
+// 前置声明：`QPPreheatThenRetry` 在本函数**下面**定义，block 里要调它。
+// （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。
+//  v0.0.63 又踩了一次：拆 hook 时把这行连同中间那段一起删掉 ⇒ CI 三个 implicit declaration。）
+static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0);
+
 static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
                                        CFAbsoluteTime t0, int attempt) {
     if (QPIsPanelWindowVisible()) {
