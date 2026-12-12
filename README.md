@@ -1079,6 +1079,27 @@ keyWindow 还是我们正在收起的面板窗口，于是不亮界面。
 `QPRestorePanelPreviousKeyNow()` 提前还 key，其余 URL 保持 v0.0.43 路径。
 这是**一版一件事**（URL 时序分流），坏了直接 `git revert` 到 v0.0.43。
 
+### v0.0.45：Faircopy 两步都要做
+
+v0.0.44 真机日志：
+
+```
+[action] URL 动作先还 key（SpringBoard 内处理）
+[action] url faircopy://panel ⇒ 已打开
+[panel] 已收起                         ← 不是「不抢回 key」
+```
+
+先还 key 让 Faircopy 有机会亮起来，但 0.22s 的 hide 收尾又 `makeKeyWindow`
+把 key 抢回 —— 于是面板还是没留住。v0.0.43 是「先发后不抢」，v0.0.44 是
+「先还但仍抢」，两次各做对一半。
+
+⇒ v0.0.45 的 `faircopy://` 分支**同时**做两件事：
+
+1. `QPRestorePanelPreviousKeyNow()` —— 发 URL 前先还 key；
+2. `QPMarkURLActionPending()` —— 让 0.22s 的 hide 收尾跳过 `makeKeyWindow`。
+
+微信分支不变（先发、后不抢）。一版一件事，坏了直接 `git revert` 到 v0.0.44。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：

@@ -127,6 +127,11 @@ static BOOL QPOpenApp(NSString *bundleID) {
             //    openURL: 时读到的 keyWindow 还是我们正在收起的面板窗口。
             //    ⇒ 这类 URL 必须**先还 key、再发 URL**（微信那条反过来，先发再还）。
             QPLog(@"[action] URL 动作先还 key（SpringBoard 内处理）");
+            // 🔴🔴 还要让 hide 收尾别再抢回：否则 Faircopy 的窗口刚在 0.05~0.22s
+            //    之间亮起来，0.22s 又被我们的 makeKeyWindow 抢掉 ⇒ 看着就是没打开。
+            //    真机日志证据：v0.0.44 只有「先还 key」，收起仍打印「已收起」而非「不抢回 key」。
+            QPLog(@"[action] faircopy: 收起也不抢回 key");
+            QPMarkURLActionPending();
             QPRestorePanelPreviousKeyNow();
         } else {
             QPMarkURLActionPending();
