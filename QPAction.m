@@ -485,7 +485,8 @@ static const int kQPRetryTickCount = 4;
 
 // 前置声明：定义在本函数**下面**，而补发档要用它（v0.0.55 踩过这个坑：
 // 只把声明写在定义之后＝等于没声明，clang 报 implicit declaration）。
-static void QPFCResetStaleEditingResponder(const char *when);
+void QPFCProbeSymbols(void);
+static void QPFCResetStaleEditingResponder(NSString *when);
 
 static void QPCardRetryTick(int seq, int step) {
     if (step >= kQPRetryTickCount) { return; }
@@ -502,7 +503,7 @@ static void QPCardRetryTick(int seq, int step) {
         }
         // 每档补发前也清一次：这 1~30 秒里 UIKit 完全可能又问了一遍
         // `_responderForEditing`，把我们的窗口记回去。
-        QPFCResetStaleEditingResponder("补发广播前");
+        QPFCResetStaleEditingResponder(@"补发广播前");
         int rc = notify_post("wiki.qaq.faircopy.present");
         QPLog(@"[重试] 第 %d 档 要一次卡 ⇒ %@ +%.0fms（第 %d 次尝试）", step + 1,
               rc == 0 ? @"已投递" : [NSString stringWithFormat:@"失败 rc=%d", rc],
@@ -790,23 +791,30 @@ static void *QPFCSymbol(const char *name) {
     return NULL;
 }
 
-static void QPFCResetStaleEditingResponder(const char *when) {
-    if (!gQPFCLEProbed) {
-        gQPFCLEProbed = YES;
-        gQPFCGetLastEditing = (QPFCGetLastEditingFn)QPFCSymbol("FC_LastEditingResponder");
-        gQPFCSetLastEditing = (QPFCSetLastEditingFn)QPFCSymbol("FC_SetLastEditingResponder");
-        QPLog(@"[url] Faircopy 记录符号 读=%d 写=%d（0＝没找到，本版直接跳过）",
-              gQPFCGetLastEditing ? 1 : 0, gQPFCSetLastEditing ? 1 : 0);
-    }
+/// 预探符号。**在构造函数里调一次**（v0.0.62）：首次 `dlsym` + 逐镜像
+/// `dlopen(RTLD_NOLOAD)` 要 ~200ms（真机 0.0.61 首次点击 +384ms，之后 +190ms），
+/// 这点开销不该落在用户点击的那一下上。
+/// 幂等：构造函数时 Faircopy 若还没加载，首次发 URL 前会再探一次。
+void QPFCProbeSymbols(void) {
+    if (gQPFCLEProbed) { return; }
+    gQPFCLEProbed = YES;
+    gQPFCGetLastEditing = (QPFCGetLastEditingFn)QPFCSymbol("FC_LastEditingResponder");
+    gQPFCSetLastEditing = (QPFCSetLastEditingFn)QPFCSymbol("FC_SetLastEditingResponder");
+    QPLog(@"[url] Faircopy 记录符号 读=%d 写=%d（0＝没找到，本版直接跳过）",
+          gQPFCGetLastEditing ? 1 : 0, gQPFCSetLastEditing ? 1 : 0);
+}
+
+static void QPFCResetStaleEditingResponder(NSString *when) {
+    QPFCProbeSymbols();          // 构造函数没探到（Faircopy 晚加载）就这里补
     if (!gQPFCSetLastEditing) { return; }
     id cur = gQPFCGetLastEditing ? gQPFCGetLastEditing() : nil;
     if (QPResponderIsLiveTextHost(cur)) {
-        QPLog(@"[url] %s：记着的是活着的文本输入 %@，不动它", when,
+        QPLog(@"[url] %@：记着的是活着的文本输入 %@，不动它", when,
               NSStringFromClass(object_getClass(cur)));
         return;
     }
     if (!cur) {
-        QPLog(@"[url] %s：记着的本来就是 nil，无需清", when);
+        QPLog(@"[url] %@：记着的本来就是 nil，无需清", when);
         return;
     }
     NSString *desc = NSStringFromClass(object_getClass(cur));
@@ -816,7 +824,7 @@ static void QPFCResetStaleEditingResponder(const char *when) {
                 w ? NSStringFromClass(object_getClass(w)) : @"无", w.isHidden ? 1 : 0];
     }
     gQPFCSetLastEditing(nil);
-    QPLog(@"[url] %s：清掉 stale responder %@ ⇒ 让它回落到前台 key window", when, desc);
+    QPLog(@"[url] %@：清掉 stale responder %@ ⇒ 让它回落到前台 key window", when, desc);
 }
 
 static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
@@ -863,7 +871,7 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
               gQPTrySeq, QPFCMarkerState());
         // 本版唯一的行为改动：把「记着我们那个已 hidden 窗口」的陈旧 responder 清掉。
-        QPFCResetStaleEditingResponder("发 URL 前");
+        QPFCResetStaleEditingResponder(@"发 URL 前");
     }
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
         QPLog(@"[action] url %@ ⇒ %@ +%.0fms", value,

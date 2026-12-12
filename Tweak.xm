@@ -310,6 +310,7 @@ static BOOL QPStatusPullActive = NO;
         //    标记根本不存在，整个进程的 trace 全程关闭，那一轮 `新增 0 行` 零信息量。
         //    构造函数比任何一次呈现决策都早得多，这里补才稳（配置在设置 App 里时不碰）。
         QPEnsureFCTraceMarker();
+    QPFCProbeSymbols();          // 同上：符号探测别落在点击路径上
 
         QPConfig *cfg = [QPConfig shared];   // 载入配置并留下参数日志
         QPLogClassPresence();

@@ -27,6 +27,10 @@ void QPDismissKeyboard(void);
 ///    全程关闭，`新增 0 行` 零信息量，白跑一轮。
 ///    dylib 构造函数在本进程一装载就执行，远早于任何一次呈现决策 ⇒ 这里补才稳。
 void QPEnsureFCTraceMarker(void);
+/// 预探 Faircopy 导出的两个「最后编辑 responder」符号（v0.0.62）。
+/// 同样要在**构造函数**里调：首次 dlsym + 逐镜像 dlopen(RTLD_NOLOAD) 约 200ms，
+/// 落在用户点击那一下上能明显感觉到（0.0.61 真机首次 +384ms / 之后 +190ms）。
+void QPFCProbeSymbols(void);
 
 #ifdef __cplusplus
 }
