@@ -1,5 +1,4 @@
 #import "QPAction.h"
-#import "QPPanel.h"
 #import "QPShortcutCatalog.h"
 #import "QPShortcutRunner.h"
 #import <UIKit/UIKit.h>
@@ -7,7 +6,6 @@
 #import <objc/message.h>   // objc_msgSend 显式声明（C99 不再允许隐式函数声明）
 #import <unistd.h>
 #import <dlfcn.h>
-#import <ctype.h>
 
 // 🔴🔴 手电筒**不 import <AVFoundation/AVFoundation.h>**，也不链 AVFoundation。
 //    原因（CI 实测）：一旦 import 头文件，clang 的 auto-link 就会把 AVFoundation 整条
@@ -37,6 +35,10 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 @interface QPLSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
+/// 🔴 `prefs:` / `App-Prefs:` 这类**敏感 URL** 只能从这个入口打开。
+///    `UIApplication -openURL:options:completionHandler:` 对它们一律回 success=NO，
+///    界面上就是「点了没反应」（completionHandler 里没有任何 UI）。
+- (BOOL)openSensitiveURL:(NSURL *)url withOptions:(NSDictionary *)options;
 @end
 
 // 🔴 锁屏方法的归属（核对过 theos 官方头文件 + Perseus / PassBy / Clauditis / FaceDown 的实现）：
@@ -65,6 +67,18 @@ static void QPFailFeedback(void) {
         UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
         [fb notificationOccurred:UINotificationFeedbackTypeError];
     });
+}
+
+#pragma mark - 收键盘（不依赖视图树）
+
+void QPDismissKeyboard(void) {
+    // `to:nil` = 沿第一响应者链广播，不经过视图树。
+    // 🔴 这一句是「孤儿输入框」唯一的解药：那个输入框已经不在任何 window 里，
+    //    但仍然占着 firstResponder，键盘就会跟着它反复出现。
+    [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder)
+                                               to:nil
+                                             from:nil
+                                         forEvent:nil];
 }
 
 #pragma mark - 打开 App
@@ -104,88 +118,27 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return ok;
 }
 
-/// 把 Objective-C 类型编码里的数字/偏移去掉，只留类型字符：`v24@0:8@16` ⇒ `v@:@`。
-/// 🔴 发私有消息前必须先验形状（猜错参数 = SIGSEGV，`@try` 兜不住）。
-static NSString *QPCompressedTypeEncoding(Method m) {
-    if (!m) return nil;
-    const char *enc = method_getTypeEncoding(m);
-    if (!enc) return nil;
-    NSMutableString *out = [NSMutableString string];
-    for (const char *p = enc; *p; ++p) {
-        unsigned char c = (unsigned char)*p;
-        if (isdigit(c) || c == '+' || c == '-') continue;
-        [out appendFormat:@"%c", c];
-    }
-    return out;
-}
-
-/// SpringBoard 自己路由 URL 的私有入口。GitHub 上 `MakrSas/LineageQS` 用它开 `prefs:`，
-/// `HearseDev/3developer` 用它开 Filza/prefs —— 都比公开 `openURL:options:completionHandler:`
-/// 更接近「从桌面点开」的路径，适合 handler 住在 SpringBoard 内的 URL scheme。
-static BOOL QPOpenURLViaSpringBoardPrivate(NSURL *u) {
-    if (!u) return NO;
-    UIApplication *app = [UIApplication sharedApplication];
-    SEL sel = NSSelectorFromString(@"applicationOpenURL:");
-    Method m = class_getInstanceMethod([app class], sel);
-    NSString *shape = QPCompressedTypeEncoding(m);
-    if (![shape isEqualToString:@"v@:@"]) {
-        QPLog(@"[action] SpringBoard applicationOpenURL: 不可用（shape=%@）", shape ?: @"无方法");
-        return NO;
-    }
-    QPLog(@"[action] faircopy: SpringBoard 私有路由");
-
-    // 🔴 只读现场：只打印窗口**类名**，绝不读 description —— 对未知对象发 description
-    //    会遍历整棵视图树/摸锁，诊断件自己把 SpringBoard 卡死（真机踩过）。
-    //    这一行不改变任何行为：只回答「0.8s 后 Faircopy 窗口亮了没 / 键盘窗口在不在」，
-    //    这是 key 归属猜了三版以来唯一没量过的量。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        NSMutableArray *names = [NSMutableArray array];
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            [names addObject:NSStringFromClass([w class]) ?: @"?"];
-        }
-        QPLog(@"[action] faircopy 现场窗口: %@", [names componentsJoinedByString:@","]);
-    });
-
-    ((void (*)(id, SEL, id))objc_msgSend)(app, sel, u);
-    return YES;
-}
-
 @implementation QPAction
 
 + (BOOL)needsConfirmForButton:(QPButton *)b {
     return [[b.action lowercaseString] isEqualToString:@"respring"];
 }
 
++ (BOOL)canRunButton:(QPButton *)b {
+    NSString *action = [b.action lowercaseString] ?: @"";
+    NSString *value = b.value ?: @"";
+
+    if ([action isEqualToString:@"app"])      return value.length > 0;
+    if ([action isEqualToString:@"url"])      return [NSURL URLWithString:value] != nil;
+    // 快捷指令：有 ID 也算能跑（每次执行都拿 ID 反查当前名字，用户改名不用回来改配置）。
+    if ([action isEqualToString:@"shortcut"]) return value.length > 0 || b.shortcutID.length > 0;
+    // 其余（lock / flashlight / respring）不依赖值。
+    return YES;
+}
+
 + (void)performButtonDeferred:(QPButton *)b afterDismiss:(void (^)(void))dismiss {
-    // 先收起面板（0.22s 的收动画立刻开始），把同步 IPC 挪到动画期间，用户看不到等待。
+    // 先收起面板（0.2s 的收动画立刻开始），把同步 IPC 挪到动画期间，用户看不到等待。
     if (dismiss) dismiss();
-
-    // 🔴🔴 v0.0.43：不能再靠「把 URL 延到还 key 之后」避开抢焦点。
-    //    真机 A/B：回退前的旧 v0.0.43（URL 仍是 0.05s）能正常打开微信小程序；
-    //    v0.0.42 重开版延到 0.35s 后，微信那条 URL 会让 AppProtect.dylib 在 SpringBoard 里
-    //    SIGSEGV（SpringBoardUIServices → AppProtect → FrontBoard → objc_retain，地址 0x20），
-    //    人脸识别还没出现就崩了。⇒ 回到 0.05s 这条已知不崩的上下文。
-    //    faircopy://panel 的抢 key 改在 hide 收尾处理：URL 动作不把 key 抢回来。
-    if ([[b.action lowercaseString] isEqualToString:@"url"]) {
-        NSString *urlLower = [b.value lowercaseString] ?: @"";
-        if ([urlLower hasPrefix:@"faircopy://"]) {
-            // 🔴🔴 真机日志（v0.0.43）：`faircopy://panel ⇒ 已打开`，新路径也走了，
-            //    但 Faircopy 的面板没亮出来 —— 它的 handler 在 SpringBoard 进程里执行，
-            //    openURL: 时读到的 keyWindow 还是我们正在收起的面板窗口。
-            //    ⇒ 这类 URL 必须**先还 key、再发 URL**（微信那条反过来，先发再还）。
-            QPLog(@"[action] URL 动作先还 key（SpringBoard 内处理）");
-            // 🔴🔴 还要让 hide 收尾别再抢回：否则 Faircopy 的窗口刚在 0.05~0.22s
-            //    之间亮起来，0.22s 又被我们的 makeKeyWindow 抢掉 ⇒ 看着就是没打开。
-            //    真机日志证据：v0.0.44 只有「先还 key」，收起仍打印「已收起」而非「不抢回 key」。
-            QPLog(@"[action] faircopy: 收起也不抢回 key");
-            QPMarkURLActionPending();
-            QPRestorePanelPreviousKeyNow();
-        } else {
-            QPMarkURLActionPending();
-        }
-    }
-
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [QPAction performButton:b];
@@ -214,19 +167,20 @@ static BOOL QPOpenURLViaSpringBoardPrivate(NSURL *u) {
         NSURL *u = [NSURL URLWithString:value];
         if (!u) { QPLog(@"[action] url 失败：%@ 不是合法 URL", value); QPFailFeedback(); return NO; }
 
-        // 🔴🔴 v0.0.46：只给 faircopy:// 换一条路 —— SpringBoard 自己的 URL 路由器。
-        //    为什么不再调 key 时序：0.0.43/44/45 三版都在「谁拿着 key」上打转，
-        //    0.0.44 被真机推翻，0.0.45 尚无结论。公开 `openURL:options:` 从 SpringBoard
-        //    内部发出去要先经一层转发，读到的激活上下文未必是「从桌面点开」那一套；
-        //    `applicationOpenURL:` 是 SpringBoard 自己收 URL 的入口（GitHub 上
-        //    LineageQS / 3developer 打开 prefs: 都走它），更接近真实点击。
-        //    🔴 微信 **不进这条分支**：0.35s 那次改动让 AppProtect 在 SpringBoard 崩过，
-        //       URL 路由对微信必须保持 v0.0.43 那套已知不崩的上下文。
-        //    🔴 签名不匹配就回落公开 API（等价于 v0.0.45），不会更糟；shape 校验在
-        //       QPOpenURLViaSpringBoardPrivate 里，猜错参数会 SIGSEGV 且 @try 兜不住。
-        if ([[value lowercaseString] hasPrefix:@"faircopy://"] &&
-            QPOpenURLViaSpringBoardPrivate(u)) {
-            return YES;
+        // 🔴 面板跑在 **SpringBoard** 里，而 `prefs:` / `App-Prefs:` 这类是**敏感 URL**：
+        //    `UIApplication -openURL:options:completionHandler:` 对它们只会回 success=NO，
+        //    界面上就是「点了没反应」（completion 里没有任何 UI，只有一行日志）。
+        //    敏感入口优先、公开入口回落 —— 两条都试过才算失败。
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsCls) {
+            // 🔴 必须用**有类型**的指针：向裸 `id` 发未声明选择器时，编译器按返回 `id` 处理，
+            //    `BOOL ok = [ws …]` 会变成指针转整数 —— 那是一行看着能过、行为靠运气的代码。
+            QPLSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+            if ([ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]) {
+                BOOL ok = [ws openSensitiveURL:u withOptions:@{}];
+                QPLog(@"[action] url %@ ⇒ 敏感入口 %@", value, ok ? @"已发出" : @"被拒");
+                if (ok) return YES;
+            }
         }
 
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {

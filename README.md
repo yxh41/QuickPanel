@@ -1136,6 +1136,37 @@ v0.0.44 真机日志：
 微信路径必须**同时回归**：0.35s 那次让 AppProtect 在 SpringBoard SIGSEGV，不能重演。
 一版一件事，坏了直接 `git revert` 到 v0.0.45。
 
+### v0.0.47：推翻前四版，全撤回到旧 0.0.43 那一套
+
+真机反馈：「**回退前的 0.0.43 除了首次打开有问题，之后的还行；回退后重搞的这么多反而不行**」。
+
+⇒ 归因确认：**方向从头就错了**。0.0.43/44/45/46 四版一直在「谁拿 key window」
+上打转（先发后不抢 / 先还 key / 两步都做 / 私有路由），全是被误导的尝试。
+真病灶在更早的 `54f80d0`「回退到 0.0.41」那一刀——它把旧 0.0.42/0.0.43
+**整个**撤销，连同两个当时就为解决这些症状做的能力一起砍掉：
+
+1. **`openSensitiveURL:withOptions:` 优先**（旧 `QPAction.m`）：SpringBoard 进程里，
+   公开 `openURL:options:completionHandler:` 对某些 URL 只回 `success=NO`，界面上就是
+   「点了没反应」。LaunchServices 敏感入口才发得出去。
+2. **`QPDismissKeyboard()`**（`sendAction:resignFirstResponder to:nil`）：设置页输入框
+   被 `reloadData` 移出视图树后成了**孤儿 firstResponder**，`endEditing:` 再也找不到它，
+   键盘被下一次任意触摸反复顶起来 ⇒「点面板任何地方都弹键盘」。旧版在
+   点格子 / hide 收尾 / 展开 / 设置页共 5 处调它。
+
+此外旧 0.0.43 还有 `hide` 看窗口实测 + 超时兜底（`finishHiding`）、
+`show` 前 `bringSubviewToFront:_panel.view` —— 治「状态布尔脱钩 ⇒ 面板收不起来 +
+清理全失效」和「残留层级盖住 ⇒ 点哪都没反应只弹键盘」。这些也一并恢复。
+
+实现：**5 个源文件整体回退到 commit `1dc3a48`**（QPAction.h/m、QPPanel.h/m、
+QPSettings.m），版本号单独升 0.0.47。回退前已核实：这 5 个文件之外两版完全一致、
+新增 key 符号无外部引用 ⇒ 不会破坏编译。判据把 key 四版的针翻成 **absent**、
+把恢复的两个能力翻成 **present**（旧包跑必红，有分辨力）。
+
+为什么"首次打开仍可能不行"：Faircopy 冷启动时 handler 未注册好，首次发 URL 没人接；
+App 热起来之后就能接 —— 这与 key window 无关，不再试图用时序去修首开。
+
+一版一件事，坏了直接 `git revert` 到 v0.0.46（那版留着 key 时序，可按需再取）。
+
 ## 诊断日志
 
 `/var/mobile/Library/QuickPanel/qp.log`，**只追加不截断**：
