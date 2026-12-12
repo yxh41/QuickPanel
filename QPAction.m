@@ -506,18 +506,77 @@ static void QPDiagFCTrace(int seq, int round) {
 ///  - 0.0.62 反而抓到梯子自己制造「两张卡」：主线程被呈现占住 ⇒ 1.8s 档实际 +3.3s 才跑，
 ///    那时第一张卡还没广播 ⇒ 闸门读到 0 ⇒ 又补一枪 ⇒ 第二张卡。**兜底动作不许落在
 ///    读数不可信的那个轮次上**（本文件第 10 条铁律）。
-///  ⇒ 现在只留一档 6s：真失败才兜一次，6s > 实测最慢 3.55s，撞不上。
-///  ⇒ 仍保留两道闸：`gQPTrySeq` 防串台、`gQPPresentedSeen>0` 有卡就不发。
+///  ⇒ 现在只留一档 6s：真失败才兜一次。
 /// 🔴 v0.0.63：四档改**一档 6s**。0.0.62 真机抓到梯子反过来制造「两张卡」的完整链条：
 ///    ① 主线程被 Faircopy 的呈现占住（`systemLayoutSizeFitting` + SwiftUI 建视图）
 ///       ⇒ 我们 1.8s 那一档实际到 **+3344ms** 才跑；
 ///    ② 那一刻第一次呈现**已经在进行**，但「卡到屏幕」广播 200ms 后才到（+3550ms）；
 ///    ③ 闸门看的是广播计数 ⇒ 读到的还是 0 ⇒ 又补一枪 ⇒ 第二张卡（累计 2 次）。
-///    ⇒ 根因（stale responder）既然已经修好，第一枪的落点是 +1.0~1.2s（慢时 3.5s），
-///      梯子只剩一个职责：**真失败时兜一次**。那就只留一档，且必须晚到撞不上：
-///      6s > 实测最慢 3.55s，留 2.4s 余量。
+///    ⇒ 只留一档、且晚到撞不上。
+///
+/// 🔴🔴🔴 **v0.0.65：这里原来那句「6s > 实测最慢 3.55s，留 2.4s 余量」是错的，别再用它当依据。**
+///    v0.0.64 真机（6 次点击）实测广播落点：+1081 / +1068 / +1071 / +1501 / +1775 / **+4539** ms。
+///    最慢已经不是 3.55s 而是 **4.54s**，6s 只剩 ~1.5s 余量 —— 而广播的延迟**跟呈现无关**
+///    （下一段的实测证明：卡早在 +1.2s 就在屏幕上，广播照拖到 4.5s）。
+///    ⇒ 结论不是「把秒数加大」（加大只是把赌注往后挪），而是**换判据**：
+///      广播只是「通知」，卡在不在屏幕上是可以直接读出来的（见 QPCardOnScreenNow）。
+///      现在两档闸门：① `gQPTrySeq` 防串台；② **广播已到 或 呈现链已在呈现** ⇒ 不补。
+///      这样即使广播拖到 10s 也不会补出第二张卡。
 static const double kQPRetryTicks[] = {6.0};
 static const int kQPRetryTickCount = 1;
+
+/// 卡的**第二个**证据：直接看呈现链（v0.0.65，只读）。
+///
+/// 🔴🔴🔴 v0.0.64 真机第 3 次点击给出的证据（这条是这一版唯一的理由）：
+///      `[diag] 到 +1.2s 还没见到卡（第 3 次/第 1 轮）keyWindow=1(UIWindow)`
+///      `rootVC=WritingTools.FaircopyOverlayHostController`
+///      `rootPresenting=WritingTools.WritingToolController`
+///    ⇒ **+1.2s 那一刻卡已经在屏幕上**（Faircopy 的 overlay 宿主正在呈现它的
+///      WritingToolController），而「卡到屏幕」那条 Darwin 广播拖到 **+4539ms** 才到。
+///      第 4 次同理：+1.2s 已在呈现，广播 +1501ms。
+///    ⇒ 广播的延迟是 notify 的事，跟「卡有没有出来」不是同一件事。只认广播的闸门，
+///      在广播拖长时就会**对着已经出现的卡再补一枪**（＝0.0.62 那两张卡的同一个病灶）。
+///
+/// 判定（只认能直接读到的形状，宁可漏判也不误判）：
+///   前台 Active 场景里 `isKeyWindow` 的窗口，其 `rootViewController` **类名含 Faircopy**
+///   且 `presentedViewController != nil` ⇒ 卡在屏幕上。
+/// ⛔ 为什么必须带类名条件：主屏窗口的 rootVC 也可能有 presented（文件夹、切换器等），
+///    漏掉类名条件就会把「主屏正常状态」读成「卡已出来」⇒ 该补的时候不补（更坏的错）。
+/// ⛔ 为什么用类名而不是某个具体 controller 类对象：Faircopy 的类是 Swift 名字
+///    （`WritingTools.*`），我们不 import 它；类名不匹配时本函数恒 NO ⇒ 自动退化成
+///    「只认广播」＝今天的行为，属于安全降级，不是静默失效（`observed` 会把看到的类名带出来）。
+/// `why` 回填「凭什么判的」，让日志里那句「停」有依据，不用再猜。
+static BOOL QPCardOnScreenNow(NSString **why, NSString **observed) {
+    if (why) { *why = nil; }
+    if (observed) { *observed = nil; }
+    NSMutableArray<NSString *> *seen = [NSMutableArray array];
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
+        for (UIWindow *w in ws.windows) {
+            if (!w.isKeyWindow) { continue; }
+            UIViewController *root = w.rootViewController;
+            if (!root) { continue; }
+            NSString *rootName = NSStringFromClass([root class]);
+            UIViewController *presented = root.presentedViewController;
+            [seen addObject:[NSString stringWithFormat:@"%@%@", rootName,
+                             presented ? [NSString stringWithFormat:@"→%@",
+                                          NSStringFromClass([presented class])] : @"（无 presented）"]];
+            if ([rootName containsString:@"Faircopy"] && presented) {
+                if (why) {
+                    *why = [NSString stringWithFormat:@"keyWindow=%@ rootVC=%@ 正在呈现 %@",
+                            NSStringFromClass([w class]), rootName,
+                            NSStringFromClass([presented class])];
+                }
+                if (observed) { *observed = [seen componentsJoinedByString:@"｜"]; }
+                return YES;
+            }
+        }
+    }
+    if (observed) { *observed = seen.count ? [seen componentsJoinedByString:@"｜"] : @"无前台 keyWindow"; }
+    return NO;
+}
 
 // 前置声明：定义在本函数**下面**，而补发档要用它（v0.0.55 踩过这个坑：
 // 只把声明写在定义之后＝等于没声明，clang 报 implicit declaration）。
@@ -533,10 +592,24 @@ static void QPCardRetryTick(int seq, int step) {
             QPLog(@"[重试] 第 %d 档 放弃：已经是第 %d 次尝试了", step + 1, gQPTrySeq);
             return;
         }
-        if (gQPPresentedSeen > 0) {
-            QPLog(@"[重试] 第 %d 档 停：已经有卡到屏幕了（不用再要）", step + 1);
+        // 闸门①：这一枪自己的广播到了。用按次记账，不看全局计数器
+        // （全局那个每次新点击会被清 0，别的点击的卡也算不到这次头上）。
+        if (QPPresentedForSeq(seq)) {
+            QPLog(@"[重试] 第 %d 档 停：第 %d 次已经收到「卡到屏幕」广播（不用再要）",
+                  step + 1, seq);
             return;
         }
+        // 闸门②（v0.0.65 新增）：广播没到，但**卡已经在屏幕上**。
+        // 🔴 这条不能省：0.0.64 实测广播最慢 +4539ms，而那一刻卡早在 +1.2s 就在呈现了。
+        //    只认广播 ⇒ 广播一拖长就对着已有的卡再补一枪 ⇒ 又是两张卡。
+        NSString *why = nil, *observed = nil;
+        if (QPCardOnScreenNow(&why, &observed)) {
+            QPLog(@"[重试] 第 %d 档 停：广播没到，但卡已经在屏幕上（%@）⇒ 再补就是两张卡",
+                  step + 1, why ?: @"呈现链命中");
+            return;
+        }
+        QPLog(@"[重试] 第 %d 档 确认：没有广播、呈现链也没命中（看到的 %@）⇒ 才补这一枪",
+              step + 1, observed ?: @"无");
         // 每档补发前也清一次：这 1~30 秒里 UIKit 完全可能又问了一遍
         // `_responderForEditing`，把我们的窗口记回去。
         QPFCResetStaleEditingResponder(@"补发广播前");
@@ -675,17 +748,20 @@ static NSString *QPDescribePresentedChain(UIViewController *root) {
 }
 
 /// 🔴🔴🔴 v0.0.64 改名（原名 `QPDiagPresenterDecline`，日志前缀 `[diag] decline`）。
+/// 🔴 v0.0.65 再改一次措辞：`还没见到卡` → **`还没收到广播`**。
 ///
 /// 0.0.63 真机给出了这条探针**说谎**的活证据：第 3 次点击在 +1.2s 打了
 ///     `[diag] decline r0 keyWindow=1(SBHomeScreenWindow) rootVC=SBHomeScreenViewController rootPresenting=无`
-/// 而**同一次点击在 +4127ms 收到了 `presented` 广播**（成功了）。也就是说它量到的
-/// 「score==0」只等于「**我这一刻还没看到广播**」，跟 Faircopy 到底拒绝没拒绝毫无关系。
-/// 名字叫 decline ⇒ 下次真失败时我会把它当成 Faircopy 的判决，往错的方向查一轮。
-/// ⇒ 病根是**提示语与判定不同源**（铁律 12）：判据是「**第 seq 次**到这一刻还没见到卡」，
-///   标签只能这么写。名字、日志、含义三者对齐。
+/// 而**同一次点击在 +4127ms 收到了 `presented` 广播**（成功了）。
+/// 0.0.64 改名后仍不够准确——0.0.64 那份日志里同一行变成
+///     `还没见到卡（第 3 次/第 1 轮）… rootVC=WritingTools.FaircopyOverlayHostController
+///      rootPresenting=WritingTools.WritingToolController`
+/// 也就是**卡明明已经在屏幕上呈现了**，只是广播 +4539ms 才到。
+/// ⇒ 改名成 `还没见到卡` 依然是错的：它量的从来不是「卡在不在」，而是「广播到没到」。
+/// ⇒ 现在这句只写「还没收到广播」，并且**顺手把呈现链读一遍**（`QPCardOnScreenNow`），
+///   真失败和「广播迟到」当场就能分开，不用再拿两份日志对时间。
 ///
-/// 保留的价值：那几个字段（keyWindow / rootVC / rootPresenting / 场景）仍然是
-/// 「真失败」时最有用的现场 —— 它们现在就打，只是不许再自称 decline。
+/// 病根是**提示语与判定不同源**（铁律 12）。这一行改过两次名字，是这条铁律最贵的例子。
 static void QPDiagNoCardYet(int seq, int round, double at) {
     UIWindow *key = nil;
     NSInteger scenes = 0, fg = 0;
@@ -697,9 +773,14 @@ static void QPDiagNoCardYet(int seq, int round, double at) {
         fg++;
         for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
     }
-    QPLog(@"[diag] 到 +%.1fs 还没见到卡（第 %d 次/第 %d 轮）keyWindow=%d(%@) rootVC=%@ "
-           "rootPresenting=%@ 场景=%ld/fg=%ld｜⛔ 这不等于 Faircopy 拒绝，只看后面有没有「收到广播」",
-          at, seq, round + 1,
+    // v0.0.65：同一行的第三段 —— 卡到底在不在屏幕上（跟「广播到没到」是两个量）。
+    NSString *why = nil, *observed = nil;
+    BOOL onScreen = QPCardOnScreenNow(&why, &observed);
+    QPLog(@"[diag] 到 +%.1fs 还没收到广播（第 %d 次/第 %d 轮）｜卡在屏幕上=%d（%@）"
+           "｜keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld"
+           "｜⛔ 广播没到≠卡没出来，也≠Faircopy 拒绝",
+          at, seq, round + 1, onScreen ? 1 : 0,
+          onScreen ? (why ?: @"呈现链命中") : [NSString stringWithFormat:@"看到 %@", observed ?: @"无"],
           key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
           key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
           QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
@@ -720,8 +801,11 @@ static void QPDiagFaircopyProbe(int seq, int round) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         BOOL mine = QPPresentedForSeq(seq);
-        QPLog(@"[diag] probe 第 %d 次 r%d +%.1fs 卡到屏幕=%d（0＝这一刻这次还没见到；"
-               "全局累计=%d 次，含别的点击）",
+        // v0.0.65：`广播` 与 `计数器` 分开写。0.0.64 日志里出现过
+        // `卡到屏幕=1 … 全局累计=0 次` 这种看着自相矛盾的行：那是**这一次有卡、
+        // 而计数器已经被后面那次点击清 0**（旧链晚醒）。现在把话说全，省一次疑惑。
+        QPLog(@"[diag] probe 第 %d 次 r%d +%.1fs 广播=%d（0＝这次到这一刻还没收到）"
+               "｜计数器=%d（每次点击清 0，可能归别的点击）",
               seq, round, delays[round], mine ? 1 : 0, gQPPresentedSeen);
         if (!mine) { QPDiagNoCardYet(seq, round, delays[round]); }
         QPDiagFCPending(seq, round);
