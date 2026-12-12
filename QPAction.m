@@ -55,7 +55,7 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 //    ——为了编过 0.0.59 的探针。**那是错的**：category 声明只是让编译器闭嘴，
 //    运行时 `-[UIView parentViewController]` 在不在完全没有保证，而 0.0.59 真机
 //    连着三次「点一下 → 安全模式」正是死在这类「编得过但选择器可能不存在」的读法上。
-//    ⇒ 要问「父控制器是谁」，走公开的 `nextResponder` 链（见 QPNearestViewController）。
+//    ⇒ 要问「父控制器是谁」，走公开的 `nextResponder` 链，别声明私有属性。
 @interface QPSpringBoardApp : NSObject
 - (void)_simulateLockButtonPress;
 @end
@@ -318,8 +318,8 @@ static void QPFCTouchMarker(void) {
 
 void QPEnsureFCTraceMarker(void) {
     QPFCTouchMarker();
-    QPLog(@"[diag] marker 构造函数检查 ⇒ faircopy_debug=%s（有＝本进程 trace 会写）",
-          [QPFCMarkerState() UTF8String]);
+    QPLog(@"[diag] marker 构造函数检查 ⇒ faircopy_debug=%@（有＝本进程 trace 会写）",
+          QPFCMarkerState());
 }
 
 /// 一次性环境读数（v0.0.57，只读）：这三个量能直接分开「根本没拦到」和「拦到了但被丢掉」。
@@ -458,30 +458,31 @@ static void QPDiagFCTrace(int round) {
     }
 }
 
-/// 卡到屏幕的重试梯（v0.0.58）。
+/// 卡到屏幕的兜底重试（v0.0.58 引入，v0.0.63 砍成一档）。
 ///
-/// 🔴 真机 0.0.57 数据把病根钉死了：闸门全过、票也抢到，死在**最后一步**。
-///    trace 每次都是这四行，只有最后一行两态：
-///      `trigger kw=0 mode= deferred=0 sb=1`
-///      `trigger kw=0 mode= deferred=1 sb=1`
-///      `ticket won, presenting`
-///      `presenter declined, nothing reached the screen`   ← 13 次里 9 次
-///      `presented count=1`                                ← 13 次里 4 次
-///    源码对应 `Presenter+Open.swift` 的 `presentCenteredCard`：最后
-///    `guard let context else { return false }` —— `buildContext` 返回 nil
-///    （`Presenter+Context.swift` 里五道 guard：superview / parentViewController /
-///      TextProxy / isEligibleForWritingTool）。这一层在 SpringBoard 的
-///      主屏窗口里**时好时坏**，而它不是我们这边任何参数能改的。
-///    ⇒ 与其继续猜，不如用**我们自己能观测的真值**闭环：拿到「卡到屏幕」广播就停，
-///      没拿到就再要一次。
-///
-/// 🔴 为什么这确实是「修」而不是「凑合」：0.0.57 只补一次，8 次补发里救回 3 次；
-///    按这个数据一档 1.6s、共 4 档，命中率 ≈ 1-(0.46)^5 ≈ 98%。
-/// 🔴 为什么第一档是 1.8s：SpringBoard 那一支固定延 0.8s 再判定，真机上「成功」
-///    的广播在 +1.17s 到齐。1.8s 才发第一枪 ⇒ 不会和第一次自己的呈现撞成两张卡。
-/// 🔴 防串台：每档都核对 `gQPTrySeq`，用户又点了一次就立刻放弃旧梯子。
-static const double kQPRetryTicks[] = {1.8, 3.4, 5.0, 6.6};
-static const int kQPRetryTickCount = 4;
+/// 沿革必须留着，否则下次又会有人把它加回去：
+///  - 0.0.57 真机 13 次尝试，trace 每次都是「闸门全过 → `ticket won, presenting` →
+///    `presenter declined`（9 次）/ `presented count=1`（4 次）」。
+///  - 0.0.58 于是按「每档独立命中」估了一个四档 ≈98% —— **估错了**。0.0.58 真机
+///    5 次尝试实测：第 1 档（1.8s）0/5 全败、第 2 档（~5.4s）3/5，整体 3/5=60%。
+///    1.8s 档全败不是概率问题，是**时间依赖**：见下面 QPFCResetStaleEditingResponder
+///    那段注释（Faircopy 记着的宿主 responder 还没被 UIKit 换成别人）。
+///  - 0.0.61 把真病根修掉后，第一枪 +1.0~1.2s 就出卡（慢时 3.55s），梯子再没用到。
+///  - 0.0.62 反而抓到梯子自己制造「两张卡」：主线程被呈现占住 ⇒ 1.8s 档实际 +3.3s 才跑，
+///    那时第一张卡还没广播 ⇒ 闸门读到 0 ⇒ 又补一枪 ⇒ 第二张卡。**兜底动作不许落在
+///    读数不可信的那个轮次上**（本文件第 10 条铁律）。
+///  ⇒ 现在只留一档 6s：真失败才兜一次，6s > 实测最慢 3.55s，撞不上。
+///  ⇒ 仍保留两道闸：`gQPTrySeq` 防串台、`gQPPresentedSeen>0` 有卡就不发。
+/// 🔴 v0.0.63：四档改**一档 6s**。0.0.62 真机抓到梯子反过来制造「两张卡」的完整链条：
+///    ① 主线程被 Faircopy 的呈现占住（`systemLayoutSizeFitting` + SwiftUI 建视图）
+///       ⇒ 我们 1.8s 那一档实际到 **+3344ms** 才跑；
+///    ② 那一刻第一次呈现**已经在进行**，但「卡到屏幕」广播 200ms 后才到（+3550ms）；
+///    ③ 闸门看的是广播计数 ⇒ 读到的还是 0 ⇒ 又补一枪 ⇒ 第二张卡（累计 2 次）。
+///    ⇒ 根因（stale responder）既然已经修好，第一枪的落点是 +1.0~1.2s（慢时 3.5s），
+///      梯子只剩一个职责：**真失败时兜一次**。那就只留一档，且必须晚到撞不上：
+///      6s > 实测最慢 3.55s，留 2.4s 余量。
+static const double kQPRetryTicks[] = {6.0};
+static const int kQPRetryTickCount = 1;
 
 // 前置声明：定义在本函数**下面**，而补发档要用它（v0.0.55 踩过这个坑：
 // 只把声明写在定义之后＝等于没声明，clang 报 implicit declaration）。
@@ -512,218 +513,10 @@ static void QPCardRetryTick(int seq, int step) {
     });
 }
 
-/// 把 Faircopy 的 `presenter declined` 拆成**具体哪一道**（v0.0.59，纯只读）。
-///
-/// 🔴🔴🔴 为什么必须换成这一招（这一轮最贵的一课）：
-///    0.0.57/0.0.58 我一直在读 Faircopy 的 `trace` 文件，而它一共只有四行，
-///    最后一行是 `presenter declined, nothing reached the screen` —— 这句话是
-///    **一个结论，不是原因**。读了它源码才知道：`presentCenteredCard` 里有
-///    **四类**完全不同的失败，全部落到这同一个 `return false`：
-///      ① `(responder as? UIView)?.parentViewController` 为 nil
-///      ② `buildContext` 为 nil（里面还有五道：superview / parentViewController /
-///         TextProxy(delegatingView:) / `_eligibleForWritingTool` / 选中非空）
-///      ③ `present(_:animated:)` 被 UIKit 静默丢掉（`didPresent == false`）
-///      ④ 前两道就算都过，injector 还会再试一次 `presentToolControllerStandalone:`
-///         （专门为「前台没有可编辑文本」做的合成锚点）—— 它也可能再失败一次
-///    ⇒ 从外面看，四种病一个症状。而 Faircopy 自己的细分原因**只写 NSLog 不写 trace**
-///      （`external card: own-window presentation…` / `host is presenting …`），
-///      所以「读 trace」这条路从一开始就只能拿到症状。
-///    ⇒ 不再复刻、不再猜：直接把它的**两个入口**钩住，在**调用发生的那一刻**把
-///      入参 responder 的五道 guard 输入全打出来，再打返回值。
-///      一次真机就能看出是 ①②③④ 里的哪一个。
-///
-/// ⛔ 本段**不改任何行为**：hook 只记日志，然后原样调原实现并原值返回。
-///    ⛔ 不许在这里做任何「顺手修一下」的动作（一版只改一处，判据才认得出来）。
-static BOOL gQPPresenterHooked = NO;
-static IMP gQPOrigPresenterExternal = NULL;
-static IMP gQPOrigPresenterStandalone = NULL;
-
-/// 公共 API 版：沿 responder 链找最近的 UIViewController。
-///
-/// 🔴 v0.0.60 换掉 v0.0.59 的 `[view parentViewController]`：那是个**私有**属性，
-///    我按自己的 category 声明编过了，但运行时它到底在不在只能赌 —— 而 0.0.59
-///    真机接连三次在「点一下」之后进安全模式（SpringBoard 崩），三次都发生在
-///    Faircopy 呈现卡的那一刻。**编得过 ≠ 选择器存在**，这是自己的铁律第 1 条。
-///    `nextResponder` 是公开 API，走的就是 UIKit 自己找父控制器的同一条链。
-static UIViewController *QPNearestViewController(UIResponder *r) {
-    UIResponder *cur = r;
-    for (int i = 0; cur && i < 64; i++) {
-        if ([cur isKindOfClass:[UIViewController class]]) { return (UIViewController *)cur; }
-        cur = [cur nextResponder];
-    }
-    return nil;
-}
-
-/// 只打**确定安全**的量：类名、superview、最近 VC、window、hidden、alpha，
-/// 加 UITextView/UITextField 的文本三件套。⛔ 不再向任意「声称自己是 UITextInput」
-/// 的对象发 `selectedTextRange`（协议称职不代表实现存在，同一类事故）。
-static NSString *QPDescribePresenterResponderSafe(UIResponder *r) {
-    if (!r) { return @"nil"; }
-    NSMutableString *s = [NSMutableString string];
-    [s appendFormat:@"类=%@ ", NSStringFromClass(object_getClass(r))];
-    if (![r isKindOfClass:[UIView class]]) {
-        [s appendString:@"（不是 UIView ⇒ buildContext 第一道 guard 就 nil）"];
-        return s;
-    }
-    UIView *v = (UIView *)r;
-    [s appendFormat:@"superview=%@ ",
-        v.superview ? NSStringFromClass(object_getClass(v.superview)) : @"无"];
-    UIViewController *vc = QPNearestViewController(r);
-    [s appendFormat:@"最近VC=%@ ", vc ? NSStringFromClass(object_getClass(vc)) : @"无"];
-    UIWindow *w = v.window;
-    [s appendFormat:@"window=%@", w ? NSStringFromClass(object_getClass(w)) : @"无"];
-    if (w) { [s appendFormat:@"(winHidden=%d)", w.isHidden ? 1 : 0]; }
-    [s appendFormat:@" hidden=%d alpha=%.2f ", v.isHidden ? 1 : 0, v.alpha];
-    if ([v isKindOfClass:[UITextView class]]) {
-        UITextView *tv = (UITextView *)v;
-        UITextRange *sr = tv.selectedTextRange;
-        [s appendFormat:@"UITextView editable=%d 可交互=%d 选中=%@ 字数=%lu tag=%ld",
-         tv.isEditable ? 1 : 0, tv.isUserInteractionEnabled ? 1 : 0, sr ? @"有" : @"无",
-         (unsigned long)tv.text.length, (long)tv.tag];
-    } else if ([v isKindOfClass:[UITextField class]]) {
-        UITextField *tf = (UITextField *)v;
-        UITextRange *sr = tf.selectedTextRange;
-        [s appendFormat:@"UITextField enabled=%d 可交互=%d 选中=%@ 字数=%lu",
-         tf.isEnabled ? 1 : 0, tf.isUserInteractionEnabled ? 1 : 0, sr ? @"有" : @"无",
-         (unsigned long)tf.text.length];
-    } else {
-        [s appendFormat:@"既非 UITextView 也非 UITextField ⇒ TextProxy 建不出来"];
-    }
-    return s;
-}
-
-static NSUInteger QPPresenterWindowCount(void) {
-    NSUInteger n = 0;
-    @try {                       // 自身兜底：这个数只是辅助信号，不值得为它崩进程
-        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            if (![sc isKindOfClass:[UIWindowScene class]]) { continue; }
-            n += ((UIWindowScene *)sc).windows.count;
-        }
-    } @catch (NSException *e) { return 0; }
-    return n;
-}
-
-/// 🔴 每个 hook 的第一句都是**纯常量日志**：只要函数被调用，这句一定落盘
-///    （`QPLog` 是 fopen+fputs+fclose，不缓冲）。v0.0.59 把入参描述当参数写在
-///    `QPLog(...)` 里 ⇒ 一旦描述那段崩了，连「进」都没有，看起来像「hook 没被调」。
-///    这类「诊断件把自己的证据吃掉」的写法，本文件第 5 条铁律已经点过名。
-static void QPHookEnter(NSString *tag, UIResponder *responder) {
-    QPLog(@"[hook] %@ 进", tag);          // 第一句：不碰任何对象，一定落盘
-    @try {
-        QPLog(@"[hook] %@ 入参 %@", tag, QPDescribePresenterResponderSafe(responder));
-    } @catch (NSException *e) {
-        QPLog(@"[hook] %@ 读入参抛异常：%@", tag, e.reason);
-    }
-}
-
-static BOOL QPPresenterRepExternal(id self, SEL _cmd, UIResponder *responder) {
-    QPHookEnter(@"外部入口", responder);
-    NSUInteger before = 0;
-    @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
-    BOOL ok = NO;
-    @try {
-        if (gQPOrigPresenterExternal) {
-            ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterExternal)(self, _cmd, responder);
-        }
-    } @catch (NSException *e) {
-        QPLog(@"[hook] 外部入口 原实现抛异常：%@", e.reason);
-    }
-    QPLog(@"[hook] 外部入口 出 ⇒ %@（窗口 %lu→%lu；没变多＝连 overlay 窗口都没建）",
-          ok ? @"YES 已交出去" : @"NO 被拒",
-          (unsigned long)before, (unsigned long)QPPresenterWindowCount());
-    return ok;
-}
-
-static BOOL QPPresenterRepStandalone(id self, SEL _cmd, UIResponder *responder) {
-    QPHookEnter(@"独立入口", responder);
-    NSUInteger before = 0;
-    @try { before = QPPresenterWindowCount(); } @catch (NSException *e) {}
-    BOOL ok = NO;
-    @try {
-        if (gQPOrigPresenterStandalone) {
-            ok = ((BOOL (*)(id, SEL, id))gQPOrigPresenterStandalone)(self, _cmd, responder);
-        }
-    } @catch (NSException *e) {
-        QPLog(@"[hook] 独立入口 原实现抛异常：%@", e.reason);
-    }
-    QPLog(@"[hook] 独立入口 出 ⇒ %@（窗口 %lu→%lu）",
-          ok ? @"YES 已交出去" : @"NO 被拒",
-          (unsigned long)before, (unsigned long)QPPresenterWindowCount());
-    return ok;
-}
-
-/// 装两个入口的 hook。**每次发 faircopy URL 前都调一次**（不是 dispatch_once）：
-/// Faircopy 的 Swift 类可能比我们的 ctor 晚注册，一次性装不上就永远装不上了。
-static void QPInstallPresenterEntryHooks(void) {
-    if (gQPPresenterHooked) { return; }
-    Class P = objc_getClass("WritingToolsPresenter");
-    if (!P) {
-        QPLog(@"[hook] presenter 入口 装不上：本进程没有 WritingToolsPresenter（Faircopy 没注入这里？）");
-        return;
-    }
-    Method m1 = class_getInstanceMethod(P, sel_registerName("presentToolControllerFromExternalSource:"));
-    Method m2 = class_getInstanceMethod(P, sel_registerName("presentToolControllerStandalone:"));
-    if (m1) { gQPOrigPresenterExternal = method_setImplementation(m1, (IMP)QPPresenterRepExternal); }
-    if (m2) { gQPOrigPresenterStandalone = method_setImplementation(m2, (IMP)QPPresenterRepStandalone); }
-    gQPPresenterHooked = (m1 != NULL);
-    QPLog(@"[hook] presenter 入口 装上 external=%d standalone=%d（只读，不改行为）",
-          m1 ? 1 : 0, m2 ? 1 : 0);
-}
-
-/// 复刻 Faircopy `presenter declined` 那条 WTILog 里的字段（v0.0.58，只读）。
-///
-/// 🔴 那句 WTILog 是 `external trigger dropped 3.0.205: presenter declined
-///    (kw=%lu keyWindow=%d rootPresenting=%@)` —— 它只进 NSLog，**不进 trace**，
-///    所以从 trace 看不到。GO 的条件里 `keyWindow=0`（拿不到前台 key window）
-///    是最可能的一种：`FC_MakeStandaloneAnchor` 第一句就要 `FC_ForegroundKeyWindow()`，
-///    拿不到直接返回 nil ⇒ `presented` 一直是 NO ⇒ 就是 declined。
-///    ⇒ 在**判定发生之后**（+1.2s）把同样几个量在本地说一遍，成败对照就出来了。
-static NSString *QPDescribePresentedChain(UIViewController *root) {
-    if (!root) { return @"无 rootVC"; }
-    NSMutableArray<NSString *> *chain = [NSMutableArray array];
-    UIViewController *cur = root.presentedViewController;
-    for (int i = 0; cur && i < 3; i++) {
-        [chain addObject:NSStringFromClass([cur class])];
-        cur = cur.presentedViewController;
-    }
-    return chain.count ? [chain componentsJoinedByString:@"→"] : @"无";
-}
-
-static void QPDiagPresenterDecline(int round) {
-    UIWindow *key = nil;
-    NSInteger scenes = 0, fg = 0;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        scenes++;
-        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
-        UIWindowScene *ws = (UIWindowScene *)scene;
-        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
-        fg++;
-        for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
-    }
-    QPLog(@"[diag] decline r%d keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld",
-          round, key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
-          key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
-          QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
-}
-
-static void QPDiagFaircopyProbe(int round) {
-    static const double delays[] = {1.2, 3.2, 8.0};
-    if (round < 0 || round > 2) { return; }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        QPLog(@"[diag] probe r%d +%.1fs 卡到屏幕累计=%d 次（0 次＝这次没出来）",
-              round, delays[round], gQPPresentedSeen);
-        if (gQPPresentedSeen == 0) { QPDiagPresenterDecline(round); }
-        QPDiagFCPending(round);
-        QPDiagFCTrace(round);
-        QPDiagFaircopyProbe(round + 1);
-    });
-}
-
-
-// 前置声明：`QPPreheatThenRetry` 在本函数**下面**定义，block 里要调它。
-// （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。）
-static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0);
+/// ⛔ 这里曾经挂过 Faircopy 两个 presenter 入口的 hook（v0.0.59~0.0.62，纯只读）。
+///    它一次就把病根量出来了（成败两次的入参同时落盘 ⇒ 见下面 QPFCResetStaleEditingResponder
+///    那段注释），任务完成即拆：**诊断脚手架不该长留在别人进程里**。
+///    哪天再要查，「hook 两个入口 + 第一句纯常量日志 + 逐项 @try」这个形状照抄即可。
 
 /// 清掉 Faircopy 记着的「最后编辑 responder」（v0.0.61，本版唯一的行为改动）。
 ///
@@ -865,7 +658,6 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         gQPTraceLastEpoch = 0;
         QPInstallFCPresentedObserver();
         QPEnsureFCTraceMarker();
-        QPInstallPresenterEntryHooks();   // 必须在发 URL 之前：拦截是同步发生的
         QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
         QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
         QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
