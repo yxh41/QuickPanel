@@ -255,6 +255,42 @@ static void QPFrostCell(UITableViewCell *cell) {
     }
 }
 
+#pragma mark - 行的字：唯一出口
+
+/// 🔴 这组函数是**唯一出口**：`cellForRowAtIndexPath:` 和就地刷新（stepper / 开关回调）
+///    都从这里取字。0.0.76 之前是两套 —— cellForRow 里写 format 串、回调里靠
+///    `reloadSection:` 重跑一遍 cellForRow。同一个量写来源 N 个，改一处另一处必漂。
+static NSString *QPTitleColumns(NSInteger n) {
+    return [NSString stringWithFormat:@"列数：%ld", (long)n];
+}
+static NSString *QPTitleMaxHeight(double pct) {
+    return [NSString stringWithFormat:@"最大高度：%.0f%%", pct];
+}
+static NSString *QPTitleSideColumns(NSInteger n) {
+    return [NSString stringWithFormat:@"侧边列数：%ld", (long)n];
+}
+static NSString *QPTitleLandscapeColumns(NSInteger n) {
+    return [NSString stringWithFormat:@"横屏列数：%ld", (long)n];
+}
+static NSString *QPTitlePopDuration(double v) {
+    return [NSString stringWithFormat:@"时长：%.2f s", v];
+}
+/// 就地执行那行的副标题：只有「这台系统有没有可用入口」两种形态（与开关本身无关）。
+static NSString *QPInPlaceDetail(void) {
+    return [QPShortcutRunner isAvailable] ? @"交给系统后台执行，界面不出现"
+                                          : @"这台系统没有可用入口，会先跳快捷指令 App";
+}
+/// 音量键唤出那行：没入口 / 开着 / 关着，三种形态互不重叠。
+static NSString *QPVolumeKeysDetail(BOOL on) {
+    if (![QPVolumeKeyTrigger isInstalled]) return @"这台系统没有可用入口（关掉吧，按了也不会生效）";
+    return on ? @"音量上 ⇒ 右侧，音量下 ⇒ 左侧；再按一次收起"
+              : @"默认关：音量键仍然是系统的音量键";
+}
+/// 「音量键同时调音量」那行：靠上上行的开关才有效，关掉时副标题要指回去。
+static NSString *QPKeepsVolumeDetail(BOOL keysOn) {
+    return keysOn ? @"关 = 音量键只当触发器，不出音量 HUD" : @"先打开上面那一行";
+}
+
 /// v0.0.72 残影根治：**离场页的卡片淡出**。
 /// 🔴 残影的物理根因不是磨砂画错，是「卡片半透明 + 转场期间两页重叠」：
 ///    上层页的磨砂会糊出下层页的卡片，糊成色块 ≠ 没有。真机证词：慢慢滑返回时
@@ -1583,13 +1619,13 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             if (ip.row == 0) {
                 NSInteger cols = (NSInteger)QPDbl(doc, @"columns", 4);
                 c = QPMakeCell(@[ @"square.grid.2x2" ], QPTintLook(),
-                               [NSString stringWithFormat:@"列数：%ld", (long)cols],
+                               QPTitleColumns(cols),
                                @"2 ~ 8", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:8 step:1 value:cols action:@selector(columnsChanged:)];
             } else if (ip.row == 1) {
                 double pct = QPDbl(doc, @"maxHeightPercent", 0.45) * 100.0;
                 c = QPMakeCell(@[ @"arrow.up.and.down" ], QPTintLook(),
-                               [NSString stringWithFormat:@"最大高度：%.0f%%", pct],
+                               QPTitleMaxHeight(pct),
                                @"占屏幕高度 20% ~ 90%", NO, NO);
                 c.accessoryView = [self stepperMin:20 max:90 step:5 value:pct action:@selector(maxHeightChanged:)];
             } else if (ip.row == 2) {
@@ -1604,7 +1640,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             } else if (ip.row == 4) {
                 NSInteger side = (NSInteger)QPDbl(doc, @"sideColumns", 2);
                 c = QPMakeCell(@[ @"rectangle.split.3x1", @"rectangle.split.2x1" ], QPTintLook(),
-                               [NSString stringWithFormat:@"侧边列数：%ld", (long)side],
+                               QPTitleSideColumns(side),
                                @"左侧/右侧竖排时用；2 ~ 4", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:4 step:1 value:side action:@selector(sideColumnsChanged:)];
             } else {
@@ -1634,7 +1670,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             // 🔴 副标题必须短：这一行的滑块吃掉 165pt，留给字的宽度不到 90pt，
             //    「拖动调，松手即生效」会被折成两行，标题也折，加起来超过行高。
             QPSettingCell *c = QPMakeCell(@[ @"timer", @"clock" ], QPTintPop(),
-                                         [NSString stringWithFormat:@"时长：%.2f s", dur],
+                                         QPTitlePopDuration(dur),
                                          @"松手即生效", NO, NO);
             UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 165, 34)];
             sl.minimumValue = 0.10;
@@ -1650,12 +1686,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 // 🔴 这一行的副标题必须同时说清两件事：开关是开的，但这台系统上到底有没有入口。
                 //    「开着却没入口」与「关着但入口在」是两种完全不同的状态，
                 //    只显示开关状态会让用户以为「开了就该不跳」——然后在跳 App 时找不到原因。
-                BOOL avail = [QPShortcutRunner isAvailable];
-                NSString *detail = avail
-                    ? @"交给系统后台执行，界面不出现"
-                    : @"这台系统没有可用入口，会先跳快捷指令 App";
                 QPSettingCell *c = QPMakeCell(@[ @"bolt.fill" ], QPTintTrigger(),
-                                             @"快捷指令就地执行", detail, NO, NO);
+                                             @"快捷指令就地执行", QPInPlaceDetail(), NO, NO);
                 c.accessoryView = [self switchOn:QPBool(doc, @"runShortcutInPlace", YES)
                                           action:@selector(inPlaceChanged:)];
                 return c;
@@ -1663,13 +1695,9 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             if (ip.row == 3) {
                 // 副标题要写「入口在不在」，不能只写「开着就有效」——
                 // 音量控制类找不到时，开关打开也是白开，用户按音量键会觉得插件坏了。
-                BOOL avail = [QPVolumeKeyTrigger isInstalled];
                 BOOL on = QPBool(doc, @"triggerVolumeKeys", NO);
-                NSString *detail = !avail
-                    ? @"这台系统没有可用入口（关掉吧，按了也不会生效）"
-                    : (on ? @"音量上 ⇒ 右侧，音量下 ⇒ 左侧；再按一次收起" : @"默认关：音量键仍然是系统的音量键");
                 QPSettingCell *c = QPMakeCell(@[ @"speaker.wave.2.fill" ], QPTintTrigger(),
-                                             @"音量键唤出面板", detail, NO, NO);
+                                             @"音量键唤出面板", QPVolumeKeysDetail(on), NO, NO);
                 c.accessoryView = [self switchOn:on action:@selector(volumeKeysChanged:)];
                 return c;
             }
@@ -1679,8 +1707,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 QPSettingCell *c = QPMakeCell(@[ @"speaker.wave.3.fill", @"speaker.wave.2.fill" ],
                                              QPTintTrigger(),
                                              @"音量键同时调音量",
-                                             (keysOn ? @"关 = 音量键只当触发器，不出音量 HUD"
-                                                     : @"先打开上面那一行"), NO, NO);
+                                             QPKeepsVolumeDetail(keysOn), NO, NO);
                 UISwitch *sw = [self switchOn:QPBool(doc, @"volumeKeyKeepsVolume", NO)
                                        action:@selector(volumeKeepsVolumeChanged:)];
                 sw.enabled = keysOn;
@@ -1707,7 +1734,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             if (ip.row == 0) {
                 NSInteger cols = (NSInteger)QPDbl(ls, @"columns", QPDbl(doc, @"columns", 4));
                 QPSettingCell *c = QPMakeCell(@[ @"square.grid.2x2" ], QPTintLandscape(),
-                                             [NSString stringWithFormat:@"横屏列数：%ld", (long)cols],
+                                             QPTitleLandscapeColumns(cols),
                                              @"不写 = 沿用竖屏", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:10 step:1 value:cols action:@selector(lsColumnsChanged:)];
                 return c;
@@ -1774,7 +1801,9 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)lsColumnsChanged:(UIStepper *)sp {
     QPLandscapeDoc()[@"columns"] = @((NSInteger)sp.value);
     [[QPStore shared] commit];
-    [self reloadSection:QPSectionLandscape];
+    QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionLandscape];
+    if (!c) { [self reloadSection:QPSectionLandscape]; return; }
+    c.cellTitle = QPTitleLandscapeColumns((NSInteger)sp.value);
 }
 
 - (void)reloadSection:(NSInteger)section {
@@ -1782,24 +1811,44 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
                   withRowAnimation:UITableViewRowAnimationNone];
 }
 
+/// 拿「现在真的在屏上」的那一行；拿不到返回 nil（滚出屏外 / 行还不是 QPSettingCell）。
+///
+/// 🔴 v0.0.76 收口：**能用就绝不 reload**。`reloadSections:` 的代价不是慢，是
+///    ① 重建 cell + 重绘磨砂一帧 ⇒ 62% 半透明的卡片闪成实底（0.0.75 真机已证不吃 reload 就不闪）；
+///    ② 把这一节的 stepper / slider / switch 一起重建 —— 手指还按着的控件被销毁
+///    （0.0.30 「拖到一半弹回去」就是这个，`popDurationChanged:` 里早写着不能 reload）。
+///    所以：能在屏上改字就在屏上改，**只有拿不到 cell 时才退回 reloadSection 兜底**。
+- (QPSettingCell *)visibleSettingCellAtRow:(NSInteger)row inSection:(NSInteger)section {
+    UITableViewCell *c = [self.tableView cellForRowAtIndexPath:
+                          [NSIndexPath indexPathForRow:row inSection:section]];
+    return [c isKindOfClass:[QPSettingCell class]] ? (QPSettingCell *)c : nil;
+}
+
 #pragma mark 值的回调
 
 - (void)columnsChanged:(UIStepper *)sp {
     [QPStore shared].doc[@"columns"] = @((NSInteger)sp.value);
     [[QPStore shared] commit];
-    [self reloadSection:QPSectionLook];
+    QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionLook];
+    if (!c) { [self reloadSection:QPSectionLook]; return; }
+    c.cellTitle = QPTitleColumns((NSInteger)sp.value);
 }
 
 - (void)maxHeightChanged:(UIStepper *)sp {
     [QPStore shared].doc[@"maxHeightPercent"] = @(round(sp.value) / 100.0);
     [[QPStore shared] commit];
-    [self reloadSection:QPSectionLook];
+    QPSettingCell *c = [self visibleSettingCellAtRow:1 inSection:QPSectionLook];
+    if (!c) { [self reloadSection:QPSectionLook]; return; }
+    // doc 里存的是小数，显示用整数百分比；`round(sp.value)` 就是屏上要显示的那个数。
+    c.cellTitle = QPTitleMaxHeight(round(sp.value));
 }
 
 - (void)sideColumnsChanged:(UIStepper *)sp {
     [QPStore shared].doc[@"sideColumns"] = @((NSInteger)sp.value);
     [[QPStore shared] commit];
-    [self reloadSection:QPSectionLook];
+    QPSettingCell *c = [self visibleSettingCellAtRow:4 inSection:QPSectionLook];
+    if (!c) { [self reloadSection:QPSectionLook]; return; }
+    c.cellTitle = QPTitleSideColumns((NSInteger)sp.value);
 }
 
 - (void)popDurationChanged:(UISlider *)sl {
@@ -1809,11 +1858,8 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     //    手指还按着，控件已经被销毁 —— 表现是「拖到一半弹回去」。
     // 🔴 也不能写 `c.textLabel.text`：v0.0.30 起那一行是 QPSettingCell，自带的 textLabel
     //    是隐藏的，写进去等于改一个没人看得见的 label —— 滑块拖着数字不动。
-    NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:QPSectionPop];
-    UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
-    if ([c isKindOfClass:[QPSettingCell class]]) {
-        ((QPSettingCell *)c).cellTitle = [NSString stringWithFormat:@"时长：%.2f s", v];
-    }
+    QPSettingCell *c = [self visibleSettingCellAtRow:4 inSection:QPSectionPop];
+    if (c) c.cellTitle = QPTitlePopDuration(v);   // 拿不到就不改：滑出屏本来也看不见
     [[QPStore shared] commit];
 }
 
@@ -1830,17 +1876,24 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)inPlaceChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"runShortcutInPlace"] = @(sw.on);
     [[QPStore shared] commit];
-    // 副标题要跟着变：关掉之后那句「界面不出现」就不该再挂在屏幕上。
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionTrigger]
-                  withRowAnimation:UITableViewRowAnimationNone];
+    // 副标题按「这台系统有没有可用入口」走（与开关本身无关），就地重算一次即可；
+    // 将来文案若改成跟着开关走，这里也不会漏 —— 因为它调的是同一个唯一出口。
+    QPSettingCell *c = [self visibleSettingCellAtRow:2 inSection:QPSectionTrigger];
+    if (!c) { [self reloadSection:QPSectionTrigger]; return; }
+    c.cellDetail = QPInPlaceDetail();
 }
 
 - (void)volumeKeysChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"triggerVolumeKeys"] = @(sw.on);
     [[QPStore shared] commit];
-    // 下面那行「音量键同时调音量」的可用性跟着变，必须整段刷。
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionTrigger]
-                  withRowAnimation:UITableViewRowAnimationNone];
+    // 下面那行「音量键同时调音量」的**两样东西**都跟着变：副标题 + 开关可用性。
+    // 整节 reload 能一次刷完，但那会重建正在被拨的这个开关并让卡片闪实底 ⇒ 就地改这两处。
+    QPSettingCell *c = [self visibleSettingCellAtRow:4 inSection:QPSectionTrigger];
+    if (!c) { [self reloadSection:QPSectionTrigger]; return; }
+    c.cellDetail = QPKeepsVolumeDetail(sw.on);
+    if ([c.accessoryView isKindOfClass:[UISwitch class]]) {
+        ((UISwitch *)c.accessoryView).enabled = sw.on;   // 与 cellForRow 里 `sw.enabled = keysOn` 同义
+    }
 }
 
 - (void)volumeKeepsVolumeChanged:(UISwitch *)sw {
@@ -1882,7 +1935,11 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
             if (!st) return;
             [QPStore shared].doc[@"anchorMode"] = QPAnchorIDs()[(NSUInteger)pick];
             [[QPStore shared] commit];
-            [st reloadSection:QPSectionLook];
+            // 这时主页被选择页盖着（还淡成 alpha 0），cell 通常拿不到 ⇒ 退回 reload 兜底。
+            // 真拿到（将来改成原地选）就地改副标题，别闪。
+            QPSettingCell *c = [st visibleSettingCellAtRow:3 inSection:QPSectionLook];
+            if (c) c.cellDetail = QPAnchorTitle(QPAnchorIDs()[(NSUInteger)pick]);
+            else    [st reloadSection:QPSectionLook];
         };
         [self.navigationController pushViewController:vc animated:YES];
         return;
@@ -1908,7 +1965,9 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
             if (!st) return;
             QPLandscapeDoc()[@"anchorMode"] = QPAnchorIDs()[(NSUInteger)pick];
             [[QPStore shared] commit];
-            [st reloadSection:QPSectionLandscape];
+            QPSettingCell *c = [st visibleSettingCellAtRow:1 inSection:QPSectionLandscape];
+            if (c) c.cellDetail = QPAnchorTitle(QPAnchorIDs()[(NSUInteger)pick]);
+            else    [st reloadSection:QPSectionLandscape];
         };
         [self.navigationController pushViewController:vc animated:YES];
         return;
