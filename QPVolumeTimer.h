@@ -2,6 +2,15 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// 🔴 必须包 `extern "C"`：`Tweak.xm` 是 **ObjC++**（Logos 用 clang++ 编 .xm），
+//    里面调本文件的 C 函数时名字会被 C++ mangle 成 `QPVolumeTimerRestoreAll()`,
+//    而这个 .m 里编出来的是 C 名字 `_QPVolumeTimerRestoreAll` ⇒ 链接期
+//    `Undefined symbols`，报错还会贴心地写「declaration possibly missing 'extern "C"'」。
+//    本项目已经在这上面栽过一次（QPIsPanelWindow），别再栽第二次。
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /// 音量面板底部那两个「滑动定时」。
 ///
 /// 🔴 这两个是**定时器**，不是开关：松手那一刻就把目标时间戳写到盘上，
@@ -46,5 +55,9 @@ void QPVolumeTimerRestoreAll(void);
 /// 恢复跑过没有。没跑过时盘上的值还没接回内存，UI 读出来会是 0（"关闭"）——
 /// 那会让面板在启动后头几秒说谎，所以 UI 先问这一句，没跑就自己催一次。
 BOOL QPVolumeTimerDidRestore(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
