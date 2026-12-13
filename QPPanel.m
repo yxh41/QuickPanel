@@ -109,9 +109,10 @@ static UIWindowScene *QPActiveWindowScene(void) {
 /// 「改了图标大小、圆角半径没跟着变」。
 static const CGFloat QPCellIconSide = 30.0;
 
-/// 格子底色只有这一个出口：常态 12% 动作色，按下 24%。
-/// 🔴 configure 和 setHighlighted 都走它，否则按下变灰、松开又跳回蓝色。
-static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
+/// 「动作色淡底」只有这一个出口：常态 12%，按下 24%。
+/// 🔴 格子和返回键都走它 —— 两处各写一套 alpha，就会「格子 12%、返回键 14%」对不上；
+///    注释里那个「和格子同一套」也会变成说谎（v0.0.67 就留下过这个谎）。
+static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     UIColor *base = tint ?: [UIColor systemGrayColor];
     return [base colorWithAlphaComponent:(highlighted ? 0.24 : 0.12)];
 }
@@ -128,7 +129,7 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
     if ((self = [super initWithFrame:frame])) {
         self.contentView.layer.cornerRadius = 18;
         self.contentView.layer.cornerCurve = kCACornerCurveContinuous;
-        self.contentView.backgroundColor = QPCellBackground(nil, NO);
+        self.contentView.backgroundColor = QPTintBackground(nil, NO);
         self.contentView.clipsToBounds = YES;
 
         _iconView = [[UIImageView alloc] init];
@@ -179,7 +180,7 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
     UIColor *tint = QPTintForAction(b.action);
     self.actionTint = tint;
     _iconView.tintColor = isAppIcon ? [UIColor labelColor] : tint;
-    self.contentView.backgroundColor = QPCellBackground(tint, NO);
+    self.contentView.backgroundColor = QPTintBackground(tint, NO);
     // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
@@ -188,7 +189,7 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
     [super setHighlighted:highlighted];
     [UIView animateWithDuration:0.12 animations:^{
         self.contentView.transform = highlighted ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
-        self.contentView.backgroundColor = QPCellBackground(self.actionTint, highlighted);
+        self.contentView.backgroundColor = QPTintBackground(self.actionTint, highlighted);
     }];
 }
 @end
@@ -311,8 +312,9 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
     [_menuBack setImage:[UIImage systemImageNamed:@"chevron.left" withConfiguration:backCfg]
                forState:UIControlStateNormal];
     _menuBack.tintColor = [UIColor labelColor];
-    // 和格子（0.5 白 0.16 透明度）同一套底：颜色写死就会在深色壁纸上看不出边。
-    _menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.14];
+    // 返回键没有「动作」可认，走中性灰那一路（tint 传 nil）—— 但透明度跟格子同一出口，
+    // 深浅模式也一起跟着变。写死 colorWithWhite:0.5 在深色壁纸上看不出边。
+    _menuBack.backgroundColor = QPTintBackground(nil, NO);
     _menuBack.layer.cornerRadius = QPMenuBackSize / 2.0;
     _menuBack.layer.cornerCurve = kCACornerCurveContinuous;
     _menuBack.clipsToBounds = YES;
@@ -425,7 +427,7 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
                                 UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self->_menuBack.transform = CGAffineTransformMakeScale(0.9, 0.9);
-        self->_menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.26];
+        self->_menuBack.backgroundColor = QPTintBackground(nil, YES);
     } completion:nil];
 }
 
@@ -436,7 +438,7 @@ static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
                                 UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self->_menuBack.transform = CGAffineTransformIdentity;
-        self->_menuBack.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.14];
+        self->_menuBack.backgroundColor = QPTintBackground(nil, NO);
     } completion:nil];
 }
 
