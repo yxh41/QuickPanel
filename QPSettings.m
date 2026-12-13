@@ -217,16 +217,8 @@ static UIColor *QPTintAdd(void)       { return [UIColor systemGreenColor]; }
 static UIColor *QPTintDanger(void)    { return [UIColor systemRedColor]; }
 static UIColor *QPTintNeutral(void)   { return [UIColor systemGrayColor]; }
 
-/// 按钮行按**动作**染色：同一个动作在面板上是什么感觉，列表里就是什么颜色。
-static UIColor *QPTintForAction(NSString *action) {
-    if ([action isEqualToString:@"app"])        return [UIColor systemBlueColor];
-    if ([action isEqualToString:@"url"])        return [UIColor systemTealColor];
-    if ([action isEqualToString:@"shortcut"])   return [UIColor systemOrangeColor];
-    if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
-    if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
-    if ([action isEqualToString:@"respring"])   return [UIColor systemRedColor];
-    return [UIColor systemGrayColor];           // lock / 还没设置动作
-}
+/// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
+///    下面三处只保留调用，不再有自己的定义 —— 否则同一个动作会长出两种颜色。
 
 /// 动作 ⇒ 候选符号。顺序 = 优先命中，最后一个允许不存在（`QPMakeCell` 会再兜一层）。
 static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {

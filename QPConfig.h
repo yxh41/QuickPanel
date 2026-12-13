@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.66"
+#define QP_VERSION "0.0.67"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 #define QP_CONF  QP_DIR "/config.plist"
 #define QP_LOG_F QP_DIR "/qp.log"
 #define QP_SHOWN QP_DIR "/.shown_once"
+
+@class UIColor;
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +24,10 @@ void QPLog(NSString * _Nullable fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
 /// 写一行「本次进程开始」标记。%ctor 里调一次。
 void QPLogSessionBegin(void);
+
+/// 动作 ⇒ 语义色。**唯一真源**：面板格子的 SF Symbol 与设置页的按钮行共用这一份，
+/// 任何一边自己写一套，都会出现「同一个动作两种颜色」。
+UIColor *QPTintForAction(NSString *action);
 #ifdef __cplusplus
 }
 #endif

@@ -109,9 +109,17 @@ static UIWindowScene *QPActiveWindowScene(void) {
 /// 「改了图标大小、圆角半径没跟着变」。
 static const CGFloat QPCellIconSide = 30.0;
 
+/// 格子底色只有这一个出口：常态 12% 动作色，按下 24%。
+/// 🔴 configure 和 setHighlighted 都走它，否则按下变灰、松开又跳回蓝色。
+static UIColor *QPCellBackground(UIColor *tint, BOOL highlighted) {
+    UIColor *base = tint ?: [UIColor systemGrayColor];
+    return [base colorWithAlphaComponent:(highlighted ? 0.24 : 0.12)];
+}
+
 @interface QPCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIColor *actionTint;
 - (void)configureWithButton:(QPButton *)b;
 @end
 
@@ -120,7 +128,7 @@ static const CGFloat QPCellIconSide = 30.0;
     if ((self = [super initWithFrame:frame])) {
         self.contentView.layer.cornerRadius = 18;
         self.contentView.layer.cornerCurve = kCACornerCurveContinuous;
-        self.contentView.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.16];
+        self.contentView.backgroundColor = QPCellBackground(nil, NO);
         self.contentView.clipsToBounds = YES;
 
         _iconView = [[UIImageView alloc] init];
@@ -166,6 +174,12 @@ static const CGFloat QPCellIconSide = 30.0;
     _iconView.clipsToBounds = isAppIcon;
     _iconView.layer.cornerCurve = kCACornerCurveContinuous;   // 圆角走 iOS 的连续曲率，不是正圆角
     _iconView.layer.cornerRadius = isAppIcon ? QPAppIconCornerRadius(QPCellIconSide) : 0.0;
+    // 🔴 语义配色只给 SF Symbol：App 图标在解析器里已标 AlwaysOriginal，
+    //    给它套 tintColor 会把彩图变成单色剪影 ⇒ 这里明确放回中性色，不跟动作走。
+    UIColor *tint = QPTintForAction(b.action);
+    self.actionTint = tint;
+    _iconView.tintColor = isAppIcon ? [UIColor labelColor] : tint;
+    self.contentView.backgroundColor = QPCellBackground(tint, NO);
     // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
@@ -174,7 +188,7 @@ static const CGFloat QPCellIconSide = 30.0;
     [super setHighlighted:highlighted];
     [UIView animateWithDuration:0.12 animations:^{
         self.contentView.transform = highlighted ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
-        self.contentView.backgroundColor = [UIColor colorWithWhite:0.5 alpha:(highlighted ? 0.30 : 0.16)];
+        self.contentView.backgroundColor = QPCellBackground(self.actionTint, highlighted);
     }];
 }
 @end

@@ -6,6 +6,20 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
+#pragma mark - 动作语义色（面板 / 设置页共用）
+
+/// 按钮按**动作**染色：同一个动作在面板上是什么感觉，列表里就是什么颜色。
+/// 🔴 这是唯一真源。以前它 static 在 QPSettings.m 里，面板想跟只能再抄一遍 ⇒ 迟早漂移。
+UIColor *QPTintForAction(NSString *action) {
+    if ([action isEqualToString:@"app"])        return [UIColor systemBlueColor];
+    if ([action isEqualToString:@"url"])        return [UIColor systemTealColor];
+    if ([action isEqualToString:@"shortcut"])   return [UIColor systemOrangeColor];
+    if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
+    if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
+    if ([action isEqualToString:@"respring"])   return [UIColor systemRedColor];
+    return [UIColor systemGrayColor];           // lock / 还没设置动作
+}
+
 #pragma mark - 日志
 
 // 🔴 只追加 + 每进程一行会话头。
