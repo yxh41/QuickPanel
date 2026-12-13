@@ -222,16 +222,19 @@ static UIColor *QPTintNeutral(void)   { return [UIColor systemGrayColor]; }
 /// 整页磨砂底：透出底下的桌面，但 thinMaterial 只留模糊色块、不留图标轮廓。
 /// 🔴 vc.view 与 tableView 背景必须**一起**透明，磨砂底下才有东西可透；
 ///    只改一个，另一个的不透明色就把桌面挡死，磨砂会变成一块死灰。
-/// 🔴 backgroundView 不随 contentOffset 滚动，正好当整页固定的磨砂底。
+/// 🔴 v0.0.72 磨砂从 `tableView.backgroundView` 改挂到 `vc.view` 最底层（insertSubview:atIndex:0）：
+///    backgroundView 是 tableView 的子视图，`tableView.alpha` 会把它一起淡掉 ⇒ 转场淡出时
+///    磨砂跟着消失、壁纸直接露出来，比残影更扎眼。拆成独立背景层后，只淡卡片、桌面模糊
+///    始终连续，背景与内容各管各的。两者都在最底部且不随滚动，视觉与原来一致。
 static void QPApplyFrostedSettings(UITableViewController *vc) {
     vc.view.backgroundColor = [UIColor clearColor];
     vc.tableView.backgroundColor = [UIColor clearColor];
     UIVisualEffectView *frost = [[UIVisualEffectView alloc] initWithEffect:
         [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
-    frost.frame = vc.tableView.bounds;
+    frost.frame = vc.view.bounds;
     frost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     frost.userInteractionEnabled = NO;
-    vc.tableView.backgroundView = frost;
+    [vc.view insertSubview:frost atIndex:0];   // 最底层，表格与卡片都盖在它上面
 }
 
 /// 卡片半透明 + 大圆角。
@@ -249,24 +252,32 @@ static void QPFrostCell(UITableViewCell *cell) {
     }
 }
 
-/// v0.0.71 残影修复：push 子页的动画期间，磨砂是半透明的，会把它底下**还没退场的旧页**
-///     一起模糊进来 —— 用户看到「磨砂背景后面有残留，滑完才消失」。
-/// 🔴 修在动画窗口内：viewWillAppear 垫一张不透明实色盖住旧页，动画**结束**再恢复 clear。
-///    恢复必须走 transitionCoordinator 的 completion（精确落在动画结束那一帧）：
-///    delay(0) 跑在动画之前，实底提前撤掉 = 残影照旧，等于没改。
-/// 🔴 只作用于被 push 的子页（栈深 > 1）。主页是 present 出来的 modal，栈深为 1，
-///    它底下是桌面、本来就该透出磨砂，垫实底会把通透效果毁掉。
-/// 🔴 transitionCoordinator 为 nil（无动画 push / 已显示页）就什么都不做：
-///    安全降级——最多残影还在，绝不会把页面永久留在实底。
-static void QPFrostedPushGuard(UITableViewController *vc) {
-    if (vc.navigationController.viewControllers.count <= 1) return;
+/// v0.0.72 残影根治：**离场页的卡片淡出**。
+/// 🔴 残影的物理根因不是磨砂画错，是「卡片半透明 + 转场期间两页重叠」：
+///    上层页的磨砂会糊出下层页的卡片，糊成色块 ≠ 没有。真机证词：慢慢滑返回时
+///    能明显看出磨砂后面是**主页**——即主页正被子页那层磨砂采样。
+/// 🔴 治法对称为「谁离场谁淡出」：push 时主页淡出，pop 时子页淡出。离场页的卡片不在了，
+///    对方的磨砂就采样不到它 ⇒ 残影没有源。
+/// 🔴 淡的是 `tableView.alpha` 而**不是** `view.alpha`：磨砂已独立挂到 vc.view 底层，
+///    只淡卡片才能让「桌面模糊」全程连续。连磨砂一起淡 = 转场时壁纸直接露出来，
+///    比残影更扎眼。这是本版和 v0.0.71 的关键区别（那次是新页先实后透，突兀）。
+/// 🔴 必须「进场复原」成对出现：`viewWillDisappear` 淡到 0 后，同一个实例还会在
+///    pop 返回时复用，不复原就是一片空卡片。
+/// 🔴 还必须处理「手势滑到一半松手取消」：completion 里看 isCancelled 复原，
+///    否则页面永久消失（比残影严重得多）。用户就是靠慢慢滑看出来的，这条路必然走到。
+static void QPFadeOutOnLeave(UITableViewController *vc) {
     id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator;
     if (!tc) return;
-
-    vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    [tc animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        vc.view.backgroundColor = [UIColor clearColor];
+    [tc animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        vc.tableView.alpha = 0.0;
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        if (ctx.isCancelled) vc.tableView.alpha = 1.0;   // 手势取消 ⇒ 页面还在，必须复原
     }];
+}
+
+/// 进场复原：卡片回到不透明。离场时被淡到 0 的页面重新出现，不复原就是一片空白。
+static void QPEnsureVisible(UITableViewController *vc) {
+    vc.tableView.alpha = 1.0;
 }
 
 /// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
@@ -504,7 +515,12 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    QPFrostedPushGuard(self);
+    QPEnsureVisible(self);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    QPFadeOutOnLeave(self);
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
@@ -583,7 +599,12 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    QPFrostedPushGuard(self);
+    QPEnsureVisible(self);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    QPFadeOutOnLeave(self);
 }
 
 - (void)viewDidLoad {
@@ -776,13 +797,18 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    QPFrostedPushGuard(self);
+    QPEnsureVisible(self);
     // 从「设置」App 刷新完、或从「快捷指令」跑完导出再回来，这里的行数要跟着更新。
     self.clipItems = [QPShortcutCatalog shortcutsFromPasteboard] ?: @[];
     // 已经从剪贴板导入了就保留用户这次的选择，别被「重新读源」冲掉。
     if (!self.fromPasteboard) [self reloadFromSources];
     [self refreshFooter];
     [self.tableView reloadData];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    QPFadeOutOnLeave(self);
 }
 
 /// 两个数据源：先直读库（设置 App 进程里才有权限），再读共享缓存（设置 App 写的那份）。
@@ -1093,8 +1119,13 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    QPFrostedPushGuard(self);
+    QPEnsureVisible(self);
     [self.tableView reloadData];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    QPFadeOutOnLeave(self);
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
@@ -1432,7 +1463,18 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    QPEnsureVisible(self);         // 本页离场时淡到 0，pop 回来必须复原
     [self.tableView reloadData];   // 从编辑页回来时按钮表可能变了
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // 🔴 v0.0.72 残影根治的关键一步：本页就是用户看到的那个「磨砂后面的残留」。
+    //    push 进子页时把自己淡掉，子页磨砂就没有东西可糊。
+    // 🔴 但「关掉整个设置页」不是被别的页盖住：那是整个 nav 在消失，`handleDone:` 走的还是
+    //    `animated:NO`。这条路上淡卡片毫无意义，还可能闪一下 —— 直接跳过。
+    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) return;
+    QPFadeOutOnLeave(self);
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
