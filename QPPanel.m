@@ -231,6 +231,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 - (void)presentAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 - (void)presentSettings;
 - (void)presentModalViewController:(UIViewController *)vc;   // 铺满窗口 → 弹
+/// 设置页是磨砂透明的，面板不淡就会在它磨砂后面露出自己的格子 ⇒ 弹/关时浓淡面板自身。
+- (void)setPanelFadedForModal:(BOOL)faded;
 - (void)modalGone;                                            // 关掉 → 收回卡片大小
 - (void)modalGoneAttempt:(NSInteger)attempt;                  // 内部：等一拍再确认是否真的收完了
 - (NSInteger)effectiveColumns;      // 日志要打出来：竖排/横排用的是不同的列数来源
@@ -787,6 +789,8 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         if (!s) return;
         // 只刷新内容，不重放弹出动画：面板一直在，重播一次既打断视线也显得多余。
         QPLog(@"[settings] 设置页已关闭 ⇒ 刷新面板（不重放动画）");
+        // 面板重新露出来：弹设置页时被淡掉了，这里必须复原，否则关掉设置页是空的。
+        [s setPanelFadedForModal:NO];
         [s refreshWithConfig:[QPConfig shared] anchor:s->_anchor];
         // 🔴 关掉之后必须立刻把窗口收回卡片大小：设置页是全屏的，它要求窗口铺满，
         //    而窗口铺满 = 桌面那一圈又点不动了。这一步漏掉，用户就会看到「进过设置页之后
@@ -795,7 +799,31 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     };
 
     QPLog(@"[settings] 打开设置页 buttons=%lu", (unsigned long)[QPStore shared].buttons.count);
+    // 和弹出同时进行：设置页是磨砂透明的，面板不淡就会在它磨砂后面露出自己的格子。
+    [self setPanelFadedForModal:YES];
     [self presentModalViewController:nav];
+}
+
+/// 弹出 / 关闭设置页时浓淡面板自身。
+/// 🔴 设置页全屏且磨砂半透明：它底下压着谁，磨砂就把谁糊出来 —— 和设置页内部「残影是主页」
+///    是同一个病。面板不淡，用户在设置页背景里能看到自己的按钮格子。
+/// 🔴 淡的是本 VC 的 `view`（卡片、格子、遮罩全在里面）；modal 的容器是系统另建的，
+///    不在 self.view 里，所以不会被一起淡掉。
+/// 🔴 弹的时候用动画，时长取 0.40s：系统 modal 的 coverVertical 约 0.5s，
+///    比它略快一点才能保证「设置页盖满时面板已经不在」——慢了会在磨砂后面留残影，
+///    快了（试过 0.28s）会先露出一截空桌面再被设置页盖上。
+/// 🔴 关的时候**不走动画**：`handleDone:` 走的是 `dismissViewControllerAnimated:NO`，
+///    设置页是瞬间没的，这时若还慢慢淡入，用户会先看到一次空白再看到面板。
+- (void)setPanelFadedForModal:(BOOL)faded {
+    if (!faded) {
+        self.view.alpha = 1.0;
+        return;
+    }
+    [UIView animateWithDuration:0.40
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ self.view.alpha = 0.0; }
+                     completion:nil];
 }
 
 /// 弹 modal 前把窗口铺满：全屏 modal 的容器就是这块窗口，窗口只有卡片大小时，
@@ -1157,6 +1185,9 @@ static UIWindow *gQPPanelWindow = nil;
     //    它们会盖在面板上面把点击全吃掉 —— 用户看到的就是「点哪个按钮都没反应，只弹键盘」。
     //    展开时把面板视图提到最前，是我们唯一能保证「看得见的面板就是能点的那个」的动作。
     [_window bringSubviewToFront:_panel.view];
+    // 🔴 兜底：面板可能在上一次「弹设置页 → 异常路径没关回来」时被淡成 alpha 0。
+    //    展开即认定为可见态，否则用户会遇到「面板展开了但什么都没有」。
+    _panel.view.alpha = 1.0;
     [_panel syncScreenMetrics];
     // 再铺一次：`screenBounds` 刚被刷新过，建窗之后转过屏的话上一次铺的是旧矩形。
     [self expandWindowToScreen];

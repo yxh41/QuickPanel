@@ -261,36 +261,28 @@ static void QPFrostCell(UITableViewCell *cell) {
 ///    能明显看出磨砂后面是**主页**——即主页正被子页那层磨砂采样。
 /// 🔴 治法对称为「谁离场谁淡出」：push 时主页淡出，pop 时子页淡出。离场页的卡片不在了，
 ///    对方的磨砂就采样不到它 ⇒ 残影没有源。
-/// 🔴 淡的是 tableView 的**内容子视图**，逐个跳过 `backgroundView`（磨砂）：
-///    ⛔ 不能直接 `vc.tableView.alpha = 0` —— 那会把 backgroundView 一起淡掉，
-///       转场时壁纸直接露出来，比残影更扎眼（v0.0.72 就是为此才去挪挂载点，结果挪坏了）。
-///    ⛔ 也不能只淡 visibleCells —— 分组页脚/页眉也是内容，留着它们照样被上层磨砂采样。
-///    遍历 subviews 跳过 backgroundView 一次覆盖干净，且磨砂原地不动、桌面模糊全程连续。
+/// 🔴 v0.0.74 改回**整页**淡出（含磨砂），不再只淡卡片内容：
+///    用户要的是「渐隐」——只淡卡片时磨砂还留在原地，看起来是「卡片没了」而不是「页面淡去」。
+///    整页淡出后底下露的是桌面，这才是渐隐该有的样子。
+/// 🔴 淡 `vc.view.alpha` 就行：`UITableViewController` 的 view **就是** tableView，
+///    一次把卡片与 backgroundView 磨砂全带上，不会漏（漏的教训见 §1.4 的挂载点）。
 /// 🔴 必须「进场复原」成对出现：`viewWillDisappear` 淡到 0 后，同一个实例还会在
-///    pop 返回时复用，不复原就是一片空卡片。
+///    pop 返回时复用，不复原就是一片空白。
 /// 🔴 还必须处理「手势滑到一半松手取消」：completion 里看 isCancelled 复原，
 ///    否则页面永久消失（比残影严重得多）。用户就是靠慢慢滑看出来的，这条路必然走到。
-static void QPSetTableContentAlpha(UITableViewController *vc, CGFloat alpha) {
-    UIView *frost = vc.tableView.backgroundView;    // 磨砂，唯一要保住的
-    for (UIView *v in vc.tableView.subviews) {
-        if (v == frost) continue;
-        v.alpha = alpha;
-    }
-}
-
-static void QPFadeOutOnLeave(UITableViewController *vc) {
+static void QPFadeOutOnLeave(UIViewController *vc) {
     id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator;
     if (!tc) return;
     [tc animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        QPSetTableContentAlpha(vc, 0.0);
+        vc.view.alpha = 0.0;
     } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        if (ctx.isCancelled) QPSetTableContentAlpha(vc, 1.0);   // 手势取消 ⇒ 页面还在，必须复原
+        if (ctx.isCancelled) vc.view.alpha = 1.0;   // 手势取消 ⇒ 页面还在，必须复原
     }];
 }
 
-/// 进场复原：内容回到不透明。离场时被淡到 0 的页面重新出现，不复原就是一片空白。
-static void QPEnsureVisible(UITableViewController *vc) {
-    QPSetTableContentAlpha(vc, 1.0);
+/// 进场复原：页面重新出现时必须复原，不复原就是一片空白。
+static void QPEnsureVisible(UIViewController *vc) {
+    vc.view.alpha = 1.0;
 }
 
 /// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
