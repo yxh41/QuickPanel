@@ -1918,7 +1918,26 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
         if (ip.row >= 4) return;
         [QPStore shared].doc[@"popStyle"] = QPPopStyleIDs()[(NSUInteger)ip.row];
         [[QPStore shared] commit];
-        [self reloadSection:QPSectionPop];
+        // 🔴 v0.0.75：**不能** reloadSection。
+        //    真机症状（用户原话）：「选择弹出动画的时候，动画的这组卡片会回到实一下，
+        //    然后再回到透」—— 整组卡片闪一下不透明底再恢复半透。
+        //    两个源，都在这一下点选里：
+        //    ① 整节 reload 会让 UITableView 把这一节的 cell 重新走「移除旧行 / 插入新行」，
+        //       重建期间 cell 先拿到**系统默认不透明背景**、磨砂 backgroundView 也要重绘一帧
+        //       ⇒ 62% 半透明的视觉暂时被压成实底，渲染稳定后才回到半透。
+        //    ② 点中的那行 `selectionStyle = Default`，选中高亮是系统灰**实底**，
+        //       原本靠 reload 重建 cell 才被清掉 —— 所以才会「实一下、再回到透」。
+        //    这一节各行只靠右边的勾表达状态，标题不随选中变（`QPPopStyleTitle` 只看 id）
+        //    ⇒ 就地挪勾即可，零重建、零快照，也顺手避开「重建正在被拖的时长滑块」那个老坑。
+        for (NSInteger r = 0; r < 4; r++) {
+            UITableViewCell *c = [self.tableView cellForRowAtIndexPath:
+                                  [NSIndexPath indexPathForRow:r inSection:QPSectionPop]];
+            if (!c) continue;   // 不在屏上就跳过：它下次重建会直接读新的 popStyle，不会显示旧勾
+            c.accessoryType = (r == ip.row) ? UITableViewCellAccessoryCheckmark
+                                            : UITableViewCellAccessoryNone;
+        }
+        // 立刻清选中态：晚一帧都还会看到那块灰实底。
+        [self.tableView deselectRowAtIndexPath:ip animated:NO];
         return;
     }
 
