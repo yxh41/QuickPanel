@@ -275,10 +275,16 @@ static NSString *QPTitleLandscapeColumns(NSInteger n) {
 static NSString *QPTitlePopDuration(double v) {
     return [NSString stringWithFormat:@"时长：%.2f s", v];
 }
-/// 就地执行那行的副标题：只有「这台系统有没有可用入口」两种形态（与开关本身无关）。
-static NSString *QPInPlaceDetail(void) {
-    return [QPShortcutRunner isAvailable] ? @"交给系统后台执行，界面不出现"
-                                          : @"这台系统没有可用入口，会先跳快捷指令 App";
+/// 就地执行那行的副标题：**三态互不重叠**，且必须看开关。
+///
+/// 🔴 v0.0.78 修一处「界面说谎」：`QPAction` 里 `runShortcutInPlace == NO` 时**直接走
+///    URL scheme**，一定会把快捷指令 App 拉到前台；而这里原来接的是无参版本，
+///    完全不看开关 ⇒ 关掉之后副标题仍然写「交给系统后台执行，界面不出现」。
+///    更讽刺的是 `inPlaceChanged:` 的旧注释早就主张「关掉之后那句不该再挂在屏幕上」，
+///    也就是主张过、从来没实现 —— 注释主张已死的规则比没注释更误导。
+static NSString *QPInPlaceDetail(BOOL on) {
+    if (![QPShortcutRunner isAvailable]) return @"这台系统没有可用入口，会先跳快捷指令 App";
+    return on ? @"交给系统后台执行，界面不出现" : @"关 = 每次都跳进快捷指令 App";
 }
 /// 音量键唤出那行：没入口 / 开着 / 关着，三种形态互不重叠。
 static NSString *QPVolumeKeysDetail(BOOL on) {
@@ -1715,13 +1721,14 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
         case QPSectionTrigger: {
             if (ip.row == 2) {
-                // 🔴 这一行的副标题必须同时说清两件事：开关是开的，但这台系统上到底有没有入口。
-                //    「开着却没入口」与「关着但入口在」是两种完全不同的状态，
-                //    只显示开关状态会让用户以为「开了就该不跳」——然后在跳 App 时找不到原因。
+                // 🔴 这一行的副标题必须同时说清两件事：这台系统上到底有没有入口、
+                //    以及开关是开是关（关掉就走 URL scheme，一定会跳 App）。
+                //    只显示「有没有入口」会让用户以为「开了就该不跳」——然后在跳 App 时找不到原因。
+                BOOL inPlace = QPBool(doc, @"runShortcutInPlace", YES);
                 QPSettingCell *c = QPMakeCell(@[ @"bolt.fill" ], QPTintTrigger(),
-                                             @"快捷指令就地执行", QPInPlaceDetail(), NO, NO);
-                c.accessoryView = [self switchOn:QPBool(doc, @"runShortcutInPlace", YES)
-                                          action:@selector(inPlaceChanged:)];
+                                             @"快捷指令就地执行",
+                                             QPInPlaceDetail(inPlace), NO, NO);
+                c.accessoryView = [self switchOn:inPlace action:@selector(inPlaceChanged:)];
                 return c;
             }
             if (ip.row == 3) {
@@ -1908,11 +1915,11 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)inPlaceChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"runShortcutInPlace"] = @(sw.on);
     [[QPStore shared] commit];
-    // 副标题按「这台系统有没有可用入口」走（与开关本身无关），就地重算一次即可；
-    // 将来文案若改成跟着开关走，这里也不会漏 —— 因为它调的是同一个唯一出口。
+    // 副标题有三种形态（没入口 / 开 / 关），关掉那句必须换 —— 以前这里重算的是无参版本，
+    // 算出来跟写着的一样，所以「注释说要变」和「实际不变」差了一个版本。
     QPSettingCell *c = [self visibleSettingCellAtRow:2 inSection:QPSectionTrigger];
     if (!c) { [self reloadSection:QPSectionTrigger]; return; }
-    c.cellDetail = QPInPlaceDetail();
+    c.cellDetail = QPInPlaceDetail(sw.on);
 }
 
 - (void)volumeKeysChanged:(UISwitch *)sw {
