@@ -770,6 +770,17 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
         return YES;
     }
 
+    if ([action isEqualToString:@"volume"]) {
+        // 面板开着时点这个按钮走的是 QPPanel 里那条路（卡片内换内容，不收起面板）。
+        // 能走到这儿说明是**面板没开**的时候被调起来的（Actra 手势 / 快捷指令）⇒ 开面板并进音量层。
+        BOOL ok = [[QPQuickPanel shared] showVolume];
+        if (!ok) {
+            QPLog(@"[action] volume 失败：面板窗口没能创建");
+            QPFailFeedback();
+        }
+        return ok;
+    }
+
     QPLog(@"[action] 未知动作 %@（这一版还没实现）", action);
     QPFailFeedback();
     return NO;

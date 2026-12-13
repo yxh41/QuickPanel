@@ -148,6 +148,14 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
     [actions addObject:@{@"id": @"panel.hide",
                          @"title": @"快捷面板 · 收起",
                          @"symbolName": @"chevron.down.square.fill"}];
+    // 音量面板：绑手势一步到位的入口。
+    // 🔴 单独给一个 `panel.volume` 而不是让用户在 Actra 里去找「按钮.N」：
+    //    按钮序号会随他在面板里增删按钮而变（button.3 可能明天就是别的功能），
+    //    挂到手势上的东西不能有这种漂移。
+    [actions addObject:@{@"id": @"panel.volume",
+                         @"title": @"音量面板 · 展开",
+                         @"description": @"音量 / 铃声 / 闹钟三条，卡片内展开",
+                         @"symbolName": @"slider.horizontal.3"}];
 
     NSArray<QPButton *> *buttons = [QPConfig shared].buttons;
     NSUInteger idx = 0;
@@ -172,7 +180,7 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
         _actionButtons[aid] = b;
     }
 
-    QPLog(@"[actra] 定义已生成：%lu 个动作（7 通用 + %lu 按钮）",
+    QPLog(@"[actra] 定义已生成：%lu 个动作（8 通用 + %lu 按钮）",
           (unsigned long)actions.count, (unsigned long)_actionButtons.count);
 
     return @{
@@ -237,6 +245,12 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
     }
     if ([actionIdentifier isEqualToString:@"panel.show"]) {
         BOOL ok = [[QPQuickPanel shared] show];
+        finish(ok ? ActraPluginResultSuccess : ActraPluginResultUnavailable,
+               ok ? nil : @"面板窗口没能创建，详见 qp.log");
+        return;
+    }
+    if ([actionIdentifier isEqualToString:@"panel.volume"]) {
+        BOOL ok = [[QPQuickPanel shared] showVolume];
         finish(ok ? ActraPluginResultSuccess : ActraPluginResultUnavailable,
                ok ? nil : @"面板窗口没能创建，详见 qp.log");
         return;

@@ -81,7 +81,7 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 }
 
 static NSArray<NSString *> *QPActionIDs(void) {
-    return @[ @"app", @"url", @"shortcut", @"menu", @"lock", @"flashlight", @"respring" ];
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -89,6 +89,7 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"url"])        return @"打开 URL（值 = 链接）";
     if ([aid isEqualToString:@"shortcut"])   return @"运行快捷指令（值 = 指令名）";
     if ([aid isEqualToString:@"menu"])       return @"子菜单（子项在 config.plist 的 items 里写）";
+    if ([aid isEqualToString:@"volume"])     return @"音量面板（音量/铃声/闹钟，卡片内展开）";
     if ([aid isEqualToString:@"lock"])       return @"锁屏";
     if ([aid isEqualToString:@"flashlight"]) return @"手电筒";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
@@ -112,6 +113,7 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
         @{ @"title": @"快捷指令",   @"symbol": @"bolt.fill",        @"action": @"shortcut",   @"value": @"" },
         @{ @"title": @"子菜单",     @"symbol": @"list.bullet",      @"action": @"menu",       @"value": @"" },
+        @{ @"title": @"音量面板",   @"symbol": @"slider.horizontal.3", @"action": @"volume",   @"value": @"" },
         @{ @"title": @"自定义 App", @"symbol": @"",                @"action": @"app",        @"value": @"" },
         @{ @"title": @"自定义 URL", @"symbol": @"link",            @"action": @"url",        @"value": @"" },
     ];
@@ -382,6 +384,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"url"])        return @[ @"link", @"globe" ];
     if ([action isEqualToString:@"shortcut"])   return @[ @"bolt.fill", @"list.bullet" ];
     if ([action isEqualToString:@"menu"])       return @[ @"list.bullet", @"square.grid.2x2" ];
+    if ([action isEqualToString:@"volume"])     return @[ @"slider.horizontal.3", @"speaker.wave.2.fill" ];
     if ([action isEqualToString:@"lock"])       return @[ @"lock.fill" ];
     if ([action isEqualToString:@"flashlight"]) return @[ @"flashlight.on.fill", @"sun.max.fill" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];

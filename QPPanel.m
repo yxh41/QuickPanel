@@ -4,6 +4,7 @@
 #import "QPStore.h"
 #import "QPSettings.h"
 #import "QPAppIcon.h"
+#import "QPVolumePanel.h"
 #import <QuartzCore/QuartzCore.h>   // CAKeyframeAnimation（拒绝反馈的抖动），别指望 UIKit 顺手带进来
 #import <math.h>                    // pow / cos / M_PI（果冻关键帧的衰减与相位）
 
@@ -320,6 +321,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 - (void)pushMenu:(QPButton *)menu;           // 进子菜单（卡片内换一级，不弹窗）
 - (void)popMenu;                             // 返回上一级
 - (void)applyMenuLevelChange;                // 内部：换级后的重排 + 动画
+- (void)enterVolumeModeAnimated:(BOOL)animated;   // 进音量面板（卡片内换内容，不弹窗）
+- (void)exitVolumeMode;                      // 退出音量面板，回到网格
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
 @end
 
@@ -335,6 +338,10 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     UILabel *_menuTitle;
     UIView *_menuSep;
     NSMutableArray<QPButton *> *_menuPath;   // 展开路径，支持子菜单再嵌套
+    // 音量面板：**同一张卡片换内容**，和子菜单平级。独立 ivar 而不是往 _menuPath 里塞哨兵 ——
+    // 哨兵会污染「返回上一层」的语义，最后分不清"返回"该退回子菜单还是退回网格。
+    QPVolumePanelView *_volumeView;
+    BOOL _volumeMode;
     BOOL _presenting;
     QPAnchor _anchor;
 }
@@ -374,6 +381,12 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     _collection.showsVerticalScrollIndicator = NO;
     [_collection registerClass:[QPCell class] forCellWithReuseIdentifier:@"QPCell"];
     [_card addSubview:_collection];
+
+    // 音量面板：盖在网格上方（网格这时只是隐藏，不销毁 —— 返回时不用重建 30 个格子状态）。
+    // 加在 `_menuHeader` **之前**，这样返回条永远压在它上面。
+    _volumeView = [[QPVolumePanelView alloc] initWithFrame:CGRectZero];
+    _volumeView.hidden = YES;
+    [_card addSubview:_volumeView];
 
     // 子菜单返回条：`‹ 返回` + 当前这一级的名字。默认隐藏，根层不占高度。
     _menuHeader = [[UIView alloc] init];
@@ -483,6 +496,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     // 🔴 每次刷新都回到根层：上一次在子菜单里关掉面板，下次一拉还停在第 2 层
     //    会让人以为「面板打不开了/少了几个按钮」。展开、设置页返回都走这条路。
     [_menuPath removeAllObjects];
+    // 音量面板也一样要复位：上次在音量面板里关掉，这次一拉还是音量面板会让人以为按钮没了。
+    _volumeMode = NO;
+    [_volumeView stopObserving];
     _menuTitle.text = @"";
     [_collection reloadData];
     [self layoutPanel];
@@ -494,6 +510,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     UIImpactFeedbackGenerator *fb =
         [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [fb impactOccurred];
+    // 音量面板是「更深一层」，所以先退它 —— 反过来的话，从音量面板返回会直接把子菜单退掉，
+    // 用户一下跳两级，而他的手指只点了上面那个返回键。
+    if (_volumeMode) { [self exitVolumeMode]; return; }
     [self popMenu];
 }
 
@@ -531,6 +550,44 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     [self applyMenuLevelChange];
 }
 
+#pragma mark - 音量面板（卡片内换内容）
+
+/// 进音量面板。和 `pushMenu:` 同一套机制：**同一张卡片换内容**，不新建窗口、不弹 alert。
+/// 好处是磨砂、圆角、拖拽收起、锚点、外面的点击收起、窗口贴合全部白拿，
+/// 而且「音量面板」和「按钮网格」不会出现两套状态（这正是本项目反复栽过的地方）。
+- (void)enterVolumeModeAnimated:(BOOL)animated {
+    if (_volumeMode) return;
+    _volumeMode = YES;
+    [_volumeView startObserving];
+    [_volumeView reloadFromSystem];      // 别拿上次打开时的旧值开局
+    // 先打"选刀"那一行（`QPVolumeAvailable` 内部探测时输出），再打三个通道的读数。
+    // 🔴 拖不动的时候，第一个要能回答的问题就是"刀挑到了没有"，这两行必须出现在同一次进入里。
+    (void)QPVolumeAvailable();
+    QPVolumeLogOnce();
+    QPLog(@"[volume] 进入音量面板（音量层%@）",
+          QPVolumeAvailable() ? @"可用" : @"不可用 ⇒ 滑块只读");
+
+    if (!animated) {
+        // 面板正要弹出来：直接按最终尺寸排一次，卡片一出现就是音量面板的大小。
+        // 这里**不能**调 applyMenuLevelChange —— 那会在弹出动画之前再播一次长高动画。
+        [self layoutPanel];
+        return;
+    }
+    // 卡片高度会变 ⇒ 必须先铺满窗口，否则新卡片被「贴着旧尺寸」的窗口裁掉一截。
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    [self applyMenuLevelChange];
+}
+
+- (void)exitVolumeMode {
+    if (!_volumeMode) return;
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    _volumeMode = NO;
+    // 离开就停止听：面板不在屏幕上时收音量通知只是白改一堆隐藏的滑块值，
+    // 而且下次进来会先 reload，本来也不需要它维护。
+    [_volumeView stopObserving];
+    [self applyMenuLevelChange];
+}
+
 - (void)popMenu {
     if (!_menuPath.count) return;
     if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
@@ -543,13 +600,15 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 /// 结束后统一走 `layoutPanel` 归一，再把窗口收回新卡片大小。
 - (void)applyMenuLevelChange {
     QPButton *top = _menuPath.lastObject;
-    _menuTitle.text = top.title ?: @"";
+    // 标题：音量面板是自己的名字，不进 `_menuPath`（它不是一个按钮层级）。
+    _menuTitle.text = _volumeMode ? @"音量" : (top.title ?: @"");
 
     // 数据先换：`sizeForItem` / `gridContentHeight` 都要按**新**的一级算。
     [_collection reloadData];
     _collection.contentOffset = CGPointZero;
     _collection.alpha = 0;
-    if (_menuPath.count) {          // 进子菜单：返回条淡入（返回根层时它会直接隐藏）
+    _volumeView.alpha = 0;
+    if (_menuPath.count || _volumeMode) {   // 进子菜单/音量面板：返回条淡入（回根层时直接隐藏）
         _menuHeader.hidden = NO;
         _menuHeader.alpha = 0;
     }
@@ -564,6 +623,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         self->_blur.frame = self->_card.bounds;
         [self layoutCardSubviews];      // 返回条 + 网格跟着卡片一起变
         self->_collection.alpha = 1;
+        self->_volumeView.alpha = 1;
         self->_menuHeader.alpha = 1;
     } completion:^(BOOL finished) {
         // 归一到唯一出口：动画值算出来的结果必须和静态布局一致，差一点都会在收尾时跳一下。
@@ -611,11 +671,13 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     return top.items ?: @[];
 }
 
-- (CGFloat)menuHeaderHeight { return _menuPath.count ? QPMenuHeaderHeight : 0.0; }
+- (CGFloat)menuHeaderHeight { return (_menuPath.count || _volumeMode) ? QPMenuHeaderHeight : 0.0; }
 
 /// 网格内容总高（不含返回条）。🔴 卡片高度和 `scrollEnabled` 都从这一个函数取 ——
 ///    各算一遍的后果是「卡片按 3 行算、滚动按 4 行判」，要么留白要么判错翻页/收起。
 - (CGFloat)gridContentHeight {
+    // 音量面板的高度是它自己定的（三条竖条 + 内边距），不随列数/按钮数变。
+    if (_volumeMode) return QPVolumePanelHeight;
     NSInteger cols = [self effectiveColumns];
     NSInteger count = (NSInteger)[self displayedButtons].count;
     NSInteger rows = (count + cols - 1) / cols;
@@ -689,10 +751,18 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     _menuSep.frame = CGRectMake(QPInset, MAX(0, header - hair),
                                 MAX(0, size.width - QPInset * 2.0), hair);
 
-    _collection.frame = CGRectMake(0, header, size.width, MAX(0, size.height - header));
+    // 网格与音量面板**同一块矩形**、互斥显示：两处各算一份 frame，
+    // 迟早出现「换回网格时格子偏了半个内边距」。
+    CGRect content = CGRectMake(0, header, size.width, MAX(0, size.height - header));
+    _collection.frame = content;
+    _collection.hidden = _volumeMode;
+    _volumeView.hidden = !_volumeMode;
+    _volumeView.frame = content;
     // 内容比可见区高才允许滚动。`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
     // 判错的表现是「想翻页结果面板缩走了」。
-    _collection.scrollEnabled = ([self gridContentHeight] > MAX(0, size.height - header) + 0.5);
+    // 音量面板永远不该滚（拖滑块和拖卡片是两件事，别让手势串味）。
+    _collection.scrollEnabled = (!_volumeMode) &&
+        ([self gridContentHeight] > MAX(0, size.height - header) + 0.5);
 }
 
 - (void)layoutPanel {
@@ -1079,6 +1149,14 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
         return;
     }
 
+    // 音量面板同理：它在**卡片里**换内容，不弹窗、不收面板。
+    // 🔴 放在 `canRunButton:` 之前：音量面板没有"发不发得出去"这回事（它不改前台的 App），
+    //    拿 canRun 去问会得到"没有 value ⇒ 发不出去"的错误结论，然后卡片抖一下什么都不发生。
+    if ([[b.action lowercaseString] isEqualToString:@"volume"]) {
+        [self enterVolumeModeAnimated:YES];
+        return;
+    }
+
     if (![QPAction needsConfirmForButton:b]) {
         // 🔴 先问「发不发得出去」，再决定收不收面板。
         //    值没填 / URL 不合法这类情况，收起之后屏幕一片安静 —— 用户只会说「点了没反应」。
@@ -1167,6 +1245,12 @@ static void QPDismissControlCenterIfPresented(void) {
 ///    钩子以为还开着、面板以为已经关了，于是「点外面没反应」或者「点卡片里反而关了」。
 ///    代价是「全进程只能有一个面板」；哪天要开第二个面板，这里必须改回实例变量。
 static BOOL gQPPanelOpen = NO;
+
+/// `showVolume` 在调 `showFrom:` 之前置 YES，`showFrom:` 播弹出动画前读它一次。
+/// 🔴 用一个"穿过 showFrom"的一次性标记，而不是给 showFrom 加参数：
+///    showFrom 有 6 个调用点（音量键 / 状态栏 / Home 条 / Actra 四个位置 / 设置页返回），
+///    加参数等于让每个调用点都表态一次「我要不要音量面板」——它们都不要，只会被抄错。
+static BOOL gQPStartInVolume = NO;
 /// 面板外那串触摸是否正在被我们吞掉（从第一下按下到所有手指抬起）。
 static BOOL gQPSwallowTouch = NO;
 /// 面板自己的窗口。**强引用**：它跟进程同寿（收起只是 hidden）。
@@ -1259,6 +1343,20 @@ static UIWindow *gQPPanelWindow = nil;
 
 - (BOOL)show { return [self showFrom:QPAnchorAuto]; }
 
+- (BOOL)showVolume {
+    if (!_window || _window.hidden) gQPPanelOpen = NO;
+    if (!gQPPanelOpen) {
+        // 面板还没开：让「音量模式」在弹出动画**之前**就设好，卡片一出来就是最终尺寸。
+        gQPStartInVolume = YES;
+        BOOL ok = [self showFrom:QPAnchorAuto];
+        gQPStartInVolume = NO;
+        return ok;
+    }
+    // 已经开着（Actra 手势又触发一次）：就地换内容，走动画。
+    [_panel enterVolumeModeAnimated:YES];
+    return YES;
+}
+
 - (BOOL)showFrom:(QPAnchor)anchor {
     // 🔴 先以**窗口实测**对齐状态，再看布尔：布尔脱钩时（见 `hide` 的注释）这里若照旧
     //    `if (gQPPanelOpen) return YES;`，就会把一个"其实看不见的面板"当成已展开 ——
@@ -1307,6 +1405,9 @@ static UIWindow *gQPPanelWindow = nil;
         [_panel dismissViewControllerAnimated:NO completion:nil];
     }
     [_panel refreshWithConfig:[QPConfig shared] anchor:resolved];
+    // 🔴 由 `showVolume` 预置：refresh 复位了音量模式，这里在**播动画之前**重新设上，
+    //    这样卡片是按音量面板的尺寸算出来的，弹出过程不会先矮后长。
+    if (gQPStartInVolume) [_panel enterVolumeModeAnimated:NO];
 
     __weak typeof(self) weakSelf = self;
     [_panel presentAnimatedWithCompletion:^{
