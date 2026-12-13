@@ -249,6 +249,26 @@ static void QPFrostCell(UITableViewCell *cell) {
     }
 }
 
+/// v0.0.71 残影修复：push 子页的动画期间，磨砂是半透明的，会把它底下**还没退场的旧页**
+///     一起模糊进来 —— 用户看到「磨砂背景后面有残留，滑完才消失」。
+/// 🔴 修在动画窗口内：viewWillAppear 垫一张不透明实色盖住旧页，动画**结束**再恢复 clear。
+///    恢复必须走 transitionCoordinator 的 completion（精确落在动画结束那一帧）：
+///    delay(0) 跑在动画之前，实底提前撤掉 = 残影照旧，等于没改。
+/// 🔴 只作用于被 push 的子页（栈深 > 1）。主页是 present 出来的 modal，栈深为 1，
+///    它底下是桌面、本来就该透出磨砂，垫实底会把通透效果毁掉。
+/// 🔴 transitionCoordinator 为 nil（无动画 push / 已显示页）就什么都不做：
+///    安全降级——最多残影还在，绝不会把页面永久留在实底。
+static void QPFrostedPushGuard(UITableViewController *vc) {
+    if (vc.navigationController.viewControllers.count <= 1) return;
+    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator;
+    if (!tc) return;
+
+    vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    [tc animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        vc.view.backgroundColor = [UIColor clearColor];
+    }];
+}
+
 /// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
 ///    下面三处只保留调用，不再有自己的定义 —— 否则同一个动作会长出两种颜色。
 
@@ -482,6 +502,11 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
     QPApplyFrostedSettings(self);
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    QPFrostedPushGuard(self);
+}
+
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
     QPFrostCell(cell);
 }
@@ -554,6 +579,11 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
         _current = symbol ?: @"";
     }
     return self;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    QPFrostedPushGuard(self);
 }
 
 - (void)viewDidLoad {
@@ -746,6 +776,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    QPFrostedPushGuard(self);
     // 从「设置」App 刷新完、或从「快捷指令」跑完导出再回来，这里的行数要跟着更新。
     self.clipItems = [QPShortcutCatalog shortcutsFromPasteboard] ?: @[];
     // 已经从剪贴板导入了就保留用户这次的选择，别被「重新读源」冲掉。
@@ -1062,6 +1093,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    QPFrostedPushGuard(self);
     [self.tableView reloadData];
 }
 
