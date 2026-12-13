@@ -291,6 +291,21 @@ static NSString *QPKeepsVolumeDetail(BOOL keysOn) {
     return keysOn ? @"关 = 音量键只当触发器，不出音量 HUD" : @"先打开上面那一行";
 }
 
+/// 按钮表的指纹：任何字段变化都会体现在 JSON 字节里。
+///
+/// 🔴 为什么用 `NSJSONWritingSortedKeys`：字典键序不保证稳定，不排序的话
+///    同一张表能算出两种字节，指纹就会「假变」⇒ 每次返回都白刷一遍。
+/// 🔴 序列化失败返回 nil：调用方拿 nil 比较必然不相等 ⇒ 退化成「照旧刷」。
+///    一个坏值不该让界面停在旧数据上（`isValidJSONObject` 是全或无，别指望局部成功）。
+static NSString *QPButtonsSignature(void) {
+    NSArray *btns = [QPStore shared].buttons;
+    if (!btns) return nil;
+    NSData *d = [NSJSONSerialization dataWithJSONObject:btns
+                                                options:NSJSONWritingSortedKeys
+                                                  error:NULL];
+    return d ? [d base64EncodedStringWithOptions:0] : nil;
+}
+
 /// v0.0.72 残影根治：**离场页的卡片淡出**。
 /// 🔴 残影的物理根因不是磨砂画错，是「卡片半透明 + 转场期间两页重叠」：
 ///    上层页的磨砂会糊出下层页的卡片，糊成色块 ≠ 没有。真机证词：慢慢滑返回时
@@ -1482,6 +1497,11 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     QPSectionButtons,
 };
 
+@interface QPSettingsViewController ()
+/// 上次见到的按钮表指纹（v0.0.77）。从子页回来只有它变了才刷按钮那一节。
+@property (nonatomic, copy) NSString *buttonsSignature;
+@end
+
 @implementation QPSettingsViewController
 
 - (instancetype)init {
@@ -1500,12 +1520,24 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     self.navigationController.navigationBar.prefersLargeTitles = YES;
     // 行高交给 heightForRowAtIndexPath:，这里不再写死一个全局值。
+    // 🔴 首屏先把指纹记下来（必须是**同步**）：否则紧接着的第一次 viewWillAppear
+    //    会以「nil ≠ 有值」白刷一次按钮节。
+    self.buttonsSignature = QPButtonsSignature();
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     QPEnsureVisible(self);         // 本页离场时淡到 0，pop 回来必须复原
-    [self.tableView reloadData];   // 从编辑页回来时按钮表可能变了
+    // 🔴 v0.0.77：不能整表 reloadData。
+    //    它会把外观/弹出动画/触发/横屏四节的 cell 全部重建 —— 62% 半透明的卡片会闪成实底
+    //    （0.0.75 真机已证「不重建就不闪」），还会白扔一遍四个 stepper 的实例。
+    //    从子页回来**真正可能变的只有按钮表**（编辑 / 新增 / 删除 / 排序），所以只比它的指纹，
+    //    变了才刷按钮那一节；没变就一行都不碰。
+    NSString *sig = QPButtonsSignature();
+    if ([sig isEqualToString:self.buttonsSignature]) return;
+    self.buttonsSignature = sig;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionButtons]
+                  withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -2048,7 +2080,8 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
         if (idx < 0 || idx >= (NSInteger)tpl.count) return;
         [[QPStore shared].buttons addObject:[NSMutableDictionary dictionaryWithDictionary:tpl[(NSUInteger)idx]]];
         [[QPStore shared] commit];
-        [s.tableView reloadData];
+        // 🔴 不在这里 reloadData：主页这时还被选择页盖着，刷了也看不见；
+        //    返回时 `viewWillAppear` 会按按钮表指纹刷那一节（v0.0.77）。
     };
     [self.navigationController pushViewController:vc animated:YES];
 }
