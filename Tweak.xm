@@ -40,8 +40,6 @@ static void QPLogClassPresence(void) {
     NSArray<NSString *> *names = @[
         @"SBGrabberTongue",
         @"SBControlCenterController",
-        @"SBHomeGrabberRevealGesturesManager",
-        @"SBReachabilityManager",
         @"SBFluidSwitcherGestureManager",
     ];
     for (NSString *n in names) {
@@ -76,13 +74,7 @@ static BOOL QPPullIsDownwardsAtEnd(UIGestureRecognizer *g, CGFloat minDist, NSSt
 
 - (void)_handlePullGesture:(id)gesture {
     if (![QPConfig shared].triggerHomeBar) {
-        // 内建触发器关掉时**只留观测**：这时触发权在 Actra 手上，
-        // 我们既不开面板也不拦，但要知道系统还在走这条路。
-        static int seen = 0;
-        if (seen < 5) {
-            seen++;
-            QPLog(@"[grabber] 走过第 %d 次 ⇒ 内建触发器已关（交给 Actra），原样放行", seen);
-        }
+        // 内建触发器关掉时：触发权在 Actra 手上，我们既不开面板也不拦，原样放行。
         %orig;
         return;
     }
@@ -218,38 +210,6 @@ static BOOL QPStatusPullActive = NO;
     }
     // Changed：既然 Began 已接管，这里就不给系统，控制中心不跟手下探
     if (QPStatusPullActive) return;
-    %orig;
-}
-
-%end
-
-#pragma mark - 只读观测：确认系统实际走的是哪条门
-//
-// 这两个只打日志、不拦：装完后如果上面两个触发器一次都没命中，
-// 但这里有命中，就说明「下拉」走的是另一条路 —— 那是有判别力的证据，
-// 比盲目再加五个 hook 有用。
-
-%hook SBHomeGrabberRevealGesturesManager
-
-- (void)_edgePanChanged:(id)gesture {
-    static int n = 0;
-    if (n < 8) {
-        n++;
-        QPLog(@"[observe] HomeGrabberReveal _edgePanChanged: 第 %d 次（只观测，不拦）", n);
-    }
-    %orig;
-}
-
-%end
-
-%hook SBReachabilityManager
-
-- (void)_activateReachability:(id)sender {
-    static int n = 0;
-    if (n < 8) {
-        n++;
-        QPLog(@"[observe] Reachability _activateReachability: 第 %d 次（只观测，不拦）", n);
-    }
     %orig;
 }
 

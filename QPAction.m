@@ -126,76 +126,6 @@ static BOOL QPOpenApp(NSString *bundleID) {
     return ok;
 }
 
-/// 只读诊断 v0.0.53：量「系统认不认这个 URL scheme」，**带对照校准**。
-///
-/// 🔴 为什么换掉 v0.0.52 的 `applicationsForOpeningURL:`：真机 0.0.52 日志里它直接走了
-///    「不可用」分支 —— iOS 16 的 `LSApplicationWorkspace` 上没有这个方法。
-///    那版量到的是「我以为的 API 不存在」，不是「有没有人认领」，问题一个字都没回答。
-/// 🔴 为什么必须带对照：`canOpenURL:` 在 SpringBoard 里也可能被限制成恒 NO。只量目标
-///    一条，读出来 NO 时无法区分「真没人注册这个 scheme」和「这个查询在这儿根本不设防」
-///    —— 那又是一条**没有分辨力的读数**，正是本轮反复踩的坑（`prevKey=` 就是这样骗了我一轮）。
-///    所以同时量三条，自带分母：
-///      · `weixin://`            —— 必然有 App 注册（校准用的「已知阳性」）
-///      · `qp-no-such-scheme-zz:` —— 必然没人注册（校准用的「已知阴性」）
-///      · 目标                    —— 要问的那条
-///    判读：假 scheme=NO 且 weixin=YES ⇒ 校准通过，目标那条可信；
-///          假 scheme 也回 YES ⇒ 这个查询在这儿不设防，目标读数无意义。
-/// ⚠️ 纯只读：只问不 openURL、不改状态。会用到 UIApplication ⇒ 只在主线程调。
-static NSString *QPCanOpen(NSURL *u) {
-    if (!u) return @"URL解析失败";
-    UIApplication *app = [UIApplication sharedApplication];
-    if (!app) return @"无UIApplication";
-    return [app canOpenURL:u] ? @"YES" : @"NO";
-}
-
-static void QPDiagSchemeClaim(NSString *value) {
-    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    NSString *known = QPCanOpen([NSURL URLWithString:@"weixin://"]);
-    NSString *bogus = QPCanOpen([NSURL URLWithString:@"qp-no-such-scheme-zz://x"]);
-    NSString *target = QPCanOpen([NSURL URLWithString:value]);
-    QPLog(@"[diag] 认领 %@ ⇒ 目标=%@ 校准阳性(weixin)=%@ 校准阴性(假scheme)=%@ +%.0fms",
-          value, target, known, bogus, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
-    // 把校准结论一并写进日志：下次不必再对着一串 YES/NO 猜它到底能不能当证据。
-    if (![bogus isEqualToString:@"NO"]) {
-        QPLog(@"[diag] 校准失败：假 scheme 也回 %@ ⇒ canOpenURL 在此不设防，目标读数无意义",
-              bogus);
-    } else if (![known isEqualToString:@"YES"]) {
-        QPLog(@"[diag] 校准失败：必然注册的 weixin 也回 %@ ⇒ 查询本身被挡，目标读数无意义",
-              known);
-    } else {
-        QPLog(@"[diag] 校准通过 ⇒ 目标读数可信（YES=有 App 注册该 scheme，NO=没有）");
-    }
-}
-
-/// 只读诊断 v0.0.53：把 `LSApplicationWorkspace` 方法表里跟 app/url/scheme 有关的名字抄下来。
-///
-/// 🔴 目的：**一次性问清这个类到底有哪些 API**，而不是再去猜第七个选择器名。
-///    猜名字的代价这一轮已经付过两次：`applicationsForOpeningURL:`（不存在）、以及
-///    四种发法组合（全无效）。
-/// ⚠️ 安全边界：只点一个类、只收名字、命中超过 40 条截断；全部打完才写「结束」这一行
-///    —— 没有「结束」就说明中途崩了（尾部 checkpoint）。
-static void QPDiagWorkspaceMethods(void) {
-    Class cls = NSClassFromString(@"LSApplicationWorkspace");
-    if (!cls) { QPLog(@"[diag] 方法表 ⇒ LSApplicationWorkspace 不存在"); return; }
-    unsigned int total = 0;
-    Method *ms = class_copyMethodList(cls, &total);
-    if (!ms) { QPLog(@"[diag] 方法表 ⇒ 拿不到方法表"); return; }
-    NSMutableArray *hit = [NSMutableArray array];
-    for (unsigned int i = 0; i < total && hit.count < 40; i++) {
-        NSString *n = NSStringFromSelector(method_getName(ms[i]));
-        if (!n) continue;
-        NSString *low = n.lowercaseString;
-        if ([low containsString:@"url"] || [low containsString:@"application"] ||
-            [low containsString:@"scheme"] || [low containsString:@"install"]) {
-            [hit addObject:n];
-        }
-    }
-    free(ms);
-    QPLog(@"[diag] 方法表 共 %u 个，命中 %lu：%@", total, (unsigned long)hit.count,
-          [hit componentsJoinedByString:@" | "]);
-    QPLog(@"[diag] 方法表 结束");
-}
-
 /// 等面板窗口**真的**从屏幕上消失，再发公开 `openURL:`。轮询上界约 640ms。
 ///
 /// 🔴🔴🔴 为什么必须等（这是 v0.0.54 唯一的行为改动）：
@@ -217,48 +147,22 @@ static void QPDiagWorkspaceMethods(void) {
 /// 🔴 超时兜底：窗口一直不消失也必须发，否则动作永久失效。两路都只发一次。
 static const int kQPWaitPanelGoneMaxAttempts = 40;   // 16ms × 40 ≈ 640ms
 
-/// Faircopy 现场探针（v0.0.56，**只读**，不改任何发送行为）。
-///
-/// 🔴 为什么把 v0.0.55 那套「读票据」整个换掉 —— 它两条读数**一条分辨力都没有**：
-///    · `faircopy_panel_claim.json`：读源码（`FC_TryClaimPanelTicket`，3.0.192）才知道，
-///      roothide 上它**先问 AIGate 网关** `http://127.0.0.1:5540/metrics?query=claim`，
-///      网关答了就把票放在内存里（`gFCPanelClaimViaGateway = YES`）**根本不建文件**。
-///      ⇒ 「claim 无」既可能是「没走到抢票」也可能是「走网关抢到了」。零分辨力。
-///    · `faircopy_panel_pending.json`：只有 AIGate 那条兜底路才写，且会被 AIGate 自己删。
-///      ⇒ 「无」同样两义。两个文件都只能当「有 = 确定」的单向证据。
-///    真机 0.0.55 日志恰好印证：六次尝试全是 `pending 无 + claim 无`，可用户说
-///    「偶尔面板有出来」—— 同一串读数既对应成功也对应失败，这就是判据本身坏了。
-///
-/// 这一版改成两样**真能分开**的量：
-///   ① **真值**：Faircopy 自己在「真的有一张卡到了屏幕上」时发一条 Darwin 广播
-///      `wiki.qaq.faircopy.presented`（源码 `FC_AnnouncePanelPresented`，只在呈现计数
-///      0→1 那一下发一次，任何路径都发）。⇒ 每次尝试的成败变成日志里的一个计数，
-///      不用再问用户「这次出来没」。
-///   ② **原因**：它自己的决策 trace `faircopy_panel.log`，每个闸门都留一行
-///      （`SpringBoard stands down, a card is already up elsewhere` /
-///        `stand down, this process already has a card up` /
-///        `stand down, the ticket belongs to another process` /
-///        `ticket won, presenting` / `presenter declined, nothing reached the screen`）。
-///      trace 由 `faircopy_debug` 标记控制，而该标记**每个进程只在启动时读一次**
-///      ⇒ 必须由 deb 的 `postinst` 在 SpringBoard 起来之前放好（见 layout/DEBIAN/postinst）。
+/// Faircopy 侧只留两样东西（探针已在 v0.0.80 全拆）：
+///   ① `faircopy_debug` 标记 —— 决定 Faircopy **自己**写不写决策 trace，本进程零开销；
+///      trace 文件可以在设备上直接看，不需要我们再读一遍（读它才是真开销）。
+///   ② 「卡到屏幕」Darwin 广播 `wiki.qaq.faircopy.presented` —— 闸门①的唯一信号源。
 static NSString *const kQPFCDir     = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate";
-static NSString *const kQPFCTrace   = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_panel.log";
 static NSString *const kQPFCMarker  = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_debug";
-static NSString *const kQPFCPending = @"/var/mobile/Library/Preferences/wiki.qaq.ai.gate/faircopy_panel_pending.json";
 
 static CFAbsoluteTime gQPTryT0 = 0;          // 本次尝试起点（算耗时用）
 static double gQPTryUnix = 0;                // 本次尝试起点（Unix 秒，用来筛 trace 行）
 static int gQPTrySeq = 0;                     // 第几次尝试
-static volatile int gQPPresentedSeen = 0;     // 本次尝试收到几次「卡到屏幕」广播
-static volatile CFAbsoluteTime gQPPresentedAt = 0;
-static double gQPTraceLastEpoch = 0;          // 已经打过的 trace 行时间戳，避免重复打印
 
 /// 🔴 v0.0.64：按「第几次尝试」记账，槽里存的是 **seq 本身**（不是 0/1）。
 ///
-/// 为什么必须多这一层：探针链是**异步且不随新点击中止**的（每次点击各起一条、旧的继续跑完）。
-/// 而 `gQPPresentedSeen` 在每次新点击时被清 0 ⇒ 旧链在第 S 次的 +3.2s 醒来时，
-/// 读到的已经是第 S+1 次（或更后）的计数 ⇒ 它拿别人的卡当自己的卡，
-/// 或拿自己的卡当别人的。「第几次」这个量一旦只存在一个全局计数器里就会串台，
+/// 为什么必须多这一层：广播是**异步**的，晚到的广播可能落在下一次点击之后。
+/// 0.0.64 实测过这个串台：旧回调拿别人的卡当自己的卡 ⇒ 闸门①误判 ⇒ 补出第二张卡。
+/// 「第几次」这个量一旦只存在一个全局计数器里就会串台，
 /// 所以按槽记 seq：`槽[seq & 63] == seq` 才等于「**这一次**有卡」。
 /// 64 次点击一轮，超过才会覆盖（真到那时日志也不会一天看 64 次）。
 #define QP_SEQ_SLOTS 64
@@ -281,7 +185,7 @@ static BOOL QPPresentedForSeq(int seq) {
 ///
 /// 窗口取 30s：兜底档 6s、探针最晚 8s，一次尝试 30s 后必然结束了；
 /// 而真机最慢的呈现也只到 4.5s，30s 足够宽，不会漏掉任何属于本次的广播。
-/// ⛔ 超窗时**不记账**（不写 `gQPPresentedSeqOf`、不动 `gQPPresentedSeen`）：
+/// ⛔ 超窗时**不记账**（不写 `gQPPresentedSeqOf`）：
 ///    留一个假「有卡」只会让闸门①在下次点击时读到别人的卡。但必须留一行痕迹，
 ///    否则「广播来过」这件事就静默消失了（静音≠删探针）。
 static const double kQPBroadcastWindow = 30.0;
@@ -294,16 +198,13 @@ static void QPFCPresentedCallback(CFNotificationCenterRef center, void *observer
     if (gQPTryT0 <= 0) { return; }
     double elapsed = CFAbsoluteTimeGetCurrent() - gQPTryT0;
     if (elapsed > kQPBroadcastWindow) {
-        QPLog(@"[diag] 广播 迟到/外来：距上次尝试 %.0fs（>%.0fs 窗口）⇒ **不算**到第 %d 次头上"
+        QPLog(@"[fc] 广播 迟到/外来：距上次尝试 %.0fs（>%.0fs 窗口）⇒ **不算**到第 %d 次头上"
                "（这条不是我们的卡，别把它读成「两张卡」）",
               elapsed, kQPBroadcastWindow, gQPTrySeq);
         return;
     }
-    gQPPresentedAt = CFAbsoluteTimeGetCurrent();
-    gQPPresentedSeen = gQPPresentedSeen + 1;
     gQPPresentedSeqOf[gQPTrySeq & (QP_SEQ_SLOTS - 1)] = gQPTrySeq;
-    QPLog(@"[diag] 卡到屏幕 第 %d 次尝试收到 Faircopy 广播 +%.0fms（计数器 %d）",
-          gQPTrySeq, elapsed * 1000.0, gQPPresentedSeen);
+    QPLog(@"[fc] 卡到屏幕 第 %d 次 +%.0fms", gQPTrySeq, elapsed * 1000.0);
 }
 
 static void QPInstallFCPresentedObserver(void) {
@@ -314,37 +215,6 @@ static void QPInstallFCPresentedObserver(void) {
                                    NULL, QPFCPresentedCallback,
                                    CFSTR("wiki.qaq.faircopy.presented"),
                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    QPLog(@"[diag] 广播 已观察 wiki.qaq.faircopy.presented（这一行出现＝探针装上了）");
-}
-
-static NSString *QPFCMarkerState(void) {
-    return [[NSFileManager defaultManager] fileExistsAtPath:kQPFCMarker] ? @"有" : @"无";
-}
-
-/// 读 trace 的尾部 `back` 字节，切成非空行。文件和基线共用这一处读写，避免两套口径。
-static NSArray<NSString *> *QPFCTraceTail(unsigned long long back) {
-    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCTrace error:NULL];
-    unsigned long long size = attrs ? [attrs[NSFileSize] unsignedLongLongValue] : 0;
-    if (size == 0) { return @[]; }
-    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:kQPFCTrace];
-    if (!fh) { return @[]; }
-    if (back > size) { back = size; }
-    NSData *d = nil;
-    @try {
-        [fh seekToFileOffset:size - back];
-        d = [fh readDataToEndOfFile];
-    } @catch (NSException *e) {
-        d = nil;
-    }
-    [fh closeFile];
-    NSString *txt = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-    if (![txt isKindOfClass:[NSString class]]) { return @[]; }
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    for (NSString *raw in [txt componentsSeparatedByString:@"\n"]) {
-        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (line.length > 0) { [out addObject:line]; }
-    }
-    return out;
 }
 
 /// 标记文件缺失时补一个（幂等；构造函数里也会调一次，见 QPEnsureFCTraceMarker）。
@@ -353,167 +223,19 @@ static void QPFCTouchMarker(void) {
     if (![fm fileExistsAtPath:kQPFCDir]) { return; }      // Faircopy 没装，什么都不动
     if ([fm fileExistsAtPath:kQPFCMarker]) { return; }
     if ([fm createFileAtPath:kQPFCMarker contents:[NSData data] attributes:nil]) {
-        QPLog(@"[diag] marker 已补建 faircopy_debug（本进程的 trace 若已关，下一次 respring 才生效）");
+        QPLog(@"[fc] marker 已补建 faircopy_debug（本进程的 trace 若已关，下一次 respring 才生效）");
     }
 }
 
-/// 🔴 v0.0.64：这句改为**每进程只打一次**。
+/// 保证 Faircopy 的 `faircopy_debug` 标记在位（幂等）。
 ///
-/// 0.0.63 的日志里它出现了 5 次（构造函数 1 次 + 每次点击 1 次），每次都印同一句
-/// 「faircopy_debug=有」—— marker 是**文件存在性**，同一进程内不会变（要变也得 respring，
-/// 那就是新进程、新的一次）。所以重复那 4 行等于用同一句话挤掉别的诊断行
-/// （铁律 2：高频行挤掉一次性诊断 ⇒ 一次性的事只准打一次）。
-/// ⛔ 不是删探针：构造函数那一枪照打，`QPFCTouchMarker` 每次点击仍然跑（幂等、必要，
-///    万一别的进程把 marker 删了它得补回来），只是不再复述读数。
+/// 🔴 留着它的理由：marker 只决定**别人写不写 trace 文件**，本进程零运行时开销，
+///    而它仍是以后查 Faircopy 的唯一入口（trace 文件在设备上直接看即可）。
+/// ⛔ 构造函数那一枪必须留：Faircopy 每个进程只在启动时读一次 marker，晚放要等下一次
+///    respring。`QPFCTouchMarker` 每次点击也跑一遍（幂等）—— 万一别的进程把 marker
+///    删了，它得补回来。
 void QPEnsureFCTraceMarker(void) {
     QPFCTouchMarker();
-    static BOOL told = NO;
-    if (told) { return; }
-    told = YES;
-    QPLog(@"[diag] marker 本进程检查一次 ⇒ faircopy_debug=%@（有＝本进程 trace 会写；"
-           "同一进程内不变，所以这行只出现一次）",
-          QPFCMarkerState());
-}
-
-/// 一次性环境读数（v0.0.57，只读）：这三个量能直接分开「根本没拦到」和「拦到了但被丢掉」。
-///
-/// 🔴 为什么要在本地重问一遍：Faircopy 的两个入参我们看不到 ——
-///    `FC_ShouldPresentFaircopyPanelInPlace()` 看的是
-///      `FC_ForegroundKeyWindow()`（ForegroundActive 场景 + isKeyWindow 的窗口）；
-///    `FC_PresentPanelWhenUsable()` 第一句看的是 `applicationState`，**这一处丢弃只写
-///    WTILog（NSLog），不写 trace** ⇒ trace 空白既可能是「没拦到」也可能是「被这里丢了」。
-///    与其再赌一轮，不如把同样的问题在本地问一遍。
-/// 🔴 还要确认注入器在不在：0.0.56 那轮 `trace 新增 0 行` 有一个更朴素的可能 ——
-///    Faircopy 的 dylib 压根没进 SpringBoard。枚举已加载镜像一次问清。
-static void QPDiagEnvironment(void) {
-    static BOOL done = NO;
-    if (done) { return; }
-    done = YES;
-
-    UIApplication *app = [UIApplication sharedApplication];
-    NSInteger st = (NSInteger)app.applicationState;         // 0 Active / 1 Inactive / 2 Background
-    static const char *names[] = {"Active", "Inactive", "Background"};
-    const char *nm = (st >= 0 && st <= 2) ? names[st] : "?";
-    UIWindow *key = nil;
-    NSInteger totalScenes = 0, fgScenes = 0;
-    for (UIScene *scene in app.connectedScenes) {
-        totalScenes++;
-        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
-        UIWindowScene *ws = (UIWindowScene *)scene;
-        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
-        fgScenes++;
-        for (UIWindow *w in ws.windows) {
-            if (w.isKeyWindow) { key = w; break; }
-        }
-    }
-    QPLog(@"[diag] 环境 state=%ld(%s) 场景=%ld(ForegroundActive=%ld) keyWindow=%@",
-          (long)st, nm, (long)totalScenes, (long)fgScenes,
-          key ? NSStringFromClass([key class]) : @"无");
-    QPLog(@"[diag] 环境 判读 state≠Active ⇒ 被 FC_PresentPanelWhenUsable 丢掉（该处不写 trace）；"
-          @"state=Active 且 keyWindow=无 ⇒ 拦截条件不成立，走了 LaunchServices");
-
-    NSMutableArray<NSString *> *hits = [NSMutableArray array];
-    uint32_t n = _dyld_image_count();
-    for (uint32_t i = 0; i < n; i++) {
-        const char *p = _dyld_get_image_name(i);
-        if (!p) { continue; }
-        NSString *s = [NSString stringWithUTF8String:p];
-        if (![s isKindOfClass:[NSString class]]) { continue; }
-        if ([s containsString:@"Faircopy"] || [s containsString:@"WritingToolsInjector"]) {
-            [hits addObject:[s lastPathComponent]];
-        }
-    }
-    QPLog(@"[diag] 环境 镜像共 %u 个，命中 %lu 个：%@", n, (unsigned long)hits.count,
-          hits.count ? [hits componentsJoinedByString:@" | "] : @"（没有 ⇒ 注入器没进 SpringBoard，trace 永远空白）");
-}
-
-/// trace 基线：整个文件最后 12 行 + 文件年龄。**每个进程只打一次**，不限时间。
-///
-/// 🔴 为什么要打一次基线和「年龄」：0.0.56 只打「本次尝试之后新增的行」，于是当 marker
-///    在本进程启动时不存在（trace 全程关闭）时，输出就是一句 `新增 0 行` —— 分不出
-///    「没写」和「没到那一步」。基线的最后几行 + 年龄能判：这文件最近有没有人写过、
-///    上一轮是谁写的（行里有 pid 和 bundle）。
-static void QPDiagFCTraceBaseline(void) {
-    static BOOL done = NO;
-    if (done) { return; }
-    done = YES;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary *attrs = [fm attributesOfItemAtPath:kQPFCTrace error:NULL];
-    if (!attrs) {
-        QPLog(@"[diag] trace 基线 ⇒ 无 faircopy_panel.log（marker=%@）", QPFCMarkerState());
-        return;
-    }
-    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-    NSDate *m = attrs[NSFileModificationDate];
-    double age = m ? ([[NSDate date] timeIntervalSince1970] - m.timeIntervalSince1970) : -1.0;
-    NSArray<NSString *> *lines = QPFCTraceTail(65536);
-    NSUInteger from = (lines.count > 12) ? lines.count - 12 : 0;
-    QPLog(@"[diag] trace 基线 size=%llu age=%.1fs marker=%@ 共 %lu 行（打最后 %lu 行，不限时间）",
-          size, age, QPFCMarkerState(), (unsigned long)lines.count,
-          (unsigned long)(lines.count - from));
-    for (NSUInteger i = from; i < lines.count; i++) {
-        QPLog(@"[diag] trace 基线 | %@", lines[i]);
-    }
-}
-
-/// 🔴 v0.0.64：pending / trace 两条读数也带 `seq`（第几次点击）。
-///    0.0.63 的日志里 `pending r0` 与 `trace r0` 各出现 4 次、内容不同，光看行分不出
-///    是哪次点击的（四条探针链交错）。现在归一次点击就能顺着读。
-static void QPDiagFCPending(int seq, int round) {
-    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCPending error:NULL];
-    if (!attrs) {
-        QPLog(@"[diag] pending 第 %d 次 r%d ⇒ 无（两义：没走 AIGate 兜底路，或被 AIGate 自己删了）",
-              seq, round);
-        return;
-    }
-    NSDate *m = attrs[NSFileModificationDate];
-    double age = m ? ([[NSDate date] timeIntervalSince1970] - m.timeIntervalSince1970) : -1.0;
-    NSData *d = [NSData dataWithContentsOfFile:kQPFCPending];
-    NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-    if (![t isKindOfClass:[NSString class]]) { t = nil; }
-    if (t.length > 200) { t = [t substringToIndex:200]; }
-    QPLog(@"[diag] pending 第 %d 次 r%d ⇒ 有 %lu B age=%.1fs：%@", seq, round,
-          (unsigned long)d.length, age,
-          [(t ?: @"(非 UTF-8)") stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
-}
-
-/// 读 Faircopy 的决策 trace，只打「本次尝试之后写的、还没打过的那几行」。
-/// 🔴 行格式（`FC_TraceLine`）：`<epoch 秒> <pid> <bundle> <message>`。
-///    注意它是 Unix 秒（`timeIntervalSince1970`），不是 CFAbsoluteTime（ReferenceDate）
-///    —— 两个纪元差 978307200 秒，直接用 t0 比会把整段都筛掉（这条自己踩过）。
-static void QPDiagFCTrace(int seq, int round) {
-    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kQPFCTrace error:NULL];
-    NSString *marker = QPFCMarkerState();
-    if (!attrs) {
-        QPLog(@"[diag] trace 第 %d 次 r%d ⇒ 无 faircopy_panel.log（marker=%@）", seq, round, marker);
-        return;
-    }
-    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-
-    NSMutableArray<NSString *> *hit = [NSMutableArray array];
-    for (NSString *line in QPFCTraceTail(65536)) {
-        NSRange sp = [line rangeOfString:@" "];
-        if (sp.location == NSNotFound) { continue; }
-        double epoch = [[line substringToIndex:sp.location] doubleValue];
-        if (gQPTryUnix > 0 && epoch < gQPTryUnix - 2.0) { continue; }           // 只要本次尝试之后的
-        if (gQPTraceLastEpoch > 0 && epoch <= gQPTraceLastEpoch) { continue; }  // 上一轮已打过
-        [hit addObject:line];
-        if (hit.count > 40) { [hit removeObjectAtIndex:0]; }
-    }
-    if (hit.count > 0) {
-        NSString *last = hit.lastObject;
-        NSRange sp = [last rangeOfString:@" "];
-        if (sp.location != NSNotFound) {
-            gQPTraceLastEpoch = [[last substringToIndex:sp.location] doubleValue];
-        }
-    }
-    QPLog(@"[diag] trace 第 %d 次 r%d size=%llu marker=%@ 新增 %lu 行", seq, round, size, marker,
-          (unsigned long)hit.count);
-    NSUInteger from = (hit.count > 6) ? hit.count - 6 : 0;
-    for (NSUInteger i = from; i < hit.count; i++) {
-        QPLog(@"[diag] trace 第 %d 次 r%d | %@", seq, round, hit[i]);
-    }
 }
 
 /// 卡到屏幕的兜底重试（v0.0.58 引入，v0.0.63 砍成一档）。
@@ -751,103 +473,6 @@ static void QPFCResetStaleEditingResponder(NSString *when) {
     QPLog(@"[url] %@：清掉 stale responder %@ ⇒ 让它回落到前台 key window", when, desc);
 }
 
-/// 把 Faircopy 的 `presenter declined` 拆成「界面上到底缺什么」——**只读**。
-///
-/// 🔴 那句 WTILog 是 `external trigger dropped 3.0.205: presenter declined`
-///    `(kw=%lu keyWindow=%d rootPresenting=%@)` —— 它只进 NSLog，**不进 trace**，
-///    所以从 trace 看不到。GO 的条件里 `keyWindow=0`（拿不到前台 key window）
-///    是最可能的一种：`FC_MakeStandaloneAnchor` 第一句就要 `FC_ForegroundKeyWindow()`，
-///    拿不到直接返回 nil ⇒ `presented` 一直是 NO ⇒ 就是 declined。
-///    ⇒ 在**判定发生之后**（+1.2s）把同样几个量在本地说一遍，成败对照就出来了。
-static NSString *QPDescribePresentedChain(UIViewController *root) {
-    if (!root) { return @"无 rootVC"; }
-    NSMutableArray<NSString *> *chain = [NSMutableArray array];
-    UIViewController *cur = root.presentedViewController;
-    for (int i = 0; cur && i < 3; i++) {
-        [chain addObject:NSStringFromClass([cur class])];
-        cur = cur.presentedViewController;
-    }
-    return chain.count ? [chain componentsJoinedByString:@"→"] : @"无";
-}
-
-/// 🔴🔴🔴 v0.0.64 改名（原名 `QPDiagPresenterDecline`，日志前缀 `[diag] decline`）。
-/// 🔴 v0.0.65 再改一次措辞：`还没见到卡` → **`还没收到广播`**。
-///
-/// 0.0.63 真机给出了这条探针**说谎**的活证据：第 3 次点击在 +1.2s 打了
-///     `[diag] decline r0 keyWindow=1(SBHomeScreenWindow) rootVC=SBHomeScreenViewController rootPresenting=无`
-/// 而**同一次点击在 +4127ms 收到了 `presented` 广播**（成功了）。
-/// 0.0.64 改名后仍不够准确——0.0.64 那份日志里同一行变成
-///     `还没见到卡（第 3 次/第 1 轮）… rootVC=WritingTools.FaircopyOverlayHostController
-///      rootPresenting=WritingTools.WritingToolController`
-/// 也就是**卡明明已经在屏幕上呈现了**，只是广播 +4539ms 才到。
-/// ⇒ 改名成 `还没见到卡` 依然是错的：它量的从来不是「卡在不在」，而是「广播到没到」。
-/// ⇒ 现在这句只写「还没收到广播」，并且**顺手把呈现链读一遍**（`QPCardOnScreenNow`），
-///   真失败和「广播迟到」当场就能分开，不用再拿两份日志对时间。
-///
-/// 病根是**提示语与判定不同源**（铁律 12）。这一行改过两次名字，是这条铁律最贵的例子。
-///
-/// v0.0.66：`卡在不在屏幕上` 由调用方读好传进来（探针每轮已经读了一次，不重复扫场景）。
-static void QPDiagNoCardYet(int seq, int round, double at, BOOL onScreen, NSString *screenDesc) {
-    UIWindow *key = nil;
-    NSInteger scenes = 0, fg = 0;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        scenes++;
-        if (![scene isKindOfClass:[UIWindowScene class]]) { continue; }
-        UIWindowScene *ws = (UIWindowScene *)scene;
-        if (ws.activationState != UISceneActivationStateForegroundActive) { continue; }
-        fg++;
-        for (UIWindow *w in ws.windows) { if (w.isKeyWindow) { key = w; break; } }
-    }
-    QPLog(@"[diag] 到 +%.1fs 还没收到广播（第 %d 次/第 %d 轮）｜卡在屏幕上=%d（%@）"
-           "｜keyWindow=%d(%@) rootVC=%@ rootPresenting=%@ 场景=%ld/fg=%ld"
-           "｜⛔ 广播没到≠卡没出来，也≠Faircopy 拒绝",
-          at, seq, round + 1, onScreen ? 1 : 0, screenDesc ?: @"无",
-          key ? 1 : 0, key ? NSStringFromClass([key class]) : @"无",
-          key.rootViewController ? NSStringFromClass([key.rootViewController class]) : @"无",
-          QPDescribePresentedChain(key.rootViewController), (long)scenes, (long)fg);
-}
-
-/// 🔴 v0.0.64：探针改成**带 seq**（＝第几次点击），并且「有没有卡」按**那次尝试**判定。
-///
-/// 0.0.63 的日志里探针是**四条链交错**打的（每次点击各自启动一条、旧链不中止），
-/// 而每条只印 `probe r0/r1/r2`，不印属于哪次 ⇒ 0.0.63 那份日志里 `probe r2` 出现在
-/// `probe r1` 前面，光看行根本分不出归属（铁律 2：标签条件必须等于它量的事）。
-/// 更糟的是判断条件用的是全局 `gQPPresentedSeen` —— 旧链读的是**新一次点击**的计数。
-/// 现在两个量都印：`seq` 归哪次点击、`r%d` 是这条链的第几轮；
-/// 判断改用 `QPPresentedForSeq(seq)`（按次记账，见上面那组槽）。
-/// ⛔ 仍然不因新点击而中止旧链 —— 探针只读，量完更有价值。
-///
-/// 🔴🔴🔴 v0.0.66：每轮都打 `卡在屏幕上=` —— 这是**在真机上验证闸门②的办法**。
-///   0.0.65 真机 7 次点击：广播 +1083~1232ms，全在 6s 档之前 ⇒ 闸门②（`QPCardOnScreenNow`）
-///   **一次都没执行过**，`卡在屏幕上=` 一次都没打。也就是说「防两张卡」实际只剩闸门①，
-///   而闸门①的余量面对最慢 4.539s 只有 1.5s；类名条件要是写错，谁也不会知道。
-///   ⇒ 每轮顺手读一次呈现链：+1.2s 那一刻卡**几乎总在屏幕上**（0.0.64 已证），
-///     所以每一次点击都变成对闸门②的一次免费验证。
-///   ⇒ 特别要看的是 **`广播=0 而 卡在屏幕上=1`** 这种组合：它正是闸门②存在的理由
-///     （0.0.64 的第 3 次就是这样：+1.2s 卡已在屏上、广播 +4539ms 才到）。
-static void QPDiagFaircopyProbe(int seq, int round) {
-    static const double delays[] = {1.2, 3.2, 8.0};
-    if (round < 0 || round > 2) { return; }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[round] * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        BOOL mine = QPPresentedForSeq(seq);
-        NSString *cardWhy = nil, *cardSeen = nil;
-        BOOL onScreen = QPCardOnScreenNow(&cardWhy, &cardSeen);
-        NSString *screenDesc = onScreen ? (cardWhy ?: @"呈现链命中")
-                                        : [NSString stringWithFormat:@"看到 %@", cardSeen ?: @"无"];
-        // `广播` 与 `计数器` 分开写：0.0.64 日志里出现过 `广播=1 而计数器=0` 的行
-        // （旧链晚醒、计数器已被后面的点击清 0），看着自相矛盾。
-        QPLog(@"[diag] probe 第 %d 次 r%d +%.1fs 广播=%d｜卡在屏幕上=%d（%@）"
-               "｜计数器=%d（每次点击清 0，可能归别的点击）",
-              seq, round, delays[round], mine ? 1 : 0, onScreen ? 1 : 0, screenDesc,
-              gQPPresentedSeen);
-        if (!mine) { QPDiagNoCardYet(seq, round, delays[round], onScreen, screenDesc); }
-        QPDiagFCPending(seq, round);
-        QPDiagFCTrace(seq, round);
-        QPDiagFaircopyProbe(seq, round + 1);
-    });
-}
-
 // 前置声明：`QPPreheatThenRetry` 在本函数**下面**定义，block 里要调它。
 // （v0.0.55 踩过：只把声明写在定义上方＝写在调用点以后，clang 报 implicit declaration。
 //  v0.0.63 又踩了一次：拆 hook 时把这行连同中间那段一起删掉 ⇒ CI 三个 implicit declaration。）
@@ -870,15 +495,15 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
     QPLog(@"[timing] 公开入口发起 +%.0fms（面板窗口已消失=%d，等 %d 轮）",
           (CFAbsoluteTimeGetCurrent() - t0) * 1000.0,
           QPIsPanelWindowVisible() ? 0 : 1, attempt);
-    // 🔴🔴🔴 v0.0.60 加的总闸门：**只有 faircopy:// 才装探针/梯子**。
+    // 🔴🔴🔴 v0.0.60 加的总闸门：**只有 faircopy:// 才装梯子/发弹卡广播**。
     //    0.0.59 的日志暴露了漏子：点一个 `weixin://…` / `App-Prefs:root` 动作，
     //    照样跑 `[diag] decline r0`、照样 `[重试] 第 1 档 要一次卡 ⇒ 已投递`
     //    —— 也就是**给一个跟 Faircopy 无关的 URL 打了 Faircopy 的弹卡广播**。
     //    那是别人的 UI，凭什么替他弹。三条都发生在同一段代码里，一起闸住。
     BOOL faircopy = [[u scheme] isEqualToString:@"faircopy"];
     if (!faircopy) {
-        // 留痕：这一行出现＝这次的 URL 跟 Faircopy 无关，探针/梯子/弹卡广播全部不装。
-        QPLog(@"[action] 非 faircopy ⇒ 不装探针、不发弹卡广播");
+        // 留痕：这一行出现＝这次的 URL 跟 Faircopy 无关，梯子和弹卡广播都不装。
+        QPLog(@"[action] 非 faircopy ⇒ 不发弹卡广播");
     }
     if (faircopy) {
         // 探针起算要在**发之前**：广播可能在 completion 之前就到（in-place 拦截是先弹面板、
@@ -886,15 +511,8 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
         gQPTryT0 = t0;
         gQPTryUnix = [[NSDate date] timeIntervalSince1970];
         gQPTrySeq++;
-        gQPPresentedSeen = 0;
-        gQPPresentedAt = 0;
-        gQPTraceLastEpoch = 0;
         QPInstallFCPresentedObserver();
         QPEnsureFCTraceMarker();
-        QPDiagEnvironment();          // 每进程一次：state + 复刻 keyWindow + 注入器在不在
-        QPDiagFCTraceBaseline();      // 每进程一次：trace 最后 12 行 + 文件年龄
-        QPLog(@"[diag] probe 起算 第 %d 次 marker=%@（marker=无 ⇒ 本次拿不到 trace，原因未知）",
-              gQPTrySeq, QPFCMarkerState());
         // 本版唯一的行为改动：把「记着我们那个已 hidden 窗口」的陈旧 responder 清掉。
         QPFCResetStaleEditingResponder(@"发 URL 前");
     }
@@ -904,11 +522,8 @@ static void QPFireOpenURLWhenPanelGone(NSURL *u, NSString *value,
               (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
         if (!success) QPPreheatThenRetry(u, value, t0);
     }];
-    // 探针和重试梯**只对 faircopy** 跑（见上面那段闸门的理由）。
+    // 重试梯**只对 faircopy** 跑（见上面那段闸门的理由）。
     if (faircopy) {
-        // 探针独立于 completion：即使拦截方永远不回 completion，也照量。
-        // v0.0.64：带上 seq，否则四条链交错后分不出哪行属于哪次点击。
-        QPDiagFaircopyProbe(gQPTrySeq, 0);
         // 重试梯：拿到「卡到屏幕」就停，没拿到就接着要，本版只有一档 6s（见 kQPRetryTicks）。
         QPCardRetryTick(gQPTrySeq, 0);
     }
@@ -1028,20 +643,6 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
         //    还是慢在公开入口发起/回调，只能靠这组数字说清，不再凭日志顺序猜（已猜错两版）。
         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
         QPLog(@"[timing] 入口 t=%.3f（干净一枪：预热已挪到失败回落）", t0);
-        // 只读诊断（v0.0.53，不改行为）：问一次「系统认不认这个 scheme」。
-        // 🔴 放主线程：`canOpenURL:` 是 UIApplication 的方法，按规矩不在后台碰 UI 对象。
-        //    每个进程只量一次 —— 第一次即可回答，之后不必再付这几毫秒。
-        static BOOL claimDone = NO;
-        if (!claimDone) {
-            claimDone = YES;
-            QPDiagSchemeClaim(value);
-        }
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            // 只读诊断（v0.0.53，不改行为）：抄一次 LSApplicationWorkspace 的方法名，
-            // 一次性问清「这个类到底有哪些 API」。每进程一次。
-            static BOOL dumpDone = NO;
-            if (!dumpDone) { dumpDone = YES; QPDiagWorkspaceMethods(); }
-        });
         dispatch_async(dispatch_get_main_queue(), ^{
             QPFireOpenURLWhenPanelGone(u, value, t0, 0);
         });

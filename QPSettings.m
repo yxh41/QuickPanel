@@ -1506,34 +1506,9 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 @interface QPSettingsViewController ()
 /// 上次见到的按钮表指纹（v0.0.77）。从子页回来只有它变了才刷按钮那一节。
 @property (nonatomic, copy) NSString *buttonsSignature;
-/// 真正的建格逻辑（v0.0.79 从 `cellForRowAtIndexPath:` 里拆出来，外面那层只负责计时）。
-/// 🔴 必须在 extension 里声明：计时外壳定义在它**前面**，不声明 clang 会报
-///    「no visible @interface declares the selector」。
-- (UITableViewCell *)qpBuildCellAtIndexPath:(NSIndexPath *)ip;
 @end
 
-/// v0.0.79 诊断件：**进程内**第几次进设置页。
-/// 🔴 必须是文件级 static，不能放 ivar：每次打开设置页都是新建实例，
-///    ivar 每次从 0 起 ⇒ 「只打前 2 条」会变成「每次打开都打一条」，几十次就刷满日志窗口
-///    （这条坑记忆里写过「『只打 N 次』先问按进程/按调用」，还是会手滑）。
-static NSInteger gQPPerfEnter = 0;
-
-@implementation QPSettingsViewController {
-    // ── v0.0.79 首屏耗时断面（**只量不改行为**）────────────────────────────────
-    // 🔴 为什么先量：卡顿可能是「进程级一次性」（SF Symbol 首次加载、私有取图路径首次探测、
-    //    UIBlurEffect 首次建渲染管线），也可能是「每次进都慢」（布局太重）。
-    //    两者的修法完全相反（预热 vs 减重），量出来之前不该动行为。
-    // 🔴 只在进程内前 2 次进入各打一条：第一次冷、第二次热（缓存与 Symbol 已就绪），
-    //    两条一减就是一次性开销的占比。第 3 次起完全不进计时分支。
-    NSInteger      _perfMyRound;        // 本实例是进程内第几次进（取自 gQPPerfEnter）
-    CFAbsoluteTime _perfLoadStart;      // viewDidLoad 第一行
-    CFAbsoluteTime _perfLoadEnd;        // viewDidLoad 最后一行（磨砂 + 导航栏 + 指纹之后）
-    CFAbsoluteTime _perfRoundStart;     // 本轮 viewWillAppear
-    double         _perfCellMs;         // 本轮 cellForRow 累计毫秒
-    NSInteger      _perfCellCount;
-    double         _perfCellMaxMs;      // 最慢的那一行
-    NSInteger      _perfMaxSec, _perfMaxRow;
-}
+@implementation QPSettingsViewController
 
 - (instancetype)init {
     return [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -1541,8 +1516,6 @@ static NSInteger gQPPerfEnter = 0;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    _perfMyRound = ++gQPPerfEnter;
-    _perfLoadStart = CFAbsoluteTimeGetCurrent();
     QPApplyFrostedSettings(self);
     self.title = @"快捷面板";
     self.navigationItem.rightBarButtonItem =
@@ -1556,32 +1529,11 @@ static NSInteger gQPPerfEnter = 0;
     // 🔴 首屏先把指纹记下来（必须是**同步**）：否则紧接着的第一次 viewWillAppear
     //    会以「nil ≠ 有值」白刷一次按钮节。
     self.buttonsSignature = QPButtonsSignature();
-    _perfLoadEnd = CFAbsoluteTimeGetCurrent();
-}
-
-/// 🔴 v0.0.79 诊断件：进程内前 2 次进设置页各打一条首屏断面，第 3 次起不计时。
-///    每次进都是新实例 ⇒ viewDidLoad 每轮都真跑，`load` 每轮都有意义，不报 -1。
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    if (_perfMyRound < 1 || _perfMyRound > 2) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    QPLog(@"[perf] 首屏#%ld load=%.1fms cells=%ld 累计=%.1fms 最大=%.1fms@(%ld,%ld) "
-           @"willAppear→didAppear=%.1fms 自load起=%.1fms",
-          (long)_perfMyRound,
-          (_perfLoadEnd - _perfLoadStart) * 1000.0,
-          (long)_perfCellCount, _perfCellMs, _perfCellMaxMs,
-          (long)_perfMaxSec, (long)_perfMaxRow,
-          (now - _perfRoundStart) * 1000.0,
-          (now - _perfLoadStart) * 1000.0);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     QPEnsureVisible(self);         // 本页离场时淡到 0，pop 回来必须复原
-    // 新的一轮：重置本轮计时（viewDidLoad 已记下本轮序号，见 viewDidAppear 的读数口径）。
-    _perfCellMs = 0; _perfCellCount = 0; _perfCellMaxMs = 0;
-    _perfMaxSec = -1; _perfMaxRow = -1;
-    _perfRoundStart = CFAbsoluteTimeGetCurrent();
     // 🔴 v0.0.77：不能整表 reloadData。
     //    它会把外观/弹出动画/触发/横屏四节的 cell 全部重建 —— 62% 半透明的卡片会闪成实底
     //    （0.0.75 真机已证「不重建就不闪」），还会白扔一遍四个 stepper 的实例。
@@ -1697,24 +1649,6 @@ static NSInteger gQPPerfEnter = 0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    // 🔴 v0.0.79 计时外壳：只加「进来—出去」两个时间点，构建逻辑一行没动。
-    //    慢在哪一节哪一行，靠 `最大=..@(section,row)` 那一段读数说了算。
-    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    UITableViewCell *c = [self qpBuildCellAtIndexPath:ip];
-    if (_perfMyRound >= 1 && _perfMyRound <= 2) {
-        double dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
-        _perfCellMs += dt;
-        _perfCellCount++;
-        if (dt > _perfCellMaxMs) {
-            _perfCellMaxMs = dt;
-            _perfMaxSec = ip.section;
-            _perfMaxRow = ip.row;
-        }
-    }
-    return c;
-}
-
-- (UITableViewCell *)qpBuildCellAtIndexPath:(NSIndexPath *)ip {
     NSMutableDictionary *doc = [QPStore shared].doc;
 
     switch (ip.section) {
