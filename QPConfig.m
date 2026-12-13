@@ -201,14 +201,16 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
         _volumeKeyKeepsVolume = [d[@"volumeKeyKeepsVolume"] boolValue];
     }
     if ([d[@"popStyle"] isKindOfClass:[NSString class]]) {
-        // 只认这四个：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
+        // 只认 `popStyleIDs` 里的那些：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
+        // 🔴 提示语里的候选名单必须**从同一个源拼出来**：原来这里硬写着
+        //    「soft/bouncy/elastic/none」，加档位时必然跟 QPSettings 那边漂开，
+        //    而漂开的表现是「选了新档 → 重启后回到默认」，日志还看不出为什么。
         NSString *v = [(NSString *)d[@"popStyle"] lowercaseString];
-        if ([v isEqualToString:@"soft"] || [v isEqualToString:@"bouncy"] ||
-            [v isEqualToString:@"elastic"] || [v isEqualToString:@"none"]) {
+        if ([[QPConfig popStyleIDs] containsObject:v]) {
             _popStyle = v;
         } else {
-            QPLog(@"[config] popStyle=%@ 不认识（soft/bouncy/elastic/none）⇒ 用默认 %@",
-                  v, _popStyle);
+            QPLog(@"[config] popStyle=%@ 不认识（%@）⇒ 用默认 %@",
+                  v, [[QPConfig popStyleIDs] componentsJoinedByString:@"/"], _popStyle);
         }
     }
     if ([d[@"anchorMode"] isKindOfClass:[NSString class]]) {
@@ -264,6 +266,21 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
 - (double)popDuration { return _popDuration; }
 - (NSString *)anchorMode { return _anchorMode; }
 - (NSInteger)sideColumns { return _sideColumns; }
+
++ (NSArray<NSString *> *)popStyleIDs {
+    static NSArray<NSString *> *ids = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 顺序 = 设置页行序：先四档老档位（别动顺序，用户的位置记忆在里面），
+        // 再挂三档果冻。果冻三者必须**肉眼可分**，否则就是三个假选项：
+        //   jelly    竖向颤三下、幅度 7.5%、慢（布丁）
+        //   jellyhard 竖向颤两下、幅度 12.5%、快（橡皮糖）
+        //   jellywob  横向颤三下、幅度 6%、中速（左右晃）
+        ids = @[ @"soft", @"bouncy", @"elastic", @"none",
+                 @"jelly", @"jellyhard", @"jellywob" ];
+    });
+    return ids;
+}
 
 + (BOOL)isLandscape {
     UIWindowScene *scene = nil;

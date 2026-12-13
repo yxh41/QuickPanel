@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.80"
+#define QP_VERSION "0.0.81"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -75,10 +75,18 @@ UIColor *QPTintForAction(NSString *action);
 // 音量键唤出面板时，要不要**同时**照常调音量。默认 NO。
 // 打开会看到系统音量 HUD 和面板一起冒出来，所以默认按「音量键只当触发器」走。
 @property (nonatomic, readonly) BOOL volumeKeyKeepsVolume;
-// 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）。
+// 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）
+//   + jelly（果冻·软）/ jellyhard（果冻·硬）/ jellywob（果冻·横向晃）。
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。
 @property (nonatomic, readonly, copy) NSString *popStyle;
-@property (nonatomic, readonly) double popDuration;          // 秒；弹性档会强制不低于 0.30
+@property (nonatomic, readonly) double popDuration;          // 秒；弹性/果冻档会强制不低于 0.30/0.36
+/// 全部档位 id，**顺序即设置页行序**。
+/// 🔴 唯一真源：设置页的行数 / 行图标 / 落盘校验都从这里取。
+///    以前落盘校验里硬写了一份白名单、设置页里另有一份 id 数组，加一档就得改两处 ——
+///    漏改的那一处不会报错，只会让用户「选了、respring 后变回默认」。
+/// @note 放在类方法而不是 C 函数：Tweak.xm 是 ObjC++，C 函数跨 TU 要 extern "C"，
+///       ObjC 类方法没这个坑；而且 selector 会进 `__objc_methname`，判据能直接扫到。
++ (NSArray<NSString *> *)popStyleIDs;
 // 面板位置：auto（跟着触发来源，默认）/ bottom / top / left / right。
 // auto 时：内建 Home 条 ⇒ bottom，状态栏 ⇒ top，Actra 的 panel.show ⇒ bottom。
 @property (nonatomic, readonly, copy) NSString *anchorMode;

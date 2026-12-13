@@ -29,16 +29,37 @@ static BOOL QPBool(NSDictionary *d, NSString *key, BOOL fallback) {
 
 #pragma mark - 静态表
 
-static NSArray<NSString *> *QPPopStyleIDs(void) {
-    return @[ @"soft", @"bouncy", @"elastic", @"none" ];
-}
+/// 档位 id 的**唯一真源在 QPConfig**（落盘校验也用同一份）。这里只做一层薄包装，
+/// 让本文件所有 `QPPopStyleIDs()` 调用点不必改。
+static NSArray<NSString *> *QPPopStyleIDs(void) { return [QPConfig popStyleIDs]; }
+
+/// 档位数 = 行数 - 1（最后一行是时长滑块）。
+/// 🔴 这个数以前在 4 个地方各写一个 `4`（行数 / 行高 / 建档 / 点选），加第五档时
+///    只要有一处漏改，症状不是崩溃而是「第 5 行点了没反应」或「行高错」。
+static NSInteger QPPopStyleCount(void) { return (NSInteger)QPPopStyleIDs().count; }
 
 static NSString *QPPopStyleTitle(NSString *sid) {
     NSString *n = @"回弹（默认）";
     if ([sid isEqualToString:@"soft"])         n = @"稳（几乎不回弹）";
     else if ([sid isEqualToString:@"elastic"]) n = @"弹性（回弹两下）";
     else if ([sid isEqualToString:@"none"])    n = @"无动画";
+    else if ([sid isEqualToString:@"jelly"])   n = @"果冻·软（颤三下）";
+    else if ([sid isEqualToString:@"jellyhard"]) n = @"果冻·硬（颤两下）";
+    else if ([sid isEqualToString:@"jellywob"]) n = @"果冻·晃（左右）";
     return [NSString stringWithFormat:@"%@ · %@", sid, n];
+}
+
+/// 每档一个图标。🔴 必须**按 id 查**，不能像以前那样按下标取数组：
+///    以前是 `shapes[(NSUInteger)ip.row]`，只有 4 个元素 ⇒ 加档位到第 5 行就越界崩。
+///    按 id 查还有个好处：以后删档 / 调序，图标跟着 id 走，不会错位。
+static NSArray<NSString *> *QPPopStyleIcon(NSString *sid) {
+    if ([sid isEqualToString:@"soft"])      return @[ @"circle" ];
+    if ([sid isEqualToString:@"bouncy"])    return @[ @"arrow.up.arrow.down" ];
+    if ([sid isEqualToString:@"elastic"])   return @[ @"waveform" ];
+    if ([sid isEqualToString:@"none"])      return @[ @"minus" ];
+    if ([sid isEqualToString:@"jelly"])     return @[ @"drop" ];
+    if ([sid isEqualToString:@"jellyhard"]) return @[ @"bolt" ];
+    return @[ @"arrow.left.and.right" ];    // jellywob
 }
 
 static NSArray<NSString *> *QPAnchorIDs(void) {
@@ -1584,7 +1605,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
-        case QPSectionPop:     return 5;   // 4 档 + 时长
+        case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
@@ -1607,7 +1628,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。";
         case QPSectionPop:
             return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
-                   @"时长低于 0.30s 会把回弹压掉，程序会自动抬到 0.30s。";
+                   @"果冻档靠形变而不是位移：jelly 竖向颤三下／jellyhard 颤两下更狠／jellywob 横向晃。"
+                   @"时长低于下限会被自动抬高（回弹档 0.30s、果冻档 0.36~0.42s），否则回弹和颤动会被压掉。";
         case QPSectionTrigger:
             return @"Home 条下拉关掉后，触发完全交给 Actra 里绑的手势。状态栏下拉默认不接管，"
                    @"否则控制中心就没有入口了。音量键默认也不接管 —— 那同样是系统唯一的入口，"
@@ -1622,8 +1644,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
-    // 弹出动画那 4 档只有一行字（勾在右边），其余都是「图标 + 标题 + 副标题」。
-    if (ip.section == QPSectionPop && ip.row < 4) return QPCellRowShort;
+    // 弹出动画各档只有一行字（勾在右边），其余都是「图标 + 标题 + 副标题」。
+    if (ip.section == QPSectionPop && ip.row < QPPopStyleCount()) return QPCellRowShort;
     return QPCellRowTall;
 }
 
@@ -1690,16 +1712,13 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         }
 
         case QPSectionPop: {
-            if (ip.row < 4) {
+            if (ip.row < QPPopStyleCount()) {
                 NSString *sid = QPStr(doc, @"popStyle", @"bouncy");
                 NSString *name = QPPopStyleIDs()[(NSUInteger)ip.row];
-                // 四档各给一个形状：稳 / 弹 / 回弹两下 / 不动，一眼能对上名字。
-                NSArray<NSArray<NSString *> *> *shapes = @[ @[ @"circle" ],
-                                                            @[ @"arrow.up.arrow.down" ],
-                                                            @[ @"waveform" ],
-                                                            @[ @"minus" ] ];
+                // 每档一个形状：稳 / 弹 / 回弹两下 / 不动 / 三档果冻，一眼能对上名字。
+                // 🔴 图标按 id 查（`QPPopStyleIcon`），不按下标取数组 —— 见那个函数的注释。
                 BOOL on = [sid isEqualToString:name];
-                QPSettingCell *c = QPMakeCell(shapes[(NSUInteger)ip.row], QPTintPop(),
+                QPSettingCell *c = QPMakeCell(QPPopStyleIcon(name), QPTintPop(),
                                              QPPopStyleTitle(name), nil, NO, YES);
                 c.accessoryType = on ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
                 return c;
@@ -1897,7 +1916,7 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     //    手指还按着，控件已经被销毁 —— 表现是「拖到一半弹回去」。
     // 🔴 也不能写 `c.textLabel.text`：v0.0.30 起那一行是 QPSettingCell，自带的 textLabel
     //    是隐藏的，写进去等于改一个没人看得见的 label —— 滑块拖着数字不动。
-    QPSettingCell *c = [self visibleSettingCellAtRow:4 inSection:QPSectionPop];
+    QPSettingCell *c = [self visibleSettingCellAtRow:QPPopStyleCount() inSection:QPSectionPop];
     if (c) c.cellTitle = QPTitlePopDuration(v);   // 拿不到就不改：滑出屏本来也看不见
     [[QPStore shared] commit];
 }
@@ -2013,7 +2032,8 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     }
 
     if (ip.section == QPSectionPop) {
-        if (ip.row >= 4) return;
+        // 最后一行是时长滑块，不是档位 —— 用真源判，别写死下标（加档位时必须跟着走）。
+        if (ip.row >= QPPopStyleCount()) return;
         [QPStore shared].doc[@"popStyle"] = QPPopStyleIDs()[(NSUInteger)ip.row];
         [[QPStore shared] commit];
         // 🔴 v0.0.75：**不能** reloadSection。
@@ -2027,7 +2047,7 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
         //       原本靠 reload 重建 cell 才被清掉 —— 所以才会「实一下、再回到透」。
         //    这一节各行只靠右边的勾表达状态，标题不随选中变（`QPPopStyleTitle` 只看 id）
         //    ⇒ 就地挪勾即可，零重建、零快照，也顺手避开「重建正在被拖的时长滑块」那个老坑。
-        for (NSInteger r = 0; r < 4; r++) {
+        for (NSInteger r = 0; r < QPPopStyleCount(); r++) {
             UITableViewCell *c = [self.tableView cellForRowAtIndexPath:
                                   [NSIndexPath indexPathForRow:r inSection:QPSectionPop]];
             if (!c) continue;   // 不在屏上就跳过：它下次重建会直接读新的 popStyle，不会显示旧勾

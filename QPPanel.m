@@ -5,6 +5,7 @@
 #import "QPSettings.h"
 #import "QPAppIcon.h"
 #import <QuartzCore/QuartzCore.h>   // CAKeyframeAnimation（拒绝反馈的抖动），别指望 UIKit 顺手带进来
+#import <math.h>                    // pow / cos / M_PI（果冻关键帧的衰减与相位）
 
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
@@ -20,26 +21,70 @@ static const CGFloat QPMenuBackSize = 30.0;
 // 「q 弹」不是靠加大时长做出来的，是靠 **阻尼比 < 1 的过冲**：
 // UIView 的 spring 动画 damping 越小过冲越大 —— 0.90 几乎不弹，0.66 弹一下，0.44 明显回弹两下。
 // 再叠加一个「起点缩小 + 从下方上移」，放大视觉上的张力。
+//
+// 🔴 果冻（jelly*）**不走这条 spring 路**：spring 只能从起点一次过冲到终点，而且是等比缩放。
+//    果冻的肉感来自「压扁 ↔ 伸长」的**非等比形变** + 多拍衰减振荡，这两件事
+//    `usingSpringWithDamping:` 都表达不了（把 damping 调小只是让等比缩放过冲得更夸张，
+//    看着像橡皮球，不像果冻）。果冻走 `animateKeyframesWithDuration:`，见 QPJellyFrame。
+typedef NS_ENUM(NSInteger, QPJellyKind) {
+    QPJellyNone = 0,
+    QPJellySoft,      // 竖向颤三下，幅度 7.5%，慢 —— 布丁
+    QPJellyHard,      // 竖向颤两下，幅度 12.5%，快 —— 橡皮糖
+    QPJellyWobble,    // 横向颤三下，幅度 6%，中速 —— 左右晃
+};
+
+/// 一档果冻的参数。三档必须在**肉眼上两两可分**，否则就是三个假选项。
 typedef struct {
-    CGFloat damping;     // 阻尼比：1.0 = 不过冲
-    CGFloat velocity;    // 初始速度（1.0 ≈ 一拍到位）
-    CGFloat scaleFrom;   // 起点缩放
-    CGFloat shiftFrom;   // 起点下移 pt
-    double  duration;    // 秒；<=0 表示不做动画
+    CGFloat amp;         // 主轴形变振幅（0.075 = 7.5%）
+    int     beats;       // 完整振荡周期数；每半个周期一帧 ⇒ 帧数 = beats*2 + 1
+    double  minDuration; // 这一档自己的时长下限（秒）：颤 3 拍就不能只给 0.2s
+    BOOL    axisX;       // YES = 横向主导；NO = 竖向主导（压扁）
+} QPJellySpec;
+
+static QPJellySpec QPJellySpecFor(QPJellyKind k) {
+    switch (k) {
+        case QPJellySoft:   return (QPJellySpec){ 0.075, 3, 0.42, NO  };
+        case QPJellyHard:   return (QPJellySpec){ 0.125, 2, 0.36, NO  };
+        case QPJellyWobble: return (QPJellySpec){ 0.060, 3, 0.40, YES };
+        default:            return (QPJellySpec){ 0.0,   0, 0.00, NO  };
+    }
+}
+
+typedef struct {
+    CGFloat     damping;     // 阻尼比：1.0 = 不过冲
+    CGFloat     velocity;    // 初始速度（1.0 ≈ 一拍到位）
+    CGFloat     scaleFrom;   // 起点缩放
+    CGFloat     shiftFrom;   // 起点下移 pt
+    double      duration;    // 秒；<=0 表示不做动画
+    QPJellyKind jelly;       // 非 None 时上面四个 spring 参数里只有 shiftFrom 还会被用到
 } QPPopSpec;
 
 static QPPopSpec QPPopSpecMake(NSString *style, double duration) {
-    QPPopSpec s = { 0.66, 1.0, 0.92, 66.0, duration };            // bouncy（默认）
+    QPPopSpec s = { 0.66, 1.0, 0.92, 66.0, duration, QPJellyNone };   // bouncy（默认）
     if ([style isEqualToString:@"none"]) {
         s.damping = 1.0; s.velocity = 0; s.scaleFrom = 1.0; s.shiftFrom = 0; s.duration = 0;
     } else if ([style isEqualToString:@"soft"]) {
         s.damping = 0.90; s.velocity = 0.4;                        // 稳，几乎不回弹
     } else if ([style isEqualToString:@"elastic"]) {
         s.damping = 0.44; s.velocity = 1.8; s.scaleFrom = 0.84; s.shiftFrom = 56.0;
+    } else if ([style isEqualToString:@"jelly"]) {
+        s.jelly = QPJellySoft;
+    } else if ([style isEqualToString:@"jellyhard"]) {
+        s.jelly = QPJellyHard;
+    } else if ([style isEqualToString:@"jellywob"]) {
+        s.jelly = QPJellyWobble;
     }
     // 🔴 时长太短会把回弹「压掉」：0.15s 的弹性动画看起来和 soft 没区别。
     //    弹性/回弹档强制给到 0.30s 以上，否则这个开关等于没效果。
     if (s.duration > 0 && s.duration < 0.30) s.duration = 0.30;
+    // 果冻同理，只是各档下限不同（颤 3 拍就不能只给 0.2s）。
+    // 🔴 只抬下限、**不乘任何系数**：滑块上写着 0.40s，动画就该是 0.40s。
+    //    我第一版给果冻乘了 1.0~1.3 的时长系数，结果「显示 0.40、实际跑 0.52」——
+    //    这正是「提示语与判定不同源」，跟 v0.0.78 那个副标题说谎是同一个病。
+    if (s.jelly != QPJellyNone) {
+        double floor = QPJellySpecFor(s.jelly).minDuration;
+        if (s.duration < floor) s.duration = floor;
+    }
     return s;
 }
 
@@ -59,6 +104,37 @@ static CGPoint QPAnchorOffset(QPAnchor a, CGFloat dist) {
 static CGAffineTransform QPPopStartTransform(QPPopSpec s, QPAnchor a) {
     CGPoint o = QPAnchorOffset(a, s.shiftFrom);
     return CGAffineTransformConcat(CGAffineTransformMakeScale(s.scaleFrom, s.scaleFrom),
+                                   CGAffineTransformMakeTranslation(o.x, o.y));
+}
+
+/// 果冻第 idx 帧的变换。idx 从 0 到 beats*2，**最后一帧必须正好是 identity** ——
+/// keyframe 动画的收尾值会成为 model value，收在 identity 才能让 dismiss 读到干净的 tx/ty。
+///
+/// 🔴 面积守恒取「部分折算」而不是 `sx = 1/sy`：卡片宽 358pt（屏宽 390pt），
+///    真按面积守恒，压 12.5% 时横向要涨 14% ⇒ 两侧各溢出屏幕 20pt 以上。
+///    这里按 45% 折算，压 12.5% 只涨 5.6%（358→378），留在屏幕里。
+static CGAffineTransform QPJellyFrame(QPPopSpec spec, QPAnchor anchor, int idx) {
+    QPJellySpec js = QPJellySpecFor(spec.jelly);
+    int n = (js.beats > 0) ? js.beats * 2 : 1;
+    double t = (double)idx / (double)n;
+    // 振幅衰减用 1.6 次幂：前两拍最明显，最后一拍刚好归零（不会「颤完了还带个尾巴」）。
+    double decay = pow(1.0 - t, 1.6);
+    // 相位从 cos(0)=1 起 ⇒ 第 0 帧就是**压扁**状态，正好是「果冻落地那一瞬」。
+    double wave = cos(M_PI * 2.0 * js.beats * t);
+    CGFloat amp = (CGFloat)(js.amp * wave * decay);
+
+    CGFloat sx, sy;
+    if (js.axisX) {
+        sx = 1.0 - amp;               // 横向主导：左右颤
+        sy = 1.0 + amp * 0.40;        // 竖向反向一点，才有「被拽长」的感觉
+    } else {
+        sy = 1.0 - amp;               // 竖向主导：压扁
+        sx = 1.0 + amp * 0.45;        // 横向跟着胀，但不按面积守恒（会溢出屏幕）
+    }
+    // 位移跟形变共用一条衰减：收起时「从锚点方向弹出来」这件事才不会跟果冻打架。
+    CGFloat move = spec.shiftFrom * (CGFloat)pow(1.0 - t, 1.8);
+    CGPoint o = QPAnchorOffset(anchor, move);
+    return CGAffineTransformConcat(CGAffineTransformMakeScale(sx, sy),
                                    CGAffineTransformMakeTranslation(o.x, o.y));
 }
 
@@ -862,13 +938,44 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     QPPopSpec spec = QPPopSpecMake(_config.popStyle, _config.popDuration);
 
     _card.alpha = 1;
-    _card.transform = QPPopStartTransform(spec, _anchor);
 
     if (spec.duration <= 0) {          // none：直接到位，别留一帧「还在外面」的残影
         _card.transform = CGAffineTransformIdentity;
         if (completion) completion();
         return;
     }
+
+    if (spec.jelly != QPJellyNone) {
+        // 果冻：每帧一个**绝对**变换（含非等比缩放 + 位移），不用 spring。
+        QPJellySpec js = QPJellySpecFor(spec.jelly);
+        int n = (js.beats > 0) ? js.beats * 2 : 1;
+        // 🔴 第 0 帧（压扁）必须和 `alpha = 1` 落在同一帧：先把 transform 跳过去，再起动画。
+        //    否则会先看到一帧正常比例的卡片，然后才被压扁 —— 那一下很显眼。
+        _card.transform = QPJellyFrame(spec, _anchor, 0);
+        [UIView animateKeyframesWithDuration:spec.duration
+                                       delay:0
+                                     options:UIViewKeyframeAnimationOptionAllowUserInteraction |
+                                             UIViewKeyframeAnimationOptionBeginFromCurrentState
+                                  animations:^{
+            // 🔴 别把这层写成 weakSelf/strongify：`addKeyframeWithRelativeStartTime:` 的块
+            //    是**当帧同步执行**用来取目标值的，不存在「异步回来时 self 已经没了」的窗口；
+            //    而 `__strong typeof(weakSelf)` 这种写法会把 __weak 和 __strong 叠在一个
+            //    变量上，clang 直接报 ownership qualifier 冲突。
+            //    块在循环里创建 ⇒ 每次迭代各自捕获当时的 `i`，不会全用最后一次的值。
+            for (int i = 1; i <= n; i++) {
+                [UIView addKeyframeWithRelativeStartTime:(double)(i - 1) / (double)n
+                                        relativeDuration:1.0 / (double)n
+                                              animations:^{
+                    self->_card.transform = QPJellyFrame(spec, self->_anchor, i);
+                }];
+            }
+        } completion:^(BOOL finished) {
+            if (completion) completion();
+        }];
+        return;
+    }
+
+    _card.transform = QPPopStartTransform(spec, _anchor);
 
     [UIView animateWithDuration:spec.duration
                           delay:0
