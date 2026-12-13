@@ -222,10 +222,13 @@ static UIColor *QPTintNeutral(void)   { return [UIColor systemGrayColor]; }
 /// 整页磨砂底：透出底下的桌面，但 thinMaterial 只留模糊色块、不留图标轮廓。
 /// 🔴 vc.view 与 tableView 背景必须**一起**透明，磨砂底下才有东西可透；
 ///    只改一个，另一个的不透明色就把桌面挡死，磨砂会变成一块死灰。
-/// 🔴 v0.0.72 磨砂从 `tableView.backgroundView` 改挂到 `vc.view` 最底层（insertSubview:atIndex:0）：
-///    backgroundView 是 tableView 的子视图，`tableView.alpha` 会把它一起淡掉 ⇒ 转场淡出时
-///    磨砂跟着消失、壁纸直接露出来，比残影更扎眼。拆成独立背景层后，只淡卡片、桌面模糊
-///    始终连续，背景与内容各管各的。两者都在最底部且不随滚动，视觉与原来一致。
+/// 🔴🔴 磨砂必须放 `tableView.backgroundView`，**不能**用 `[vc.view insertSubview:atIndex:0]`。
+///    `UITableViewController` 的 `view` **就是** `tableView`（loadView 里 tabletView 被赋给 view），
+///    所以「给 vc.view 加子视图」= 给 tableView 加**内容层**子视图 —— 它会跟着 contentOffset 滚动。
+///    v0.0.72 正是栽在这：滚一下磨砂跟着走，tableView.backgroundColor 又是 clear
+///    ⇒ 底下直接露桌面（用户报「背景漏了，部份变透明了」）。
+///    backgroundView 这个位置由 UITableView 自己管、固定在内容之下，不随滚动。
+/// 🔴 backgroundView 不随 contentOffset 滚动，正好当整页固定的磨砂底。
 static void QPApplyFrostedSettings(UITableViewController *vc) {
     vc.view.backgroundColor = [UIColor clearColor];
     vc.tableView.backgroundColor = [UIColor clearColor];
@@ -234,7 +237,7 @@ static void QPApplyFrostedSettings(UITableViewController *vc) {
     frost.frame = vc.view.bounds;
     frost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     frost.userInteractionEnabled = NO;
-    [vc.view insertSubview:frost atIndex:0];   // 最底层，表格与卡片都盖在它上面
+    vc.tableView.backgroundView = frost;
 }
 
 /// 卡片半透明 + 大圆角。
@@ -258,26 +261,36 @@ static void QPFrostCell(UITableViewCell *cell) {
 ///    能明显看出磨砂后面是**主页**——即主页正被子页那层磨砂采样。
 /// 🔴 治法对称为「谁离场谁淡出」：push 时主页淡出，pop 时子页淡出。离场页的卡片不在了，
 ///    对方的磨砂就采样不到它 ⇒ 残影没有源。
-/// 🔴 淡的是 `tableView.alpha` 而**不是** `view.alpha`：磨砂已独立挂到 vc.view 底层，
-///    只淡卡片才能让「桌面模糊」全程连续。连磨砂一起淡 = 转场时壁纸直接露出来，
-///    比残影更扎眼。这是本版和 v0.0.71 的关键区别（那次是新页先实后透，突兀）。
+/// 🔴 淡的是 tableView 的**内容子视图**，逐个跳过 `backgroundView`（磨砂）：
+///    ⛔ 不能直接 `vc.tableView.alpha = 0` —— 那会把 backgroundView 一起淡掉，
+///       转场时壁纸直接露出来，比残影更扎眼（v0.0.72 就是为此才去挪挂载点，结果挪坏了）。
+///    ⛔ 也不能只淡 visibleCells —— 分组页脚/页眉也是内容，留着它们照样被上层磨砂采样。
+///    遍历 subviews 跳过 backgroundView 一次覆盖干净，且磨砂原地不动、桌面模糊全程连续。
 /// 🔴 必须「进场复原」成对出现：`viewWillDisappear` 淡到 0 后，同一个实例还会在
 ///    pop 返回时复用，不复原就是一片空卡片。
 /// 🔴 还必须处理「手势滑到一半松手取消」：completion 里看 isCancelled 复原，
 ///    否则页面永久消失（比残影严重得多）。用户就是靠慢慢滑看出来的，这条路必然走到。
+static void QPSetTableContentAlpha(UITableViewController *vc, CGFloat alpha) {
+    UIView *frost = vc.tableView.backgroundView;    // 磨砂，唯一要保住的
+    for (UIView *v in vc.tableView.subviews) {
+        if (v == frost) continue;
+        v.alpha = alpha;
+    }
+}
+
 static void QPFadeOutOnLeave(UITableViewController *vc) {
     id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator;
     if (!tc) return;
     [tc animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        vc.tableView.alpha = 0.0;
+        QPSetTableContentAlpha(vc, 0.0);
     } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        if (ctx.isCancelled) vc.tableView.alpha = 1.0;   // 手势取消 ⇒ 页面还在，必须复原
+        if (ctx.isCancelled) QPSetTableContentAlpha(vc, 1.0);   // 手势取消 ⇒ 页面还在，必须复原
     }];
 }
 
-/// 进场复原：卡片回到不透明。离场时被淡到 0 的页面重新出现，不复原就是一片空白。
+/// 进场复原：内容回到不透明。离场时被淡到 0 的页面重新出现，不复原就是一片空白。
 static void QPEnsureVisible(UITableViewController *vc) {
-    vc.tableView.alpha = 1.0;
+    QPSetTableContentAlpha(vc, 1.0);
 }
 
 /// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
