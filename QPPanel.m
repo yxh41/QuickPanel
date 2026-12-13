@@ -776,6 +776,10 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     // 自定义 window 里 pageSheet 的高度算不准，用 fullScreen 最稳。
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    // 🔴 v0.0.69 磨砂页要透出底下的桌面：nav 容器本身必须透明。
+    //    UINavigationController.view 默认带不透明底色，不设这一句，
+    //    表格那层磨砂磨到的只是 nav 的实色 ⇒ 磨砂白做。
+    nav.view.backgroundColor = [UIColor clearColor];
 
     __weak typeof(self) weakSelf = self;
     vc.onFinish = ^{

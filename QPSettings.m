@@ -217,6 +217,35 @@ static UIColor *QPTintAdd(void)       { return [UIColor systemGreenColor]; }
 static UIColor *QPTintDanger(void)    { return [UIColor systemRedColor]; }
 static UIColor *QPTintNeutral(void)   { return [UIColor systemGrayColor]; }
 
+#pragma mark - 磨砂设置页（主页 + 所有子页共用同一套）
+
+/// 整页磨砂底：透出底下的桌面，但 thinMaterial 只留模糊色块、不留图标轮廓。
+/// 🔴 vc.view 与 tableView 背景必须**一起**透明，磨砂底下才有东西可透；
+///    只改一个，另一个的不透明色就把桌面挡死，磨砂会变成一块死灰。
+/// 🔴 backgroundView 不随 contentOffset 滚动，正好当整页固定的磨砂底。
+static void QPApplyFrostedSettings(UITableViewController *vc) {
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.tableView.backgroundColor = [UIColor clearColor];
+    UIVisualEffectView *frost = [[UIVisualEffectView alloc] initWithEffect:
+        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    frost.frame = vc.tableView.bounds;
+    frost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    frost.userInteractionEnabled = NO;
+    vc.tableView.backgroundView = frost;
+}
+
+/// 卡片半透明：只改 backgroundColor，**不碰圆角 / inset**。
+/// 🔴 InsetGrouped 的分组圆角由系统按 cell 在分组中的位置算（单行 / 首 / 中 / 末四种），
+///    自己重算必然错。backgroundConfiguration 只换颜色，圆角原样保留。
+/// 🔴 用 0.62：太透桌面图标会透进来干扰阅读，太实又看不出磨砂。
+static void QPFrostCell(UITableViewCell *cell) {
+    if (@available(iOS 15.0, *)) {
+        UIBackgroundConfiguration *bg = cell.backgroundConfiguration;
+        bg.backgroundColor = [[UIColor secondarySystemGroupedBackgroundColor] colorWithAlphaComponent:0.62];
+        cell.backgroundConfiguration = bg;
+    }
+}
+
 /// 🔴 QPTintForAction 已迁到 QPConfig.h/.m（面板与设置页的唯一真源）。
 ///    下面三处只保留调用，不再有自己的定义 —— 否则同一个动作会长出两种颜色。
 
@@ -445,6 +474,15 @@ static UITableViewCell *QPPlainCell(NSArray<NSString *> *symbols,
     return self;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    QPApplyFrostedSettings(self);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
+}
+
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     return (NSInteger)self.items.count;
 }
@@ -517,6 +555,7 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    QPApplyFrostedSettings(self);
     self.tableView.rowHeight = 46.0;    // 一屏多看几个，图标是主角
 
     // 🔴 必须先筛一次再读 `gQPIconMissing`：那串名字是在 `QPIconNamesUsable()` 的
@@ -557,6 +596,10 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     // 第 0 行是「自动」：符号字段清空 ⇒ 「打开 App」用它自己的图标。
     return (NSInteger)QPIconNamesUsable().count + 1;
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -688,9 +731,14 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    QPApplyFrostedSettings(self);
     self.title = @"选快捷指令";
     [self reloadFromSources];
     [self refreshFooter];
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -944,6 +992,15 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
         self.title = title.length ? [@"子项 · " stringByAppendingString:title] : @"编辑子项";
     }
     return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    QPApplyFrostedSettings(self);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
 }
 
 - (NSMutableDictionary *)button {
@@ -1326,6 +1383,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    QPApplyFrostedSettings(self);
     self.title = @"快捷面板";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
@@ -1428,6 +1486,10 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     sw.on = on;
     [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     return sw;
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
