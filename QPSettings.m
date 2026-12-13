@@ -329,6 +329,12 @@ static NSString *QPVolumeKeysDetail(BOOL on) {
 static NSString *QPKeepsVolumeDetail(BOOL keysOn) {
     return keysOn ? @"关 = 音量键只当触发器，不出音量 HUD" : @"先打开上面那一行";
 }
+/// 「显示音量百分比」那行。**唯一真源**：cellForRow 与开关回调都从这里取，
+/// 各写一份的话，拨完开关副标题必然跟新状态对不上（用户看到「关着」却写着「显示数字」）。
+static NSString *QPVolPercentDetail(BOOL on) {
+    return on ? @"滑块底部按整数百分比显示"
+              : @"只留液面高度，不显示数字";
+}
 
 /// 按钮表的指纹：任何字段变化都会体现在 JSON 字节里。
 ///
@@ -1792,6 +1798,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 
 typedef NS_ENUM(NSInteger, QPSettingsSection) {
     QPSectionLook = 0,
+    QPSectionVolume,        // 音量面板：现在只有「显示百分比」，后面的定时小滑块也归这里
     QPSectionPop,
     QPSectionTrigger,
     QPSectionLandscape,
@@ -1874,11 +1881,12 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [self dismissViewControllerAnimated:NO completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 5; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 6; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
+        case QPSectionVolume:  return 1;   // 显示百分比（后续的定时小滑块也加在这里）
         case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
@@ -1889,6 +1897,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return @"外观";
+        case QPSectionVolume:  return @"音量面板";
         case QPSectionPop:     return @"弹出动画";
         case QPSectionTrigger: return @"触发";
         case QPSectionLandscape: return @"横屏（单独配置）";
@@ -1900,6 +1909,9 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     switch (section) {
         case QPSectionLook:
             return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。";
+        case QPSectionVolume:
+            return @"百分比显示在滑块底部。关掉就只剩液面高度 —— 液面本身就是读数，"
+                   @"百分比只是让它更精确。改完下次打开面板生效。";
         case QPSectionPop:
             return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
                    @"果冻档靠形变而不是位移：jelly 竖向颤三下／jellyhard 颤两下更狠／jellywob 横向晃。"
@@ -1982,6 +1994,15 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                                @"横屏单独配置",
                                @"列数/位置/按钮表可跟竖屏不同", YES, YES);
             }
+            return c;
+        }
+
+        case QPSectionVolume: {
+            BOOL on = QPBool(doc, @"showVolumePercent", YES);
+            QPSettingCell *c = QPMakeCell(@[ @"percent", @"number" ], QPTintForAction(@"volume"),
+                                         @"显示音量百分比",
+                                         QPVolPercentDetail(on), NO, NO);
+            c.accessoryView = [self switchOn:on action:@selector(showVolumePercentChanged:)];
             return c;
         }
 
@@ -2231,6 +2252,15 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)volumeKeepsVolumeChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"volumeKeyKeepsVolume"] = @(sw.on);
     [[QPStore shared] commit];
+}
+
+- (void)showVolumePercentChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"showVolumePercent"] = @(sw.on);
+    [[QPStore shared] commit];      // commit 会顺带让 QPConfig 重载，面板下次打开即新值
+    // 副标题两态，就地改。不 reloadSections：那会重建正在被拨的这个开关（也会闪实底）。
+    QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionVolume];
+    if (!c) { [self reloadSection:QPSectionVolume]; return; }
+    c.cellDetail = QPVolPercentDetail(sw.on);
 }
 
 #pragma mark 选择

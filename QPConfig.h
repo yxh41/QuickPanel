@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.0.83"
+#define QP_VERSION "0.0.84"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -75,6 +75,9 @@ UIColor *QPTintForAction(NSString *action);
 // 音量键唤出面板时，要不要**同时**照常调音量。默认 NO。
 // 打开会看到系统音量 HUD 和面板一起冒出来，所以默认按「音量键只当触发器」走。
 @property (nonatomic, readonly) BOOL volumeKeyKeepsVolume;
+// 🔴 默认 YES。音量面板那三条滑块上要不要显示百分比数字。
+//    液面高度本身就是读数，百分比只是**辅助**；关掉就只剩液面（也能看得懂，只是不够精确）。
+@property (nonatomic, readonly) BOOL showVolumePercent;
 // 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）
 //   + jelly（果冻·软）/ jellyhard（果冻·硬）/ jellywob（果冻·横向晃）。
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。

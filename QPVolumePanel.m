@@ -14,7 +14,14 @@ static const CGFloat QPVolIconPt  = 22.0;
 
 #pragma mark - 一条竖滑块
 
-/// 竖着的「液面」滑块：圆角槽 + 从底部往上填的白面 + 底部一个图标。
+/// 压在白色液面上就必须是深色，否则白底白字看不见。
+/// 图标和百分比数字共用这一个出口 —— 两处各写一套，迟早一处改了另一处没改。
+static UIColor *QPVolInk(BOOL covered) {
+    return covered ? [UIColor colorWithWhite:0.12 alpha:0.92]
+                   : [UIColor colorWithWhite:1.0 alpha:0.95];
+}
+
+/// 竖着的「液面」滑块：圆角槽 + 从底部往上填的白面 + 底部一个图标（其上方是百分比）。
 ///
 /// 🔴 为什么不用转 90° 的 `UISlider`：它的可见形状是「细轨道 + 一个圆钮」，
 ///    跟参考图那种整条被填满的液体条完全不是一个东西；而且旋转之后
@@ -24,12 +31,14 @@ static const CGFloat QPVolIconPt  = 22.0;
 @property (nonatomic) float value;                 // 0..1
 @property (nonatomic, copy) NSString *symbolName;  // 底部图标
 @property (nonatomic) BOOL readOnly;               // 读不到系统音量时置 YES：不给拖
+@property (nonatomic) BOOL showsPercent;           // 要不要显示百分比数字
 - (instancetype)initWithSymbol:(NSString *)symbol;
 @end
 
 @implementation QPVolumeBar {
     UIView *_fill;
     UIImageView *_icon;
+    UILabel *_pct;
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol {
@@ -50,6 +59,18 @@ static const CGFloat QPVolIconPt  = 22.0;
         _icon.contentMode = UIViewContentModeScaleAspectFit;
         _icon.userInteractionEnabled = NO;
         [self addSubview:_icon];
+
+        // 百分比数字：压在图标**上方**（图标已经占掉槽底那 18pt，只有上面还有位置）。
+        // 🔴 等宽数字：拖动时 "9%" → "10% → 100%" 宽度会变，普通字体下居中会左右抖，
+        //    看起来像条在晃。等宽数字每一位一样宽，跳动只发生在位数变化那一刻。
+        _pct = [[UILabel alloc] initWithFrame:CGRectZero];
+        _pct.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        _pct.textAlignment = NSTextAlignmentCenter;
+        _pct.userInteractionEnabled = NO;
+        _pct.adjustsFontSizeToFitWidth = YES;   // 槽特别窄时缩字，别被裁成 "10…"
+        _pct.minimumScaleFactor = 0.75;
+        [self addSubview:_pct];
+        [self refreshPctText];
 
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
                                         initWithTarget:self action:@selector(handlePan:)];
@@ -75,13 +96,35 @@ static const CGFloat QPVolIconPt  = 22.0;
 - (void)setValue:(float)value {
     _value = MAX(0.0f, MIN(1.0f, value));
     [self setNeedsLayout];
-    [self updateIconTint];
+    [self updateInkTint];
+    [self refreshPctText];
+}
+
+- (void)setShowsPercent:(BOOL)showsPercent {
+    _showsPercent = showsPercent;
+    [self refreshPctText];
+    [self setNeedsLayout];      // 不留空档：隐藏时那一段也不占位（布局里跟着 hidden 走）
+}
+
+/// 百分比文本。三种状态各有各的说法，不许混：
+///   不显示（开关关了） ⇒ 整个藏起来
+///   读不到           ⇒ 「--」，**不是** 0%（否则「没读到」和「真静音」变成同一个数）
+///   正常             ⇒ 四舍五入到整数百分比
+- (void)refreshPctText {
+    if (!_showsPercent) {
+        _pct.hidden = YES;
+        return;
+    }
+    _pct.hidden = NO;
+    _pct.text = _readOnly ? @"--"
+                          : [NSString stringWithFormat:@"%d%%", (int)lroundf(_value * 100.0f)];
 }
 
 - (void)setReadOnly:(BOOL)readOnly {
     _readOnly = readOnly;
     self.userInteractionEnabled = !readOnly;
     self.alpha = readOnly ? 0.55 : 1.0;
+    [self refreshPctText];
 }
 
 - (void)layoutSubviews {
@@ -96,17 +139,21 @@ static const CGFloat QPVolIconPt  = 22.0;
     _icon.frame = CGRectMake((b.size.width - icon.width) / 2.0,
                              b.size.height - icon.height - 18.0,
                              icon.width, icon.height);
-    [self updateIconTint];
+
+    // 百分比在图标**上方**：槽底那 18pt + 图标本身已经占满了下半截。
+    const CGFloat pctH = 15.0;
+    _pct.frame = CGRectMake(0, _icon.frame.origin.y - 3.0 - pctH, b.size.width, pctH);
+    [self updateInkTint];
 }
 
-/// 图标压在白色液面上时必须是深色，否则白底白图看不到。
-/// 🔴 判据用"液面是不是盖过图标底边"，不是"value 大于某个魔数" ——
+/// 图标和百分比数字：压在白色液面上时必须是深色，否则白底白字看不见。
+/// 🔴 判据用"液面是不是盖过这一块的底边"，不是"value 大于某个魔数" ——
 ///    魔数一改语序就错，而这条几何判据跟着布局走，不会漂。
-- (void)updateIconTint {
-    CGFloat iconBottom = _icon.frame.origin.y + _icon.frame.size.height;
-    BOOL covered = (_fill.frame.origin.y <= iconBottom);
-    _icon.tintColor = covered ? [UIColor colorWithWhite:0.12 alpha:0.92]
-                              : [UIColor colorWithWhite:1.0 alpha:0.95];
+///    两者**各自判自己**：液面正好夹在图标和数字之间时，本来就该一个深一个浅。
+- (void)updateInkTint {
+    CGFloat line = _fill.frame.origin.y;
+    _icon.tintColor = QPVolInk(line <= CGRectGetMaxY(_icon.frame));
+    _pct.textColor = QPVolInk(line <= CGRectGetMaxY(_pct.frame));
 }
 
 /// 把手指的 y 换算成 0..1。**顶部是 1、底部是 0**（液体越高越响）。
@@ -219,6 +266,11 @@ static const CGFloat QPVolIconPt  = 22.0;
 - (void)reloadFromSystem {
     // 探测 + 读数在这里发生（幂等，结果进程内缓存）。
     _available = QPVolumeAvailable();
+    // 百分比开关每次进面板读一次：设置页改完不用 respring，下次打开就是新状态。
+    // 🔴 这一行必须排在下面 `!_available` 早退**之前**：读不到音量时照样要按开关
+    //    决定那三个「--」露不露面，早退之后再设就等于这个开关在这条路上失效。
+    BOOL pct = [QPConfig shared].showVolumePercent;
+    for (NSInteger i = 0; i < QPVolumeChannelCount; i++) _bars[i].showsPercent = pct;
     _hint.hidden = _available;
     if (!_available) {
         // 🔴 不支持就明说，别让三条拖不动的灰条杵在那里 ——
