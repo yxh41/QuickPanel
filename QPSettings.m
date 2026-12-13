@@ -234,14 +234,17 @@ static void QPApplyFrostedSettings(UITableViewController *vc) {
     vc.tableView.backgroundView = frost;
 }
 
-/// 卡片半透明：只改 backgroundColor，**不碰圆角 / inset**。
-/// 🔴 InsetGrouped 的分组圆角由系统按 cell 在分组中的位置算（单行 / 首 / 中 / 末四种），
-///    自己重算必然错。backgroundConfiguration 只换颜色，圆角原样保留。
-/// 🔴 用 0.62：太透桌面图标会透进来干扰阅读，太实又看不出磨砂。
+/// 卡片半透明 + 大圆角。
+/// 🔴 InsetGrouped 的分组圆角**形态**由系统按 cell 位置算（单行 / 首 / 中 / 末四种：
+///    哪些角圆、哪些角方），这部分绝不自己重算 —— 自己算必错。
+///    v0.0.70 只把 cornerRadius 这个**半径**从系统默认约 10pt 提到 20pt：
+///    backgroundConfiguration.cornerRadius 只改半径大小，系统仍按位置决定哪些角生效。
+/// 🔴 alpha 用 0.62：太透桌面图标会透进来干扰阅读，太实又看不出磨砂。
 static void QPFrostCell(UITableViewCell *cell) {
     if (@available(iOS 15.0, *)) {
         UIBackgroundConfiguration *bg = cell.backgroundConfiguration;
         bg.backgroundColor = [[UIColor secondarySystemGroupedBackgroundColor] colorWithAlphaComponent:0.62];
+        bg.cornerRadius = 20.0;
         cell.backgroundConfiguration = bg;
     }
 }
