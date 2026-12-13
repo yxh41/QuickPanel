@@ -32,6 +32,16 @@ void QPEnsureFCTraceMarker(void);
 /// 落在用户点击那一下上能明显感觉到（0.0.61 真机首次 +384ms / 之后 +190ms）。
 void QPFCProbeSymbols(void);
 
+/// 锁屏。**唯一出口**：网格里的「锁屏」按钮和音量面板的「定时锁屏」都走这一条。
+///
+/// 返回 YES 只代表调用**发出去了**（主路模拟电源键，失败退 `SBLockScreenManager`）。
+/// 真正的结果由函数内部延迟 0.6 秒读系统自己的 `isUILocked` 闭环确认 ——
+/// 立刻读会误判：电源键路径要先切状态机再播动画。
+///
+/// 🔴 为什么抽成函数而不是让定时器自己再写一遍：锁屏有两条路 + 一次延迟校验，
+///    两处各写一份，将来只会有一处被修好，而坏的那处平时看不出来。
+BOOL QPLockScreen(void);
+
 #ifdef __cplusplus
 }
 #endif

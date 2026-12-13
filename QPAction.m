@@ -77,6 +77,54 @@ static void QPFailFeedback(void) {
     });
 }
 
+#pragma mark - 锁屏（唯一出口）
+
+BOOL QPLockScreen(void) {
+    // 主路：模拟电源键。跟真按电源键走同一条系统路径，不存在「锁了一半」的中间态。
+    // 本 tweak 的 plist 只注入 com.apple.springboard，所以 sharedApplication 就是 SpringBoard。
+    BOOL sent = NO;
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
+    if ([app respondsToSelector:press]) {
+        ((void (*)(id, SEL))objc_msgSend)(app, press);
+        sent = YES;
+    }
+
+    // 备路：系统自己的 UI 锁屏入口（source=1 是社区 tweak 里通用的取值）。
+    if (!sent) {
+        Class cls = NSClassFromString(@"SBLockScreenManager");
+        id mgr = nil;
+        if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+            mgr = [(id)cls sharedInstance];
+        }
+        SEL lockUI = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+        if (mgr && [mgr respondsToSelector:lockUI]) {
+            ((void (*)(id, SEL, NSUInteger, id))objc_msgSend)(mgr, lockUI, 1, nil);
+            sent = YES;
+        }
+    }
+
+    if (!sent) {
+        QPLog(@"[action] 锁屏失败：电源键与 SBLockScreenManager 两条路都没发出去");
+        QPFailFeedback();
+        return NO;
+    }
+
+    // 闭环验证：读系统自己的 isUILocked —— 这是状态位，不是探针、不写日志。
+    // 延迟要够长：电源键路径先切状态机再播动画，立刻读会误判成失败。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        Class cls = NSClassFromString(@"SBLockScreenManager");
+        id mgr = [cls respondsToSelector:NSSelectorFromString(@"sharedInstance")] ? [(id)cls sharedInstance] : nil;
+        SEL locked = NSSelectorFromString(@"isUILocked");
+        if (mgr && [mgr respondsToSelector:locked] && !((QPSBLockScreenManager *)mgr).isUILocked) {
+            QPLog(@"[action] 锁屏调用发出去了，但 0.6s 后 isUILocked 仍为 NO");
+            QPFailFeedback();
+        }
+    });
+    return YES;
+}
+
 #pragma mark - 收键盘（不依赖视图树）
 
 void QPDismissKeyboard(void) {
@@ -696,47 +744,9 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
     }
 
     if ([action isEqualToString:@"lock"]) {
-        // 主路：模拟电源键。跟真按电源键走同一条系统路径，不存在「锁了一半」的中间态。
-        // 本 tweak 的 plist 只注入 com.apple.springboard，所以 sharedApplication 就是 SpringBoard。
-        BOOL sent = NO;
-        UIApplication *app = [UIApplication sharedApplication];
-        SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
-        if ([app respondsToSelector:press]) {
-            ((void (*)(id, SEL))objc_msgSend)(app, press);
-            sent = YES;
-        }
-
-        // 备路：系统自己的 UI 锁屏入口（source=1 是社区 tweak 里通用的取值）。
-        if (!sent) {
-            Class cls = NSClassFromString(@"SBLockScreenManager");
-            id mgr = nil;
-            if ([cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
-                mgr = [(id)cls sharedInstance];
-            }
-            SEL lockUI = NSSelectorFromString(@"lockUIFromSource:withOptions:");
-            if (mgr && [mgr respondsToSelector:lockUI]) {
-                ((void (*)(id, SEL, NSUInteger, id))objc_msgSend)(mgr, lockUI, 1, nil);
-                sent = YES;
-            }
-        }
-
-        if (!sent) {
-            QPFailFeedback();
-            return NO;
-        }
-
-        // 闭环验证：读系统自己的 isUILocked —— 这是状态位，不是探针、不写日志。
-        // 延迟要够长：电源键路径先切状态机再播动画，立刻读会误判成失败。
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            Class cls = NSClassFromString(@"SBLockScreenManager");
-            id mgr = [cls respondsToSelector:NSSelectorFromString(@"sharedInstance")] ? [(id)cls sharedInstance] : nil;
-            SEL locked = NSSelectorFromString(@"isUILocked");
-            if (mgr && [mgr respondsToSelector:locked] && !((QPSBLockScreenManager *)mgr).isUILocked) {
-                QPFailFeedback();
-            }
-        });
-        return YES;
+        // 实现收到 `QPLockScreen()` 一个出口里（v0.0.85）：音量面板的「定时锁屏」也走它，
+        // 两处各写一份的话，锁屏路径将来只会有一处被修好，而坏的那处平时看不出来。
+        return QPLockScreen();
     }
 
     if ([action isEqualToString:@"respring"]) {

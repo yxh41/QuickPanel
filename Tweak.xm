@@ -17,6 +17,7 @@
 #import "QPActraProvider.h"
 #import "QPShortcutCatalog.h"
 #import "QPVolumeKeyTrigger.h"
+#import "QPVolumeTimer.h"   // QPVolumeTimerRestoreAll()：respring 后接回未到点的定时器
 
 #pragma mark - 进程闸门
 
@@ -290,6 +291,16 @@ static BOOL QPStatusPullActive = NO;
         //    所以启动时装好、每次按键在 IMP 里第一句判开关 —— 开关关着就把按键原样交回系统，
         //    代价只是一次布尔判断，换来的是「开关一开立刻生效」。
         [QPVolumeKeyTrigger install];
+
+        // 定时器恢复：respring / 重装 / 崩溃重启之后，盘上那些还没到点的定时器要接回来。
+        // 🔴 不能等用户下次打开面板才恢复 —— 用户设了「30 分钟后恢复铃声」然后 respring，
+        //    如果他不再打开面板，铃声就会永久静音，而界面上什么线索都没有。
+        // 延迟 4 秒：MediaExperience 通常比我们晚就绪，早于它就把 `QPVolumeAvailable()` 探成 NO
+        // （内部有重试，但第一次就成功能省掉一轮 5 秒）。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            QPVolumeTimerRestoreAll();
+        });
 
         // 首次安装自检：装完 respring 就能看到面板长什么样、链路通不通。
         // 跑过一次就落标记，之后不再打扰。

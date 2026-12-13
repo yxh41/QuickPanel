@@ -1,9 +1,13 @@
 #import "QPVolumePanel.h"
 #import "QPConfig.h"
+#import "QPVolumeTimer.h"
 
 #import <math.h>
 
-const CGFloat QPVolumePanelHeight = 268.0;
+/// 面板理想高度：上面三条竖滑块 + 下面两个定时小滑块。
+/// 🔴 这只是"想要多高"：真实卡片高度是 `MIN(内容高, 屏高 × maxHeightPercent)`，
+///    布局一律按拿到的 `bounds` 自适应（竖条该变矮就变矮），所以调大这里不会把内容顶出卡片。
+const CGFloat QPVolumePanelHeight = 292.0;
 
 static const CGFloat QPVolInset   = 16.0;   // 与网格同一套左右边距
 static const CGFloat QPVolTopPad  = 14.0;
@@ -11,6 +15,11 @@ static const CGFloat QPVolBotPad  = 16.0;
 static const CGFloat QPVolGap     = 12.0;   // 三条之间的缝
 static const CGFloat QPVolCorner  = 26.0;
 static const CGFloat QPVolIconPt  = 22.0;
+static const CGFloat QPVolMiniH   = 50.0;   // 一个定时小滑块行（标题行 + 滑块行）
+static const CGFloat QPVolMiniGap = 6.0;
+/// 滑块步进（分钟）。松手时吸附到它的整数倍 —— 120 分钟铺在一条滑块上，
+/// 不吸附根本选不准，而"设了 37 分钟"对用户没有任何意义。
+static const double  QPVolMiniStep = 5.0;
 
 #pragma mark - 一条竖滑块
 
@@ -187,12 +196,153 @@ static UIColor *QPVolInk(BOOL covered) {
 
 @end
 
+#pragma mark - 一个定时小滑块
+
+/// 时长文案。**唯一真源**：拖动预览、已设定的读数、倒计时都用它。
+/// 各写一套的下场是「拖动时写 1 小时 5 分、松手后显示 65 分钟」。
+static NSString *QPDurationText(double minutes) {
+    if (minutes <= 0.4) return @"关闭";
+    NSInteger m = (NSInteger)lround(minutes);
+    if (m < 60) return [NSString stringWithFormat:@"%ld 分钟", (long)m];
+    NSInteger h = m / 60;
+    NSInteger r = m % 60;
+    if (r == 0) return [NSString stringWithFormat:@"%ld 小时", (long)h];
+    return [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)h, (long)r];
+}
+
+/// 「拖动定时」的一行：图标 + 标题 + 读数 + 一条横向滑块。
+///
+/// 🔴 为什么这一行用系统 `UISlider`，而上面三条竖条却自绘：
+///    横条的可见形状本来就是「细轨道 + 一个圆点」，那正是 UISlider 的长相，白拿
+///    pan / 点按 / 边界；竖条是「整条被填满的液体」，UISlider 根本表达不了才自己画。
+@interface QPVolumeMiniRow : UIView
+- (instancetype)initWithKind:(QPVolumeTimerKind)kind;
+/// 从定时器模块同步（滑块位置 + 读数）。面板每 0.5 秒刷一次，也在我自己松手时刷。
+- (void)refresh;
+@end
+
+@implementation QPVolumeMiniRow {
+    QPVolumeTimerKind _kind;
+    UIImageView *_icon;
+    UILabel *_title;
+    UILabel *_detail;
+    UISlider *_slider;
+}
+
+- (instancetype)initWithKind:(QPVolumeTimerKind)kind {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _kind = kind;
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:13.0
+                                                            weight:UIImageSymbolWeightSemibold];
+        _icon = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _icon.image = [UIImage systemImageNamed:QPVolumeTimerSymbol(kind) withConfiguration:cfg];
+        _icon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        _icon.contentMode = UIViewContentModeScaleAspectFit;
+        [self addSubview:_icon];
+
+        _title = [[UILabel alloc] initWithFrame:CGRectZero];
+        _title.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        _title.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _title.text = QPVolumeTimerTitle(kind);
+        [self addSubview:_title];
+
+        // 读数用等宽数字：倒计时每秒都在变，普通字体下宽度一抖，右对齐的整行会跟着跳。
+        _detail = [[UILabel alloc] initWithFrame:CGRectZero];
+        _detail.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+        _detail.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        _detail.textAlignment = NSTextAlignmentRight;
+        _detail.adjustsFontSizeToFitWidth = YES;
+        _detail.minimumScaleFactor = 0.8;
+        [self addSubview:_detail];
+
+        _slider = [[UISlider alloc] initWithFrame:CGRectZero];
+        _slider.minimumValue = 0.0;
+        _slider.maximumValue = (float)QPVolumeTimerMaxMinutes;
+        _slider.minimumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        _slider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+        _slider.thumbTintColor = [UIColor colorWithWhite:1.0 alpha:0.98];
+        // 拖动时只改读数（便宜）；松手才真正设定时器 —— 拖过去经过的每一格都起一次
+        // 定时器没有任何意义，还会因为频繁写盘 + 频繁 IPC 把面板拖卡。
+        [_slider addTarget:self action:@selector(sliderChanging:) forControlEvents:UIControlEventValueChanged];
+        [_slider addTarget:self action:@selector(sliderSettled:)
+          forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside)];
+        [self addSubview:_slider];
+
+        [self refresh];
+    }
+    return self;
+}
+
+- (double)snapped:(float)v {
+    double m = round((double)v / QPVolMiniStep) * QPVolMiniStep;
+    return MAX(0.0, MIN(QPVolumeTimerMaxMinutes, m));
+}
+
+- (void)sliderChanging:(UISlider *)s {
+    // 只改字，不设值：拖动过程中显示「你正在选多久」。
+    _detail.text = QPDurationText([self snapped:s.value]);
+}
+
+- (void)sliderSettled:(UISlider *)s {
+    double mins = [self snapped:s.value];
+    s.value = (float)mins;          // 视觉吸附。程序性赋值**不**触发 ValueChanged，不会打环。
+    BOOL ok = QPVolumeTimerSet(_kind, mins);
+    if (!ok) {
+        // 🔴 设不上必须当场说：否则滑块停在一个"看起来已经设好"的位置，
+        //    而十分钟后铃声根本没恢复 —— 用户没有任何线索知道哪一步没成。
+        QPLog(@"[volume] %@ 设定失败（原因见上一行 [timer] 日志）", QPVolumeTimerTitle(_kind));
+        UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
+        [fb notificationOccurred:UINotificationFeedbackTypeError];
+    }
+    _slider.value = (float)QPVolumeTimerSetMinutes(_kind);
+    double left = QPVolumeTimerRemainingMinutes(_kind);
+    _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
+                              : QPDurationText(0);
+}
+
+- (void)refresh {
+    // 🔴 正拖着这一条就什么都不动：每秒一次的刷新会把用户拖到的位置弹回去，
+    //    症状是「拖到一半自己跳一下」。判据用手势的实时状态，不用自己维护的布尔。
+    if (_slider.isTracking || _slider.isHighlighted) return;
+
+    if (_kind == QPVolumeTimerKindMuteRingtone) {
+        // 静音铃声要写系统铃声音量，没有音量层就拖不了；
+        // 定时锁屏不依赖音量层（它调的是锁屏），所以照常可用。
+        // 这里读的是**已缓存**的探测结论（`QPVolumeObserve`/`reloadFromSystem` 已探过），
+        // 不是每次都去 dlopen —— 这个函数每半秒跑一次。
+        BOOL ok = QPVolumeAvailable();
+        _slider.enabled = ok;
+        self.alpha = ok ? 1.0 : 0.55;
+    }
+    _slider.value = (float)QPVolumeTimerSetMinutes(_kind);
+    double left = QPVolumeTimerRemainingMinutes(_kind);
+    _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
+                              : QPDurationText(0);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    const CGFloat rowH = 17.0;
+    const CGFloat iconPt = 15.0;
+    _icon.frame = CGRectMake(0, (rowH - iconPt) / 2.0, iconPt, iconPt);
+    _title.frame = CGRectMake(iconPt + 5.0, 0, 110.0, rowH);
+    _detail.frame = CGRectMake(CGRectGetMaxX(_title.frame), 0,
+                               MAX(0, b.size.width - CGRectGetMaxX(_title.frame)), rowH);
+    _slider.frame = CGRectMake(0, rowH + 2.0, b.size.width, MAX(20.0, b.size.height - rowH - 2.0));
+}
+
+@end
+
 #pragma mark - 整张盘
 
 @implementation QPVolumePanelView {
     QPVolumeBar *_bars[QPVolumeChannelCount];
+    QPVolumeMiniRow *_minis[QPVolumeTimerKindCount];
     UILabel *_hint;
     id<NSObject> _observer;
+    NSTimer *_uiTimer;              // 只在面板显示期间跑：倒计时和"该不该还能拖"都靠它
     BOOL _available;
 }
 
@@ -223,6 +373,12 @@ static UIColor *QPVolInk(BOOL covered) {
         _hint.hidden = YES;
         [self addSubview:_hint];
 
+        for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) {
+            QPVolumeMiniRow *row = [[QPVolumeMiniRow alloc] initWithKind:(QPVolumeTimerKind)i];
+            [self addSubview:row];
+            _minis[i] = row;
+        }
+
         // 🔴 这里**不做**音量层探测：`AVSystemController` 可能还没加载，探一次要 dlopen，
         //    放在面板窗口初始化上就是「第一次开面板慢半拍」。
         //    探测挪到 `reloadFromSystem`（= 用户真的进音量面板那一刻），一次之后全局缓存。
@@ -236,9 +392,11 @@ static UIColor *QPVolInk(BOOL covered) {
 
 - (void)dealloc {
     QPVolumeUnobserve(_observer);
+    [_uiTimer invalidate];          // 面板销毁时 runloop 会 retain timer ⇒ 不主动停就永远跳下去
 }
 
 - (void)startObserving {
+    [self startUITimer];
     if (_observer) return;          // 幂等：每次进面板都调，不能越挂越多
     // 外部变化（音量键 / 控制中心 / 别的 App）要跟着动，
     // 否则滑块显示的是「打开那一刻」的旧值，而用户刚在面板外调过。
@@ -258,7 +416,27 @@ static UIColor *QPVolInk(BOOL covered) {
     });
 }
 
+/// 面板显示期间每 0.5 秒刷一次：两个定时滑块的倒计时在走，静音行还可能因为音量层不可用而变灰。
+/// 🔴 只在面板开着时跑 —— 面板收起后这些数字没人看，白起一个 2Hz 的循环等于耗电。
+- (void)startUITimer {
+    if (_uiTimer) return;
+    __weak typeof(self) ws = self;
+    _uiTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+        QPVolumePanelView *s = ws;
+        if (!s) return;
+        [s refreshMiniRows];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_uiTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopUITimer {
+    if (!_uiTimer) return;
+    [_uiTimer invalidate];
+    _uiTimer = nil;
+}
+
 - (void)stopObserving {
+    [self stopUITimer];
     QPVolumeUnobserve(_observer);
     _observer = nil;
 }
@@ -271,11 +449,18 @@ static UIColor *QPVolInk(BOOL covered) {
     //    决定那三个「--」露不露面，早退之后再设就等于这个开关在这条路上失效。
     BOOL pct = [QPConfig shared].showVolumePercent;
     for (NSInteger i = 0; i < QPVolumeChannelCount; i++) _bars[i].showsPercent = pct;
+
+    // 兜底恢复：构造函数的恢复是延迟几秒跑的，万一用户在启动那一瞬间就开了面板，
+    // 读到的会是「关闭」—— 而盘上其实还有个没到点的定时器。幂等，催一次不花钱。
+    if (!QPVolumeTimerDidRestore()) QPVolumeTimerRestoreAll();
+
     _hint.hidden = _available;
     if (!_available) {
         // 🔴 不支持就明说，别让三条拖不动的灰条杵在那里 ——
         //    用户只会觉得"这个功能做坏了"，而真实原因是这台系统上没挑到那把刀（见 qp.log 的选刀行）。
         _hint.text = @"这台系统读不到系统音量（详见 qp.log）";
+        // 定时锁屏那行不依赖音量层，照常刷出来（它靠的是锁屏，不是音量）。
+        [self refreshMiniRows];
         [self setNeedsLayout];
         return;
     }
@@ -286,6 +471,11 @@ static UIColor *QPVolInk(BOOL covered) {
         _bars[i].readOnly = (v < 0.0f);
         if (v >= 0.0f) _bars[i].value = v;
     }
+    [self refreshMiniRows];
+}
+
+- (void)refreshMiniRows {
+    for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) [_minis[i] refresh];
 }
 
 - (void)barChanged:(QPVolumeBar *)bar {
@@ -308,16 +498,29 @@ static UIColor *QPVolInk(BOOL covered) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    CGFloat barH = b.size.height - QPVolTopPad - QPVolBotPad - (_hint.hidden ? 0 : 22.0);
+    // 下面两个定时小滑块是固定高度（它们不是一个能被压扁的东西：滑块太矮就拖不准），
+    // 所以反过来让**竖条**吃掉剩下的空间。竖条变矮只是好看不好看，滑块变矮就没法用了。
+    CGFloat minisH = QPVolMiniH * (CGFloat)QPVolumeTimerKindCount
+                   + QPVolMiniGap * (CGFloat)(QPVolumeTimerKindCount - 1);
+    CGFloat hintH = _hint.hidden ? 0.0 : 22.0;
+    CGFloat barH = MAX(40.0, b.size.height - QPVolTopPad - QPVolBotPad - minisH - hintH);
+
     CGFloat totalW = b.size.width - QPVolInset * 2 - QPVolGap * (QPVolumeChannelCount - 1);
     CGFloat barW = MAX(24.0, totalW / (CGFloat)QPVolumeChannelCount);
     CGFloat y = QPVolTopPad;
     for (NSInteger i = 0; i < QPVolumeChannelCount; i++) {
         _bars[i].frame = CGRectMake(QPVolInset + (barW + QPVolGap) * (CGFloat)i, y, barW, barH);
     }
+    y += barH;
     if (!_hint.hidden) {
-        _hint.frame = CGRectMake(QPVolInset, CGRectGetMaxY(_bars[0].frame) + 2.0,
-                                 b.size.width - QPVolInset * 2, 20.0);
+        _hint.frame = CGRectMake(QPVolInset, y + 1.0, b.size.width - QPVolInset * 2, 20.0);
+        y += hintH;
+    }
+    CGFloat miniW = MAX(0.0, b.size.width - QPVolInset * 2);
+    for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) {
+        if (i > 0) y += QPVolMiniGap;
+        _minis[i].frame = CGRectMake(QPVolInset, y, miniW, QPVolMiniH);
+        y += QPVolMiniH;
     }
 }
 
