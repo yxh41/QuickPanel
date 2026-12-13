@@ -542,8 +542,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 - (void)pushMenu:(QPButton *)menu {
     if (!menu.items.count) return;      // 没配子项的「menu」当普通按钮处理，不放空炮
     if (!_menuPath) _menuPath = [NSMutableArray array];
-    // 🔴 换级会改卡片高度，而稳态窗口贴着卡片 ⇒ 必须先铺满，否则新卡片被窗口裁掉。
-    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    // 🔴 别在这里铺满窗口：`applyMenuLevelChange` 要先把「旧矩形」冻住才铺满，
+    //    这里提前铺满会先把 `_card.frame` 归一成新一级的矩形，动画起点就没了（见那里的注释）。
     [_menuPath addObject:menu];
     QPLog(@"[panel] 进入子菜单 %@（%lu 项，层数 %lu）",
           menu.title ?: @"?", (unsigned long)menu.items.count, (unsigned long)_menuPath.count);
@@ -573,14 +573,12 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         [self layoutPanel];
         return;
     }
-    // 卡片高度会变 ⇒ 必须先铺满窗口，否则新卡片被「贴着旧尺寸」的窗口裁掉一截。
-    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+    // 卡片高度会变 ⇒ 由 `applyMenuLevelChange` 负责铺满窗口（它要先冻结旧矩形）。
     [self applyMenuLevelChange];
 }
 
 - (void)exitVolumeMode {
     if (!_volumeMode) return;
-    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
     _volumeMode = NO;
     // 离开就停止听：面板不在屏幕上时收音量通知只是白改一堆隐藏的滑块值，
     // 而且下次进来会先 reload，本来也不需要它维护。
@@ -590,7 +588,6 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 
 - (void)popMenu {
     if (!_menuPath.count) return;
-    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
     [_menuPath removeLastObject];
     QPLog(@"[panel] 子菜单返回（层数 %lu）", (unsigned long)_menuPath.count);
     [self applyMenuLevelChange];
@@ -599,6 +596,17 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 /// 换级的动画：卡片高度（可能还有位置）平滑变到新矩形，网格做一次淡入，
 /// 结束后统一走 `layoutPanel` 归一，再把窗口收回新卡片大小。
 - (void)applyMenuLevelChange {
+    // 🔴 先冻住「此刻这一帧的卡片矩形（屏幕坐标）」，再动数据、再铺满窗口。
+    //    铺满走的是 `expandWindowToScreen`，它内部 `[_window layoutIfNeeded]` 是**同步**的
+    //    ⇒ 立刻触发 `viewDidLayoutSubviews` ⇒ `layoutPanel` 按**新一级**的数据把
+    //    `_card.frame` 直接写成最终矩形。等走到下面的 animate 块时起点已经等于终点，
+    //    卡片不长高也不缩短，只剩两个视图交叉淡入 —— 用户看到的就是「展开没有动画」。
+    //    返回方向一直没这个毛病：那时窗口**已经铺满**，`expandWindowToScreen` 在
+    //    `CGRectEqualToRect` 处早退、不触发布局 ⇒ 起点还是那张高卡片 ⇒ 缩回有动画。
+    //    这就是「只有返回有动画」的全部原因。
+    CGPoint wo0 = self.view.window ? self.view.window.frame.origin : CGPointZero;
+    CGRect fromScreen = CGRectOffset(_card.frame, wo0.x, wo0.y);
+
     QPButton *top = _menuPath.lastObject;
     // 标题：音量面板是自己的名字，不进 `_menuPath`（它不是一个按钮层级）。
     _menuTitle.text = _volumeMode ? @"音量" : (top.title ?: @"");
@@ -612,6 +620,18 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         _menuHeader.hidden = NO;
         _menuHeader.alpha = 0;
     }
+
+    // 铺满窗口：动画期间卡片会长高/变矮，窗口贴着旧尺寸会把新卡片裁掉一截。
+    // 🔴 这一步必须排在**冻结之后**，而且只许在本函数里做 —— 让调用方各自先铺满，
+    //    就正好把「旧矩形」这一刻抹掉了。`expandWindowToScreen` 幂等，多调不会坏事。
+    if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(YES);
+
+    // 铺满后 `layoutPanel` 已经把卡片摆到新一级的最终矩形 ⇒ 把起点放回去，动画才有得走。
+    //    坐标换算和 `cardRectInWindow` 同一套：窗口坐标 = 屏幕坐标 − 窗口原点。
+    CGPoint wo1 = self.view.window ? self.view.window.frame.origin : CGPointZero;
+    _card.frame = CGRectOffset(fromScreen, -wo1.x, -wo1.y);
+    _blur.frame = _card.bounds;
+    [self layoutCardSubviews];      // 返回条 + 网格按**新一级**排好，只是尺寸还是旧的
 
     CGRect target = [self cardRectInWindow];
     [UIView animateWithDuration:0.22

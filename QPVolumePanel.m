@@ -15,7 +15,7 @@ static const CGFloat QPVolBotPad  = 16.0;
 static const CGFloat QPVolGap     = 12.0;   // 三条之间的缝
 static const CGFloat QPVolCorner  = 26.0;
 static const CGFloat QPVolIconPt  = 22.0;
-static const CGFloat QPVolMiniH   = 50.0;   // 一个定时小滑块行（标题行 + 滑块行）
+static const CGFloat QPVolMiniH   = 44.0;   // 一个定时行：图标 + 标题 + 滑条 + 倒计时，**单行**
 static const CGFloat QPVolMiniGap = 6.0;
 /// 滑块步进（分钟）。松手时吸附到它的整数倍 —— 120 分钟铺在一条滑块上，
 /// 不吸附根本选不准，而"设了 37 分钟"对用户没有任何意义。
@@ -210,7 +210,28 @@ static NSString *QPDurationText(double minutes) {
     return [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)h, (long)r];
 }
 
-/// 「拖动定时」的一行：图标 + 标题 + 读数 + 一条横向滑块。
+/// 圆角胶囊轨道图片。`UISlider` 自带的那条轨道只有 2pt 高，磨砂深底上几乎看不出「圆角」，
+/// 观感就是一根细线；换成 8pt 高的胶囊才像一条能按的滑条。
+/// 🔴 设了轨道图片之后，那两个「已填充 / 未填充」的 tint 颜色属性会被**完全忽略**，
+///    颜色只能进图片里。两处都写一遍的后果是"改 tint 看起来没生效"，排查半天。
+static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
+    CGFloat w = h * 2.0;                        // 两端各一个半圆
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:fmt];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [color setFill];
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, w, h)
+                                                       cornerRadius:h / 2.0];
+        [p fill];
+    }];
+    // 只拉伸中间那一段，两端半圆保持原样 —— 否则拉长后两端会被拉成椭圆，圆角就没了。
+    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, h / 2.0, 0, h / 2.0)
+                               resizingMode:UIImageResizingModeStretch];
+}
+
+/// 「拖动定时」的一行：**单行**排 图标 → 标题 → 圆角滑条 → 倒计时。
 ///
 /// 🔴 为什么这一行用系统 `UISlider`，而上面三条竖条却自绘：
 ///    横条的可见形状本来就是「细轨道 + 一个圆点」，那正是 UISlider 的长相，白拿
@@ -245,22 +266,29 @@ static NSString *QPDurationText(double minutes) {
         _title.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
         _title.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
         _title.text = QPVolumeTimerTitle(kind);
+        _title.adjustsFontSizeToFitWidth = YES;     // 窄卡片（侧边竖排）上不让它被裁掉
+        _title.minimumScaleFactor = 0.8;
         [self addSubview:_title];
 
-        // 读数用等宽数字：倒计时每秒都在变，普通字体下宽度一抖，右对齐的整行会跟着跳。
+        // 倒计时读数：**固定位宽 + 右对齐**。宽度跟着内容变的话，滑块右端会随时间左右抖，
+        // 看起来像条自己变长变短。等宽数字管住"每一位一样宽"，固定位宽管住"整块不挪"。
         _detail = [[UILabel alloc] initWithFrame:CGRectZero];
         _detail.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
         _detail.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
         _detail.textAlignment = NSTextAlignmentRight;
         _detail.adjustsFontSizeToFitWidth = YES;
-        _detail.minimumScaleFactor = 0.8;
+        _detail.minimumScaleFactor = 0.72;
         [self addSubview:_detail];
 
         _slider = [[UISlider alloc] initWithFrame:CGRectZero];
         _slider.minimumValue = 0.0;
         _slider.maximumValue = (float)QPVolumeTimerMaxMinutes;
-        _slider.minimumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
-        _slider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+        // 圆角胶囊轨道（8pt）。见 `QPVolCapsule` 里那句：设了图片，tint 就不管用了。
+        const CGFloat trackH = 8.0;
+        [_slider setMinimumTrackImage:QPVolCapsule(trackH, [UIColor colorWithWhite:1.0 alpha:0.90])
+                             forState:UIControlStateNormal];
+        [_slider setMaximumTrackImage:QPVolCapsule(trackH, [UIColor colorWithWhite:1.0 alpha:0.16])
+                             forState:UIControlStateNormal];
         _slider.thumbTintColor = [UIColor colorWithWhite:1.0 alpha:0.98];
         // 拖动时只改读数（便宜）；松手才真正设定时器 —— 拖过去经过的每一格都起一次
         // 定时器没有任何意义，还会因为频繁写盘 + 频繁 IPC 把面板拖卡。
@@ -324,13 +352,22 @@ static NSString *QPDurationText(double minutes) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    const CGFloat rowH = 17.0;
-    const CGFloat iconPt = 15.0;
-    _icon.frame = CGRectMake(0, (rowH - iconPt) / 2.0, iconPt, iconPt);
-    _title.frame = CGRectMake(iconPt + 5.0, 0, 110.0, rowH);
-    _detail.frame = CGRectMake(CGRectGetMaxX(_title.frame), 0,
-                               MAX(0, b.size.width - CGRectGetMaxX(_title.frame)), rowH);
-    _slider.frame = CGRectMake(0, rowH + 2.0, b.size.width, MAX(20.0, b.size.height - rowH - 2.0));
+    // 单行：图标 | 标题 | 圆角滑条 | 倒计时。四段从左往右排，滑条吃掉剩下的宽度。
+    // 🔴 倒计时那一段是**固定宽**：让它按内容自适应的话，秒数一跳（59 分 → 58 分 同宽，
+    //    但「1 小时 5 分」→「65 分钟」不同宽）滑条右端就跟着挪，看着像条自己在伸缩。
+    const CGFloat iconPt  = 15.0;
+    const CGFloat gap     = 7.0;
+    const CGFloat titleW  = 56.0;    // 「静音铃声」/「定时锁屏」都是 4 字
+    const CGFloat detailW = 78.0;    // 最长「还剩 1 小时 30 分」，配 minimumScaleFactor 兜底
+    const CGFloat sliderH = 34.0;    // 滑条的可触区；轨道只有 8pt，是画在中间那条
+
+    _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
+    _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);
+
+    CGFloat sx = CGRectGetMaxX(_title.frame) + gap;
+    CGFloat sw = MAX(60.0, b.size.width - sx - gap - detailW);
+    _slider.frame = CGRectMake(sx, (b.size.height - sliderH) / 2.0, sw, sliderH);
+    _detail.frame = CGRectMake(b.size.width - detailW, 0, detailW, b.size.height);
 }
 
 @end
