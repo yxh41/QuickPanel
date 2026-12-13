@@ -355,17 +355,20 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
     // 单行：图标 | 标题 | 圆角滑条 | 倒计时。四段从左往右排，滑条吃掉剩下的宽度。
     // 🔴 倒计时那一段是**固定宽**：让它按内容自适应的话，秒数一跳（59 分 → 58 分 同宽，
     //    但「1 小时 5 分」→「65 分钟」不同宽）滑条右端就跟着挪，看着像条自己在伸缩。
-    const CGFloat iconPt  = 15.0;
-    const CGFloat gap     = 7.0;
-    const CGFloat titleW  = 56.0;    // 「静音铃声」/「定时锁屏」都是 4 字
-    const CGFloat detailW = 78.0;    // 最长「还剩 1 小时 30 分」，配 minimumScaleFactor 兜底
-    const CGFloat sliderH = 34.0;    // 滑条的可触区；轨道只有 8pt，是画在中间那条
+    // 🔴 两端各留 `thumbPad`：`UISlider` 的 thumb 会伸出自身 bounds 两端各约半个直径
+    //    （它不裁剪），不预留的话拖到头时 thumb 直接压在标题和倒计时上。
+    const CGFloat iconPt   = 15.0;
+    const CGFloat gap      = 7.0;
+    const CGFloat titleW   = 52.0;   // 「静音铃声」/「定时锁屏」都是 4 字
+    const CGFloat detailW  = 78.0;   // 最长「还剩 1 小时 30 分」，配 minimumScaleFactor 兜底
+    const CGFloat thumbPad = 16.0;
+    const CGFloat sliderH  = 34.0;   // 滑条的可触区；轨道只有 8pt，是画在中间那条
 
     _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
     _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);
 
-    CGFloat sx = CGRectGetMaxX(_title.frame) + gap;
-    CGFloat sw = MAX(60.0, b.size.width - sx - gap - detailW);
+    CGFloat sx = CGRectGetMaxX(_title.frame) + gap + thumbPad;
+    CGFloat sw = MAX(56.0, b.size.width - sx - thumbPad - detailW);
     _slider.frame = CGRectMake(sx, (b.size.height - sliderH) / 2.0, sw, sliderH);
     _detail.frame = CGRectMake(b.size.width - detailW, 0, detailW, b.size.height);
 }
