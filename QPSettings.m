@@ -151,6 +151,21 @@ static NSString *gQPIconMissing = nil;
 /// 缺几个（与 `gQPIconMissing` **在同一处赋值** ⇒ 数不会和名字对不上）。
 static NSUInteger gQPIconMissingCount = 0;
 
+/// 这个名字在当前系统上**画得出来吗**。
+///
+/// 🔴 判据必须与取图**同源**，所以这一条就是唯一出口：`QPIconNamesUsable()` 的筛选、
+///    「自定义符号」输入框的实时校验、以及 `QPSymbolFirst` 的兜底，问的都是这里。
+///    以前筛选条件散在内联 if 里，加一个入口就多一份口径 —— 迟早出现「筛的时候说能用、
+///    存进去画不出来」，而这种不一致在界面上跟「功能坏了」长得一模一样。
+///    - 内置自绘（`@` 前缀且表里有这个键）：图是我们自己画的，永远可用；
+///    - 系统符号：存在性用**不带配置**的 `systemImageNamed:` 判。带 pointSize/weight 的
+///      配置是给**渲染**用的，拿它当「有没有这个符号」的判据会多一层与本事无关的变量。
+static BOOL QPSymbolUsable(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || !name.length) return NO;
+    if (QPIsBuiltinIcon(name)) return YES;
+    return [UIImage systemImageNamed:name] != nil;
+}
+
 /// 本机**真的能画出来**的候选符号。
 ///
 /// 🔴 为什么必须运行期筛：取不到的符号有两个后果 —— 列表里那一行只剩文字（用户报的就是这个），
@@ -164,12 +179,7 @@ static NSArray<NSString *> *QPIconNamesUsable(void) {
         NSMutableArray<NSString *> *ok = [NSMutableArray array];
         NSMutableArray<NSString *> *missing = [NSMutableArray array];
         for (NSString *name in QPIconNames()) {
-            // ① 内置自绘图标（`@` 开头）**永远可用**：图是我们自己画的，不存在"系统不给"。
-            //    判据和取图同源（都问 `QPIsBuiltinIcon`），不在调用点写 hasPrefix:@"@"。
-            if (QPIsBuiltinIcon(name)) { [ok addObject:name]; continue; }
-            // ② 系统符号：存在性用**不带配置**的形式判。带 pointSize/weight 的配置是给渲染用的，
-            //    拿它当「有没有这个符号」的判据会多一层与本事无关的变量。
-            if ([UIImage systemImageNamed:name]) [ok addObject:name];
+            if (QPSymbolUsable(name)) [ok addObject:name];
             else [missing addObject:QPIconDisplayName(name)];
         }
         if (missing.count) {
@@ -662,22 +672,232 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
     return x.length && y.length && [x isEqualToString:y];
 }
 
+@interface QPCustomSymbolViewController : UITableViewController <UITextFieldDelegate>
+@property (nonatomic, copy) void (^onSave)(NSString *symbol);
+@property (nonatomic, copy) NSString *current;
+- (instancetype)initWithSelected:(NSString *)symbol;
+- (void)attachFieldToCell:(UITableViewCell *)c;
+- (NSString *)typed;
+- (BOOL)applyState;
+- (void)saveTapped;
+@end
+
+@implementation QPCustomSymbolViewController {
+    UITextField *_field;
+    QPSettingCell *_previewCell;   // 预览行只建一次，之后就地改字（重建会把键盘焦点丢掉）
+    UIBarButtonItem *_saveItem;
+}
+
+- (instancetype)initWithSelected:(NSString *)symbol {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        self.title = @"自定义符号";
+        _current = symbol ?: @"";
+    }
+    return self;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    QPEnsureVisible(self);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    QPFadeOutOnLeave(self);
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    QPApplyFrostedSettings(self);
+    self.tableView.rowHeight = QPCellRowTall;
+
+    _saveItem = [[UIBarButtonItem alloc] initWithTitle:@"保存"
+                                                 style:UIBarButtonItemStyleDone
+                                                target:self
+                                                action:@selector(saveTapped)];
+    self.navigationItem.rightBarButtonItem = _saveItem;
+    [self applyState];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section { return 1; }
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    return (section == 0) ? @"符号名" : @"预览";
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section != 0) return nil;
+    return @"写的是 SF Symbols 里的名字（全小写、带点）。画不出来的名字这里不让你存 —— "
+            "存进去之后面板上那一格会变成首字母，看起来跟功能坏了没区别。\n"
+            "系统永远不提供的图形（比如蓝牙符文）要带 @ 前缀，例如 @bluetooth。"
+            "想用 App 自己的图标，回上一页点「自动」。";
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    QPFrostCell(cell);
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == 0) {
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                    reuseIdentifier:nil];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        [self attachFieldToCell:c];
+        // 输入框刚建出来时才拿到 `self.current` ⇒ 在这里补一次判定，
+        // 别指望「第 1 节的 cell 会晚于第 0 节创建」这种顺序巧合。
+        [self applyState];
+        return c;
+    }
+
+    if (!_previewCell) {
+        _previewCell = QPMakeCell(nil, QPTintLook(), @"", @"", NO, NO);
+    }
+    [self applyState];
+    return _previewCell;
+}
+
+/// 输入框只建一次，但要能挂到**任意一个新建的 cell** 上。
+/// 🔴 别写成 `if (!_field) { 建好并挂到当前这个 c }`：那个 if 只在第一帧成立，
+///    之后每次重建 cell 都会返回一个**没有输入框的空行**，而且一声不响。
+///    这一页目前不会 reload（改字只走就地改字），但这种写法一旦被人加个 reload
+///    就会变成「输入框凭空消失」——不留这个坑。
+- (void)attachFieldToCell:(UITableViewCell *)c {
+    if (!_field) {
+        _field = [[UITextField alloc] initWithFrame:CGRectZero];
+        _field.placeholder = @"car.fill";
+        _field.text = self.current;
+        // 符号名全小写、且带点号：自动大写和自动纠错都会把它改成另一个名字。
+        _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        _field.autocorrectionType = UITextAutocorrectionTypeNo;
+        _field.spellCheckingType = UITextSpellCheckingTypeNo;
+        _field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        _field.returnKeyType = UIReturnKeyDone;
+        _field.delegate = self;
+        _field.translatesAutoresizingMaskIntoConstraints = NO;
+        [_field addTarget:self action:@selector(typedChanged)
+         forControlEvents:UIControlEventEditingChanged];
+        // 进来就把键盘拉起来：这一页只有一个输入框，别让用户先点一下才开始。
+        __weak typeof(self) ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            QPCustomSymbolViewController *s = ws;
+            if (s && s.view.window) [s->_field becomeFirstResponder];
+        });
+    }
+    if (_field.superview == c.contentView) return;
+    [_field removeFromSuperview];      // 旧约束会随旧父视图一起失效，重挂时再建
+    [c.contentView addSubview:_field];
+    // 不估宽度：贴着 contentView 排，换机型 / 换字号都不会把字切掉。
+    [NSLayoutConstraint activateConstraints:@[
+        [_field.leadingAnchor constraintEqualToAnchor:c.contentView.leadingAnchor
+                                              constant:QPCellPad],
+        [_field.trailingAnchor constraintEqualToAnchor:c.contentView.trailingAnchor
+                                               constant:-QPCellPad],
+        [_field.centerYAnchor constraintEqualToAnchor:c.contentView.centerYAnchor],
+    ]];
+}
+
+/// 输入框里的值（去过空白）。**所有判定的唯一来源**：预览、保存按钮、写盘都问它。
+- (NSString *)typed {
+    return [(_field.text ?: @"") stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+/// 判定 + 把结果应用到预览行和保存按钮，**一处算一处用**。
+/// 🔴 `_saveItem.enabled` 不是装饰：它就是这个判断本身的可视化，不可用时点不动，
+///    所以「保存」永远不会把一个画不出来的名字写进配置。
+- (BOOL)applyState {
+    NSString *n = [self typed];
+    BOOL ok = QPSymbolUsable(n);
+    _saveItem.enabled = ok;
+
+    if (_previewCell) {
+        if (!n.length) {
+            [_previewCell applySymbols:@[ @"questionmark" ] tint:[UIColor systemGrayColor]];
+            _previewCell.cellTitle = @"（还没输入）";
+            _previewCell.cellDetail = @"输入任意 SF Symbol 名，例如 car.fill / figure.walk";
+        } else if (ok) {
+            // 真图预览：这一行显示的就是面板上会出现的那张图。
+            [_previewCell applySymbols:@[ n ] tint:QPTintLook()];
+            _previewCell.cellTitle = n;
+            _previewCell.cellDetail = @"✓ 这台系统上有，可以保存";
+        } else {
+            // 画不出来就给一个明确的叉，别让 `QPSymbolFirst` 兜成虚线圆圈 ——
+            // 那个兜底形状看起来像"一个正常的图标"，反而看不出是名字写错了。
+            [_previewCell applySymbols:@[ @"xmark.circle" ] tint:[UIColor systemRedColor]];
+            _previewCell.cellTitle = n;
+            _previewCell.cellDetail = @"✗ 这台系统里没有，存进去只会变成首字母";
+        }
+    }
+    return ok;
+}
+
+- (void)typedChanged { [self applyState]; }
+
+- (void)saveTapped {
+    // 按钮灰的时候点不到，但键盘上的 Done 走的是同一条路 ⇒ 这里仍要判一次。
+    if (![self applyState]) return;
+    if (self.onSave) self.onSave([self typed]);
+    // 只退回图标列表，不一路退到按钮编辑页：这样用户能立刻看到新值已经出现在
+    // 「（自定义）」那一行、并且被勾上了 —— 省掉一次「到底存进去了没有」的怀疑。
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)tf {
+    [self saveTapped];
+    return YES;
+}
+
+@end
+
 @interface QPIconViewController : UITableViewController
 @property (nonatomic, copy) void (^onPick)(NSString *symbol);
 @property (nonatomic, copy) NSString *current;
 - (instancetype)initWithSelected:(NSString *)symbol;
+// 三个新入口在这里声明：同文件里 `[self xxx]` 调用虽然也编得过（同 @implementation 会做第二遍查找），
+// 但显式声明能挡住一类很贵的错——把方法名拼错时静默变成「发给一个不存在的 selector」。
+- (void)rebuildRows;
+- (void)askCustomSymbol:(NSString *)initial;
+- (NSString *)initialSeed:(NSString *)initial;
 @end
+
+/// 这一页的行布局。行数 / 取图 / 点选三处都从这里算，别再各自 +1 +2。
+///   0 = 「自动 · 用 App 自己的图标」
+///   1 = 「自定义符号…」（输入一个候选表里没有的名字）
+///   2… = `_rows` 里的名字（候选 + 可能追加的候选表外自定义值）
+static const NSInteger QPIconRowAuto   = 0;
+static const NSInteger QPIconRowCustom = 1;
+static const NSInteger QPIconRowFirst  = 2;
 
 @implementation QPIconViewController {
     UILabel *_missingLabel;     // 顶部那行「本机缺少哪些候选」
+    NSArray<NSString *> *_rows; // 行号 → 符号名（**原值**，带 `@` 前缀）
+    NSUInteger _usableCount;    // `_rows` 里前多少个来自候选表（其余是候选表外的自定义值）
 }
 
 - (instancetype)initWithSelected:(NSString *)symbol {
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
         self.title = @"选图标";
         _current = symbol ?: @"";
+        [self rebuildRows];
     }
     return self;
+}
+
+/// 行号 → 名字的**唯一出口**：行数 / 取图 / 点选都问它，绝不各算一遍。
+///
+/// 🔴 末尾那个「候选表外的自定义值」不是装饰。用户手改 plist 写了 `car.fill`，
+///    或者用下面的输入框存了一个候选表里没有的名字，进这一页**必须能看见它被勾上**。
+///    少了这一行，页面显示「一个都没勾」⇒ 用户以为图标丢了，随手点一个候选就把自己的
+///    值静默覆盖掉。这就是「已选但不在候选里的条目必须补进列表」。
+- (void)rebuildRows {
+    NSMutableArray<NSString *> *rows = [NSMutableArray arrayWithObject:@""];   // row 0 = 自动
+    [rows addObjectsFromArray:QPIconNamesUsable()];
+    _usableCount = rows.count;
+    if (self.current.length && ![rows containsObject:self.current]) {
+        [rows addObject:self.current];
+    }
+    _rows = rows;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -731,8 +951,8 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    // 第 0 行是「自动」：符号字段清空 ⇒ 「打开 App」用它自己的图标。
-    return (NSInteger)QPIconNamesUsable().count + 1;
+    // 「自动」+ 「自定义…」+ 名字表。三个数都来自 `QPIconRow*` 与 `_rows`，别在这里写 1/2。
+    return QPIconRowFirst + (NSInteger)_rows.count;
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
@@ -743,7 +963,7 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     c.tintColor = QPTintLook();
 
-    if (ip.row == 0) {
+    if (ip.row == QPIconRowAuto) {
         // 🔴 这一行不是"再一个图标"，而是**取消手选**：值为空串，和「没配」是同一件事。
         //    没有它，用户配了符号之后就没有任何回到「自动」的入口了。
         c.textLabel.text = @"自动 · 用 App 自己的图标";
@@ -754,9 +974,24 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
         return c;
     }
 
-    NSString *name = QPIconNamesUsable()[(NSUInteger)ip.row - 1];
+    // 这一行不是图标，是入口：去输入一个候选表里没有的名字。
+    // 🔴 它必须落在 `_rows` 之外，否则会被当成一个「刚好叫这个名字」的图标。
+    if (ip.row == QPIconRowCustom) {
+        c.textLabel.text = @"自定义符号…";
+        c.imageView.image = QPSymbolFirst(@[ @"square.and.pencil", @"pencil" ], 20.0);
+        c.imageView.tintColor = QPTintLook();
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return c;
+    }
+
+    NSString *name = _rows[(NSUInteger)(ip.row - QPIconRowFirst)];
     // 显示去掉 `@` 的裸名（`@bluetooth` ⇒ `bluetooth`）：前缀是实现细节，不该出现在用户眼前。
-    c.textLabel.text = QPIconDisplayName(name);
+    NSString *title = QPIconDisplayName(name);
+    // 候选表之外那一行要标出来，否则它跟普通候选长得一模一样，用户不知道这是自己填的。
+    if ((NSUInteger)(ip.row - QPIconRowFirst) >= _usableCount) {
+        title = [title stringByAppendingString:@"（自定义）"];
+    }
+    c.textLabel.text = title;
     // 20pt：既看得出是什么图形，又不至于挤成一团（名字本身也要看得清）。
     c.imageView.image = QPSymbolFirst(@[ name ], 20.0);
     c.imageView.tintColor = [UIColor labelColor];
@@ -767,14 +1002,50 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    // 🔴 行号 → 名字必须用**同一份**清单（筛过的）。用未筛的那份，
+
+    if (ip.row == QPIconRowCustom) {
+        [self askCustomSymbol:nil];
+        return;
+    }
+
+    // 🔴 行号 → 名字必须用**同一份**清单（`_rows`）。用未筛的那份，
     //    少一个符号之后每一行都会**错位一格** —— 点「wifi」结果配上「bluetooth」，
     //    而且界面上看不出来（打勾也对不上）。
     //    存的是**原值**（带 `@` 前缀）：前缀决定面板走哪条取图路，去掉就不是同一个图标了。
-    self.current = (ip.row == 0) ? @"" : QPIconNamesUsable()[(NSUInteger)ip.row - 1];
+    self.current = (ip.row == QPIconRowAuto) ? @""
+                                             : _rows[(NSUInteger)(ip.row - QPIconRowFirst)];
+    [self rebuildRows];
     [tv reloadData];
     if (self.onPick) self.onPick(self.current);
     [self.navigationController popViewControllerAnimated:YES];
+}
+
+#pragma mark 自定义符号名（v0.0.82）
+
+/// 输入框的初始值：当前值在候选表里就**不**预填（它不是自定义的），
+/// 否则预填它 —— 用户多半只是想在那串名字上改一个字符。
+- (NSString *)initialSeed:(NSString *)initial {
+    if (initial.length) return initial;
+    if (!self.current.length) return @"";
+    return [QPIconNamesUsable() containsObject:self.current] ? @"" : self.current;
+}
+
+/// 去输入一个候选表里没有的名字。
+- (void)askCustomSymbol:(NSString *)initial {
+    QPCustomSymbolViewController *vc =
+        [[QPCustomSymbolViewController alloc] initWithSelected:[self initialSeed:initial]];
+    __weak typeof(self) ws = self;
+    vc.onSave = ^(NSString *symbol) {
+        QPIconViewController *s = ws;
+        if (!s) return;
+        s.current = symbol;
+        // 存完就地重建行表：新值若在候选表外，会以「（自定义）」追加在末尾并打上勾，
+        // 用户返回这一页时第一眼就能确认它进去了（界面不撒谎）。
+        [s rebuildRows];
+        [s.tableView reloadData];
+        if (s.onPick) s.onPick(s.current);
+    };
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 @end
