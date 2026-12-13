@@ -2,6 +2,7 @@
 #import "QPConfig.h"
 
 #import <objc/runtime.h>
+#import <objc/message.h>   // objc_msgSend 显式声明（私有类方法不能在编译期认名字）
 #import <dlfcn.h>
 #import <math.h>
 
@@ -137,11 +138,14 @@ static id QPVolSystemController(void) {
         cls = NSClassFromString(@"AVSystemController");
     }
     if (!cls) return nil;
-    if (![cls respondsToSelector:@selector(sharedAVSystemController)]) {
+    SEL sharedSel = NSSelectorFromString(@"sharedAVSystemController");
+    if (![cls respondsToSelector:sharedSel]) {
         QPLog(@"[volume] AVSystemController 没有 +sharedAVSystemController ⇒ 音量层不可用");
         return nil;
     }
-    return [(id)cls sharedAVSystemController];
+    // 私有类方法没有编译期声明：对 `id` 直接发消息会报
+    // "no known instance method for selector"，所以走 objc_msgSend 显式形状。
+    return ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
 }
 
 /// 在类（含父类）的方法表里挑一把符合骨架的刀。
@@ -197,7 +201,7 @@ static void QPVolumeProbe(void) {
 
     id sc = QPVolSystemController();
     if (!sc) {
-        QPLog(@"[volume] 取不到 AVSystemController 实例 ⇒ 音量层不可用（滑块只会显示"--"，不可拖）");
+        QPLog(@"[volume] 取不到 AVSystemController 实例 ⇒ 音量层不可用（滑块只会显示“--”，不可拖）");
         return;
     }
     Class cls = object_getClass(sc);
