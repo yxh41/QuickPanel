@@ -59,6 +59,13 @@ void QPVolumeTimerRestoreAll(void);
 /// 那会让面板在启动后头几秒说谎，所以 UI 先问这一句，没跑就自己催一次。
 BOOL QPVolumeTimerDidRestore(void);
 
+/// 立刻做一次「到点了没有」的检查。
+///
+/// 正常由内部 1 秒一跳的心跳驱动；但心跳是 `NSTimer`，被 runloop 顶掉时**一点声音都没有**：
+/// 面板上的倒计时照样能算到 00:00（纯算术），恢复动作却永远不会被触发。
+/// 所以面板每次刷新（0.5 秒）顺手调它一次，把这件事从"依赖心跳"降级成"至少有两条路"。
+void QPVolumeTimerPollNow(void);
+
 #ifdef __cplusplus
 }
 #endif

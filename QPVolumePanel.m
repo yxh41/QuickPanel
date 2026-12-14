@@ -603,6 +603,9 @@ static BOOL QPVolDragging(UIControl *c) {
 }
 
 - (void)refreshMiniRows {
+    // 兜底催一次到点检查：心跳万一被 runloop 顶掉，面板开着的时候还有这条路
+    // （否则会看到「倒计时到了 00:00、铃声却一直不恢复」）。
+    QPVolumeTimerPollNow();
     for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) [_minis[i] refresh];
 }
 
