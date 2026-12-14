@@ -595,9 +595,9 @@ static BOOL QPVolDragging(UIControl *c) {
         // 🔴 只读标记跟着**这一次读数**走，不做成一次性的：
         //    写成"读不到就永久只读"，一次偶发失败会让这条滑块在本次进程里再也拖不动。
         _bars[i].readOnly = (v < 0.0f);
-        // 和 `barChanged:` 夹同一个下限：条能摆到的位置必须都是系统真能做到的位置。
+        // 和 `barChanged:` 走同一个吸附出口：条能摆到的位置必须是系统真能做到的位置。
         // 少了这一夹就会出现「刚打开显示 0、一拖动跳 6%」—— 两处各夹一套，迟早对不齐。
-        if (v >= 0.0f) _bars[i].value = MAX(QPVolumeFloor((QPVolumeChannel)i), v);
+        if (v >= 0.0f) _bars[i].value = QPVolumeSnap((QPVolumeChannel)i, v);
     }
     [self refreshMiniRows];
 }
@@ -611,12 +611,13 @@ static BOOL QPVolDragging(UIControl *c) {
 
 - (void)barChanged:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
-    QPVolumeSet(c, bar.value);            // 内部已夹到该通道的系统下限
-    // 🔴 视觉上也夹到同一个下限（铃声 = 1/16）：只夹写入的话，手指拖到底时条显示"空的"，
-    //    松手又弹到 6% —— 用户看到的就是「拉到 0 老是跳到 6%」。
-    //    夹在拖动过程中，条从一开始就停在系统真能给到的最低档，不再有那一下弹跳。
-    float floorV = QPVolumeFloor(c);
-    if (bar.value < floorV) bar.value = floorV;
+    // 🔴 拖动过程中就吸附到系统档位网格（16 档），而不是等松手才回读校正：
+    //    只夹写入的话，手指在 53% 时界面写 53%、系统存 50%，松手回读再改成 50% ——
+    //    用户看到数字跳一档，拿它跟设置里的滑块一比就是"百分比对不上"。
+    //    吸附之后，显示的值从按下那一刻起就是系统真会给的值。
+    float snapped = QPVolumeSnap(c, bar.value);
+    if (fabsf(bar.value - snapped) > 0.001f) bar.value = snapped;
+    QPVolumeSet(c, snapped);
 }
 
 - (void)barSettled:(QPVolumeBar *)bar {

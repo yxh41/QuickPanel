@@ -274,6 +274,15 @@ float QPVolumeFloor(QPVolumeChannel c) {
     return 0.0f;
 }
 
+/// 系统音量的档位数。iOS 的音量就是按 16 档量化的（音量键一格 = 1/16）。
+static const float QPVolumeSteps = 16.0f;
+
+float QPVolumeSnap(QPVolumeChannel c, float v) {
+    float s = roundf(v * QPVolumeSteps) / QPVolumeSteps;
+    // 吸附之后再夹下限：铃声的 1/16 下限本身就是一档，两个都走同一条路。
+    return MAX(QPVolumeFloor(c), MIN(1.0f, s));
+}
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     QPVolumeProbe();
     if (!gQPVol.setter || !gQPVol.setImp) return NO;
@@ -281,9 +290,10 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     id sc = QPVolSystemController();
     if (!sc) return NO;
 
-    // 🔴 夹到该通道的下限，别让"根本不可能实现的值"发出去：
-    //    发出去系统也会夹，而我们把用户的拖动记成 0、松手再弹回 6% —— 那看起来就是坏掉了。
-    float vv = MAX(QPVolumeFloor(c), MIN(1.0f, v));
+    // 🔴 夹到该通道的下限 + 吸附到档位网格，都在这一个出口里做：
+    //    发出去的值必须**就是系统会存的那个值**，否则"写 0 读回 0.06"这类落差
+    //    最后全变成界面上的跳变。
+    float vv = QPVolumeSnap(c, v);
     QPSetFn fn = (QPSetFn)gQPVol.setImp;
     fn(sc, gQPVol.setter, vv, QPCategoryFor(c));
     return YES;
@@ -300,7 +310,12 @@ void QPVolumeLogOnce(void) {
     float m = QPVolumeGet(QPVolumeChannelMedia);
     float r = QPVolumeGet(QPVolumeChannelRingtone);
     float a = QPVolumeGet(QPVolumeChannelAlarm);
-    QPLog(@"[volume] 读数 媒体=%.2f 铃声=%.2f 闹钟=%.2f（-1 = 没读到）", m, r, a);
+    // 打到三位小数并列档位：`0.063` 和 `0.0625` 差的那一位，正是"跟系统滑块差一档"的现场；
+    // 只打两位的话 0.06 和 0.07 看起来都像"差不多"，对不了账。
+    QPLog(@"[volume] 读数 媒体=%.3f(%d/16) 铃声=%.3f(%d/16) 闹钟=%.3f(%d/16)（-1 = 没读到）",
+          m, (int)lroundf(m * QPVolumeSteps),
+          r, (int)lroundf(r * QPVolumeSteps),
+          a, (int)lroundf(a * QPVolumeSteps));
 }
 
 #pragma mark - 外部变化
