@@ -278,19 +278,18 @@ float QPVolumeGet(QPVolumeChannel c) {
 }
 
 float QPVolumeFloor(QPVolumeChannel c) {
-    // 铃声：写 0 系统只给到 1/16（0.0625）——这是真机实测的**下限**，
-    // 不是"全程 16 档量化"。界面从一开始就该停在这里，别显示 0 再弹回去。
-    if (c == QPVolumeChannelRingtone) return 1.0f / 16.0f;
+    // 🔴 0.1.02：撤回"铃声最低 1/16"。
+    //   用户真机对比：快捷面板最低 6%，控制中心最低 0%。
+    //   旧版先在这里夹到 1/16，再拿回读当"系统下限"——循环论证，不能当证据。
+    //   现在所有通道都允许真正的 0；系统若不认，写后回读会如实打出来。
+    (void)c;
     return 0.0f;
 }
 
 /// 🔴 0.0.97：取消 16 档吸附。真机日志（qp(3).log 第 22 行）实锤系统音量是**连续值**：
-///   `媒体=0.344(5/16) 铃声=0.700(11/16) 闹钟=0.500(8/16)`
-///   0.344 × 16 = 5.504、0.700 × 16 = 11.2，都不是整数 —— 系统根本不是按 16 档存。
-///   旧版 `roundf(v*16)/16` 把 0.344 强行吸附成 0.375（面板 38%），
-///   而控制中心按 0.344 显示 34% ⇒ 用户看到"有的对得上（0.5 恰好是 8/16）、有的差一些"。
-///   「拉到 0 跳到 6%」只说明有 1/16 下限，被错误推广成了全程量化。
-///   现在只夹下限、不吸附：面板显示的就是系统真值，跟控制中心同一个口径。
+///   `媒体=0.344 铃声=0.700`，×16 都不是整数 —— 系统不是按 16 档存。
+/// 🔴 0.1.02：连"铃声最低 1/16"也撤了。控制中心能把铃声拉到 0，
+///   面板没有理由停在 6%。这里只夹范围，不替系统预设立最低档。
 float QPVolumeSnap(QPVolumeChannel c, float v) {
     return MAX(QPVolumeFloor(c), MIN(1.0f, v));
 }
@@ -316,8 +315,19 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 0.1.01：程序写音量时系统**不发** SystemVolumeDidChange 广播（0.0.91 就发现，
     //    当时靠 0.5s 轮询兜住面板）。控制中心监听这条广播 ⇒ 我们在面板改铃声后，
     //    控制中心收不到通知、条不刷新。写后补发一条，带标记键让自己观察者跳过（防回声）。
-    //    广播里的值用**回读真值**而不是写入值：写 0 被夹到 1/16 时，控制中心该显示真值。
+    //    广播里的值用**回读真值**而不是写入值：系统若不认目标值，控制中心该显示真值。
     float real = QPVolumeGet(c);
+
+    // 🔴 0.1.02：把"我们写了什么 / 系统存了什么"打出来。
+    //    以前有个循环论证：先夹到 1/16，再回读 0.0625，就说"系统下限是 6%"。
+    //    现在写入目标允许 0，这条日志直接回答：写 0 到底回读 0 还是 0.0625。
+    //    限流：每进程前 12 次，别被拖动时的 80ms 节流刷屏。
+    static int setLogCount = 0;
+    if (c == QPVolumeChannelRingtone && setLogCount < 12) {
+        setLogCount++;
+        QPLog(@"[volume] 铃声写入 目标=%.3f 实写=%.3f 回读=%.3f", v, vv, real);
+    }
+
     float shown = (real >= 0.0f) ? real : vv;
     [[NSNotificationCenter defaultCenter] postNotificationName:kQPSysVolumeChanged
         object:nil
@@ -356,7 +366,7 @@ void QPVolumeLogOnce(void) {
 ///
 /// 真刀是 SpringBoard 的 `ringerControl`（用户自己的 ReachDeck 插件在 iOS 16 上验证过）：
 ///   -[SBRingerControl setRingerMuted:] / -isRingerMuted
-/// 这个状态就是侧边静音拨片那个「真静音」，跟铃声音量（1/16 那一档）是两回事。
+/// 这个状态就是侧边静音拨片那个「真静音」，跟铃声音量高低是两回事。
 ///
 /// 🔴 私有 API 签名逐版本变过 ⇒ 先按名字找，读类型编码压骨架比对；
 ///    形状不对就换候选，绝不按猜的形状硬调（SIGSEGV）。
