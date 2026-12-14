@@ -367,8 +367,11 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
                 }
             }
         } else {
+            // 🔴 格式串里的百分号必须写成 `%%`：`6%，` 被当成格式说明符
+            //    （`invalid conversion specifier '\uff0c'`），clang 直接 -Werror 掉，
+            //    而本地没有 Mac —— 只有 CI 会告诉你。
             QPLog(@"[timer] 静音铃声：静音模式读不到或没刀 ⇒ 退到「把铃声音量压到最低」"
-                  @"（那一档只有 6%，不是真静音）");
+                  @"（那一档只有 6%%，不是真静音）");
         }
 
         // ② 兜底：压铃声音量。至少比什么都不做强，但它不是静音。
