@@ -193,8 +193,9 @@ static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, NSString *why
             return QPRestoreSettled;
         }
         if (savedSilent == 1) {
-            QPLog(@"[timer] %@：设定前本来就是静音模式 ⇒ 到点也不替你解除", why);
-            return QPRestoreSettled;
+            // 🔴 0.1.00：旧记录（0.0.99 及以前设的，"设定前静音就不解除"）也按新语义处理 ——
+            //    那些定时本来就是用户要"到点响回来"的，不能因为记了旧状态就永远静音。
+            QPLog(@"[timer] %@：旧记录（设定前静音）⇒ 本版起也照常恢复响铃", why);
         }
         int now = QPSilentModeGet();
         if (now == 0) {
@@ -356,18 +357,20 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
         //    那不是静音，是"很轻"，开会照样听得见。
         int before = QPSilentModeGet();
         if (QPSilentModeAvailable() && before >= 0) {
-            if (before == 1) {
-                QPLog(@"[timer] 静音铃声：现在本来就是静音模式 ⇒ 到点也不会替你解除");
+            // 🔴 0.1.00：到点是否解除，**不看设定前是不是静音**，只看"你设了定时"。
+            //    设「静音 N 分钟」这个动作本身就表达了「到点要响回来」——
+            //    哪怕设定前已经静音（用户自己用别的插件开的，或上次残留），
+            //    到点也一律解除。旧逻辑在 before==1 时记 savedSilent=1 且到点不动，
+            //    结果用户用别的插件静音后再设定时，到点还是静音 = 定时白设。
+            int r = QPSilentModeApply(YES);   // 已经是静音时这条幂等，无害
+            if (r >= 0) {
                 gSlots[k].muteEngine = QPMuteEngineSilentMode;
-                gSlots[k].savedSilent = 1;
-            } else {
-                int r = QPSilentModeApply(YES);
-                if (r >= 0) {
-                    gSlots[k].muteEngine = QPMuteEngineSilentMode;
-                    gSlots[k].savedSilent = before;   // 0 = 到点要关回去
-                } else {
-                    QPLog(@"[timer] 静音铃声：静音模式没能打开 ⇒ 退到「把铃声音量压到最低」");
+                gSlots[k].savedSilent = 0;        // 到点一律要关回去
+                if (before == 1) {
+                    QPLog(@"[timer] 静音铃声：设定前已是静音（别的插件/残留）⇒ 也记成到点恢复响铃");
                 }
+            } else {
+                QPLog(@"[timer] 静音铃声：静音模式没能打开 ⇒ 退到「把铃声音量压到最低」");
             }
         } else {
             // 🔴 格式串里的百分号必须写成 `%%`：`6%，` 被当成格式说明符
