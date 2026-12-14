@@ -435,6 +435,15 @@ static BOOL QPVolDragging(UIControl *c) {
     // 条摆的是「设了多久」，读数是「还剩多久」—— 两个量，不能互相顶替。
     _bar.value = [self valueForMinutes:QPVolumeTimerSetMinutes(_kind)];
     _detail.text = QPClockText(QPVolumeTimerRemainingMinutes(_kind));
+
+    // 静音真在生效时，图标亮成强调色。🔴 不是装饰：0.0.91 真机上用户设了静音却
+    // 「看不出有任何静音的样子」，因为铃声音量最低只到 1/16（6%），看起来只是矮一点。
+    // 而 iOS 本身不会因为音量低显示任何静音图标（那是侧边静音拨片的事），
+    // 所以这一行必须自己把「正在静音」这件事说出来。
+    BOOL running = QPVolumeTimerRemainingMinutes(_kind) > 0.0;
+    _icon.tintColor = (_kind == QPVolumeTimerKindMuteRingtone && running)
+        ? QPTintForAction(@"volume")
+        : [UIColor colorWithWhite:1.0 alpha:0.85];
 }
 
 - (void)layoutSubviews {
@@ -607,6 +616,23 @@ static BOOL QPVolDragging(UIControl *c) {
     // （否则会看到「倒计时到了 00:00、铃声却一直不恢复」）。
     QPVolumeTimerPollNow();
     for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) [_minis[i] refresh];
+
+    // 🔴 三条音量条也要按**系统真值**重读，不能只等那条广播。
+    //    症状（0.0.91 真机）：在这里设了「静音铃声」一分钟，日志明明写着
+    //    「请求 0.000 | 发出了 | 回读 0.062 ⇒ 已静音」，可屏幕上铃声那条一直不动 ——
+    //    用户看到的就是「显示成功，但铃声音量没变化，也没有任何静音的样子」。
+    //    病因不在写入，在**视图没跟**：程序写 Ringtone 类时系统那条
+    //    `SystemVolumeDidChange` 不一定发得回来，广播不来条就停在旧位置。
+    //    所以这里读一次系统真值兜住；正在被拖的那条跳过（否则会跟手指抢位置）。
+    if (QPVolumeAvailable()) {
+        for (NSInteger i = 0; i < QPVolumeChannelCount; i++) {
+            QPVolumeBar *bar = _bars[i];
+            if (bar == nil || QPVolDragging(bar)) continue;
+            float v = QPVolumeGet((QPVolumeChannel)i);
+            if (v < 0.0f) continue;      // 读不到就保留现状，别把条打成 0
+            bar.value = QPVolumeSnap((QPVolumeChannel)i, v);
+        }
+    }
 }
 
 - (void)barChanged:(QPVolumeBar *)bar {

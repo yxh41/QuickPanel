@@ -217,8 +217,15 @@ static void QPTimerFire(QPVolumeTimerKind k) {
         gSlots[k].setMinutes = 0;
         gSlots[k].savedRingtone = -1.0f;
     } else {
-        QPLog(@"[timer] 定时锁屏到点 ⇒ 锁屏");
-        if (!QPLockScreen()) QPLog(@"[timer] 锁屏没发出去（上面 [action] 那行说明了原因）");
+        // 🔴 到点前先问「是不是已经锁着」：自动锁定通常比定时器早得多，
+        //    那时屏已经黑了 —— 再模拟一次电源键的结果是**把屏幕点亮**，
+        //    用户会看到「设了锁屏，半夜手机自己亮了」。
+        if (QPScreenIsLocked()) {
+            QPLog(@"[timer] 定时锁屏到点：设备已经锁着（自动锁定先到了，或你自己锁的）⇒ 不再按电源键");
+        } else {
+            QPLog(@"[timer] 定时锁屏到点 ⇒ 锁屏");
+            if (!QPLockScreen()) QPLog(@"[timer] 锁屏没发出去（上面 [action] 那行说明了原因）");
+        }
         gSlots[k].active = NO;
         gSlots[k].setMinutes = 0;
     }

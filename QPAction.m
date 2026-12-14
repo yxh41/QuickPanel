@@ -125,8 +125,20 @@ BOOL QPLockScreen(void) {
     return YES;
 }
 
-#pragma mark - 收键盘（不依赖视图树）
+/// 现在是不是**已经锁着**（读系统自己的状态位，不自己记）。
+///
+/// 🔴 「定时锁屏」到点前必须问这一句：自动锁定可能比定时器早得多，那时屏已经黑了，
+///    再模拟一次电源键的结果只会是**把屏幕点亮**（电源键是切换，不是单向锁屏）。
+///    问不出来就按 NO 处理 —— 宁可多按一次，也不能漏锁。
+BOOL QPScreenIsLocked(void) {
+    Class cls = NSClassFromString(@"SBLockScreenManager");
+    if (![cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) return NO;
+    id mgr = [(id)cls sharedInstance];
+    if (!mgr || ![mgr respondsToSelector:NSSelectorFromString(@"isUILocked")]) return NO;
+    return ((QPSBLockScreenManager *)mgr).isUILocked;
+}
 
+#pragma mark - 收键盘（不依赖视图树）
 void QPDismissKeyboard(void) {
     // `to:nil` = 沿第一响应者链广播，不经过视图树。
     // 🔴 这一句是「孤儿输入框」唯一的解药：那个输入框已经不在任何 window 里，

@@ -42,6 +42,10 @@ void QPFCProbeSymbols(void);
 ///    两处各写一份，将来只会有一处被修好，而坏的那处平时看不出来。
 BOOL QPLockScreen(void);
 
+/// 设备现在是否已经锁着（读系统自己的 `isUILocked`；问不出来返回 NO）。
+/// 定时锁屏到点前要问：自动锁定先到的话屏已经黑了，再按一次电源键是**点亮**。
+BOOL QPScreenIsLocked(void);
+
 #ifdef __cplusplus
 }
 #endif
