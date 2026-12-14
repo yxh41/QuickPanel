@@ -268,19 +268,21 @@ float QPVolumeGet(QPVolumeChannel c) {
 }
 
 float QPVolumeFloor(QPVolumeChannel c) {
-    // 铃声：iOS 音量按 16 档量化，铃声/提醒最低就是"一格"（1/16 = 6.25%）。
-    // 写 0 会被系统夹回来 —— 所以界面从一开始就该停在这里，而不是显示 0 再弹回去。
+    // 铃声：写 0 系统只给到 1/16（0.0625）——这是真机实测的**下限**，
+    // 不是"全程 16 档量化"。界面从一开始就该停在这里，别显示 0 再弹回去。
     if (c == QPVolumeChannelRingtone) return 1.0f / 16.0f;
     return 0.0f;
 }
 
-/// 系统音量的档位数。iOS 的音量就是按 16 档量化的（音量键一格 = 1/16）。
-static const float QPVolumeSteps = 16.0f;
-
+/// 🔴 0.0.97：取消 16 档吸附。真机日志（qp(3).log 第 22 行）实锤系统音量是**连续值**：
+///   `媒体=0.344(5/16) 铃声=0.700(11/16) 闹钟=0.500(8/16)`
+///   0.344 × 16 = 5.504、0.700 × 16 = 11.2，都不是整数 —— 系统根本不是按 16 档存。
+///   旧版 `roundf(v*16)/16` 把 0.344 强行吸附成 0.375（面板 38%），
+///   而控制中心按 0.344 显示 34% ⇒ 用户看到"有的对得上（0.5 恰好是 8/16）、有的差一些"。
+///   「拉到 0 跳到 6%」只说明有 1/16 下限，被错误推广成了全程量化。
+///   现在只夹下限、不吸附：面板显示的就是系统真值，跟控制中心同一个口径。
 float QPVolumeSnap(QPVolumeChannel c, float v) {
-    float s = roundf(v * QPVolumeSteps) / QPVolumeSteps;
-    // 吸附之后再夹下限：铃声的 1/16 下限本身就是一档，两个都走同一条路。
-    return MAX(QPVolumeFloor(c), MIN(1.0f, s));
+    return MAX(QPVolumeFloor(c), MIN(1.0f, v));
 }
 
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
@@ -310,12 +312,12 @@ void QPVolumeLogOnce(void) {
     float m = QPVolumeGet(QPVolumeChannelMedia);
     float r = QPVolumeGet(QPVolumeChannelRingtone);
     float a = QPVolumeGet(QPVolumeChannelAlarm);
-    // 打到三位小数并列档位：`0.063` 和 `0.0625` 差的那一位，正是"跟系统滑块差一档"的现场；
-    // 只打两位的话 0.06 和 0.07 看起来都像"差不多"，对不了账。
-    QPLog(@"[volume] 读数 媒体=%.3f(%d/16) 铃声=%.3f(%d/16) 闹钟=%.3f(%d/16)（-1 = 没读到）",
-          m, (int)lroundf(m * QPVolumeSteps),
-          r, (int)lroundf(r * QPVolumeSteps),
-          a, (int)lroundf(a * QPVolumeSteps));
+    // 打到三位小数 + 百分比（跟控制中心同一个口径）：`0.344` 这类读数一眼能看出
+    // 不是 16 档整数倍，也方便直接对"面板 34% vs 控制中心 34%"。
+    QPLog(@"[volume] 读数 媒体=%.3f(%d%%) 铃声=%.3f(%d%%) 闹钟=%.3f(%d%%)（-1 = 没读到）",
+          m, (int)lroundf(m * 100.0f),
+          r, (int)lroundf(r * 100.0f),
+          a, (int)lroundf(a * 100.0f));
 }
 
 #pragma mark - 静音模式（SBRingerControl —— 真静音）
