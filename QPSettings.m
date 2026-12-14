@@ -336,6 +336,12 @@ static NSString *QPVolPercentDetail(BOOL on) {
               : @"只留液面高度，不显示数字";
 }
 
+/// 「点面板外收起」那行。同上：cellForRow 与开关回调共用一个出口。
+static NSString *QPDismissOutsideDetail(BOOL on) {
+    return on ? @"点面板外面 ⇒ 收起（这一下不顺带点到图标）"
+              : @"点面板外面不收起，点击照常落到下面的界面";
+}
+
 /// 按钮表的指纹：任何字段变化都会体现在 JSON 字节里。
 ///
 /// 🔴 为什么用 `NSJSONWritingSortedKeys`：字典键序不保证稳定，不排序的话
@@ -1886,7 +1892,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
-        case QPSectionVolume:  return 1;   // 显示百分比（后续的定时小滑块也加在这里）
+        case QPSectionVolume:  return 2;   // 显示百分比 / 点面板外收起
         case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
@@ -1911,7 +1917,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。";
         case QPSectionVolume:
             return @"百分比显示在滑块底部。关掉就只剩液面高度 —— 液面本身就是读数，"
-                   @"百分比只是让它更精确。改完下次打开面板生效。";
+                   @"百分比只是让它更精确。改完下次打开面板生效。"
+                   @"「点面板外收起」关掉后，面板要靠拖回原方向或返回键关。";
         case QPSectionPop:
             return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
                    @"果冻档靠形变而不是位移：jelly 竖向颤三下／jellyhard 颤两下更狠／jellywob 横向晃。"
@@ -1998,6 +2005,15 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         }
 
         case QPSectionVolume: {
+            if (ip.row == 1) {
+                BOOL outside = QPBool(doc, @"dismissOnOutsideTap", YES);
+                QPSettingCell *c1 = QPMakeCell(@[ @"hand.tap", @"cursorarrow" ],
+                                              QPTintForAction(@"volume"),
+                                              @"点面板外收起",
+                                              QPDismissOutsideDetail(outside), NO, NO);
+                c1.accessoryView = [self switchOn:outside action:@selector(dismissOutsideChanged:)];
+                return c1;
+            }
             BOOL on = QPBool(doc, @"showVolumePercent", YES);
             QPSettingCell *c = QPMakeCell(@[ @"percent", @"number" ], QPTintForAction(@"volume"),
                                          @"显示音量百分比",
@@ -2252,6 +2268,14 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
 - (void)volumeKeepsVolumeChanged:(UISwitch *)sw {
     [QPStore shared].doc[@"volumeKeyKeepsVolume"] = @(sw.on);
     [[QPStore shared] commit];
+}
+
+- (void)dismissOutsideChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"dismissOnOutsideTap"] = @(sw.on);
+    [[QPStore shared] commit];   // commit 连带 QPConfig 重载，下次开面板即按新值
+    QPSettingCell *c = [self visibleSettingCellAtRow:1 inSection:QPSectionVolume];
+    if (!c) { [self reloadSection:QPSectionVolume]; return; }
+    c.cellDetail = QPDismissOutsideDetail(sw.on);
 }
 
 - (void)showVolumePercentChanged:(UISwitch *)sw {

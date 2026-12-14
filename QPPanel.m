@@ -1616,6 +1616,13 @@ BOOL QPHandleOutsideTouch(UIEvent *event, id window) {
 
     // ④ 新按下的手指、又不在面板窗口上 ⇒ 这才是「点面板外面」：收起面板。
     //    吞掉是刻意的 —— 面板外那一下只负责「关掉面板」，不顺带点到下面的东西。
+    //
+    // 🔴 0.1.08：这个行为做成设置项了（`dismissOnOutsideTap`，默认 YES）。
+    //    关掉时必须在**置 swallow 标记和 hide 之前**就放行 —— "关掉"的语义是
+    //    「我们的手完全不在这条路上」，若只跳过 hide 却仍然吞，用户会发现
+    //    「点了外面没关、但也没点到图标」，那等于开关半残。
+    if (![QPConfig shared].dismissOnOutsideTap) return NO;
+
     gQPSwallowTouch = YES;
     QPLog(@"[panel] 面板外触摸 ⇒ 收起（这一串触摸一并吞掉，不点到底下的图标）");
     [[QPQuickPanel shared] hide];

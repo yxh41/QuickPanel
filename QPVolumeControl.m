@@ -759,6 +759,19 @@ void QPVolumeUnobserve(id<NSObject> token) {
 ///    少了这条判断，拖一下滑块就会把用户自己的静音拨片状态改掉 —— 那是别人的开关。
 static BOOL sQPRingtoneSliderMuted = NO;
 
+/// 读刀和写刀是不是**同一个对象**上的（`SBRingerControl` 的 `isRingerMuted` / `setRingerMuted:`）。
+///
+/// 🔴 只有同一个对象，读回来的 0 才能当作「已经是响铃」，用来省掉一次注定重复的写
+///    （系统每写一次 `setRingerMuted:` 就弹一次「静音模式」提示）。
+///    兜底读是 SpringBoard 的 `_accessibilityIsRingerMuted` —— 跟写刀不是一个域，
+///    读成 0 不代表真响铃；拿它去省那一刀，最坏是「以为复原了、其实还静音」，
+///    比多弹一次提示严重得多（0.0.95 选刀时就是这么排的优先序）。
+static BOOL QPRingerGetSharesSetter(void) {
+    QPRingerProbe();
+    if (!gQPRinger.getSel || !gQPRinger.setSel) return NO;
+    return ![NSStringFromSelector(gQPRinger.getSel) isEqualToString:kQPRingerMuteGetAcc];
+}
+
 int QPRingtoneSliderMuteSync(BOOL atBottom) {
     if (!QPSilentModeAvailable()) return -1;      // 没有 setRingerMuted: 这把刀
 
@@ -771,26 +784,40 @@ int QPRingtoneSliderMuteSync(BOOL atBottom) {
             return 1;
         }
         int r = QPSilentModeApply(YES);
-        // 🔴 0 = 发出去了但回读没验到，按「可能已生效」处理（跟 0.0.89 的三态纪律一致）：
-        //    不接管它会导致这次静音永远没人关；接管了最坏是多重一次关静音，代价小得多。
-        if (r == 1 || r == 0) {
-            sQPRingtoneSliderMuted = YES;
-            QPLog(@"[volume] 铃声条到底 ⇒ 真静音（Ring 的 muteWithSlider 语义）| %@",
-                  r == 1 ? @"回读已生效" : @"回读没验到，按已生效接管");
-            return 1;
-        }
-        QPLog(@"[volume] 铃声条到底 ⇒ 静音失败（见上一行 [silent]），音量仍停在系统下限");
-        return -1;
+        // 🔴 0.1.08 修：**只要这把刀在（上面 `QPSilentModeAvailable` 已确认），就无条件记接管**。
+        //    0.1.05~0.1.07 只在 r==1||r==0 时置位；一旦回读没验到（r==-1），
+        //    下一帧 ValueChanged 又进来、又写一次 `setRingerMuted:` —— 系统**每写一次
+        //    就弹一次「静音模式」提示**。这正是用户报的
+        //    「快捷面板调铃声音量老是弹静音提示，Ring 只在 0 的两端才弹」（Ring 是 cmp+b.eq，状态没变不写）。
+        //    回读没验到 ≠ 没生效；这里宁可接管（松手时还有一次纠错），
+        //    也绝不能退化成"每帧重写一次"。
+        sQPRingtoneSliderMuted = YES;
+        QPLog(@"[volume] 铃声条到底 ⇒ 请求真静音 | %@ | 已由滑块接管（不再重复写）",
+              r == 1 ? @"回读已生效"
+                     : (r == 0 ? @"回读没验到，按已生效接管"
+                               : @"回读相反，仍接管以免每帧重写"));
+        return 1;
     }
 
     if (!sQPRingtoneSliderMuted) return 0;        // 不是我们开的，一律不碰
-    int r = QPSilentModeApply(NO);
-    if (r == 1 || r == 0) {
-        sQPRingtoneSliderMuted = NO;
-        QPLog(@"[volume] 铃声条离开底部 ⇒ 复原响铃（那是我们开的）| %@",
-              r == 1 ? @"回读已复原" : @"回读没验到，按已复原处理");
+    // 🔴 0.1.08：离开底带前先看**事实**（不是看我们的标记）——
+    //    用户可能已经用侧边拨片或别的插件复原了响铃。系统那把我们写着"关静音"，
+    //    状态没变也照样弹一次「静音模式」提示（Ring 反汇编里 `cmp`+`b.eq` 正是为了躲这个）。
+    // 🔴 但只有**读刀和写刀在同一个对象上**（`SBRingerControl` 的 isRingerMuted / setRingerMuted:）
+    //    才敢用这个读数：兜底读是 SpringBoard 的 `_accessibilityIsRingerMuted`，
+    //    它跟写刀不是一个域，读成 0 不代表真响铃 —— 拿它去省这一下，
+    //    最坏结果是"用户以为复原了、其实还静音"（比多弹一次提示严重得多）。
+    if (QPRingerGetSharesSetter() && QPSilentModeGet() == 0) {
+        sQPRingtoneSliderMuted = NO;              // 已经不归我们管，标记跟着复位
+        QPLog(@"[volume] 铃声条离开底部：系统已是响铃 ⇒ 不写（省一次静音提示）");
         return 0;
     }
-    QPLog(@"[volume] 铃声条离开底部 ⇒ 复原失败（见上一行 [silent]），下次拖动再试");
-    return -1;
+    int r = QPSilentModeApply(NO);
+    // 同一条纪律：无论回读结果，先把"归我们管"的标记清掉，别让复原也变成每帧重写。
+    sQPRingtoneSliderMuted = NO;
+    QPLog(@"[volume] 铃声条离开底部 ⇒ 复原响铃（那是我们开的）| %@",
+          r == 1 ? @"回读已复原"
+                 : (r == 0 ? @"回读没验到，按已复原处理"
+                           : @"回读相反，仍复位以免每帧重写"));
+    return 0;
 }
