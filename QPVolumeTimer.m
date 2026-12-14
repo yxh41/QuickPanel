@@ -6,7 +6,10 @@
 #import <math.h>
 #import <sys/stat.h>
 
-const double QPVolumeTimerMaxMinutes = 120.0;
+/// 最长 1 小时。条上 1 分钟一档，60 分钟铺在 ~150pt 上 ≈2.5pt/分钟，还拖得准。
+/// 🔴 盘上可能存着旧版（上限 120）设下的更长时间 —— 读回来**不夹**：
+///    提前恢复铃声/锁屏是用户没要求的行为，比"条显示满格"更糟。夹只在设定那一刻做。
+const double QPVolumeTimerMaxMinutes = 60.0;
 
 /// 定时器状态盘。**不放 config.plist**：那份是用户的设置文档（由 QPStore 整份重写），
 /// 而定时器是运行期状态 —— 两拨人各自写同一个文件，谁最后写谁赢，用户的设置会莫名回滚。

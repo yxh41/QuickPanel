@@ -15,11 +15,12 @@ static const CGFloat QPVolBotPad  = 16.0;
 static const CGFloat QPVolGap     = 12.0;   // 三条之间的缝
 static const CGFloat QPVolCorner  = 26.0;
 static const CGFloat QPVolIconPt  = 22.0;
-static const CGFloat QPVolMiniH   = 44.0;   // 一个定时行：图标 + 标题 + 滑条 + 倒计时，**单行**
+static const CGFloat QPVolMiniH   = 44.0;   // 一个定时行：图标 + 标题 + 细长横条 + 倒计时，**单行**
 static const CGFloat QPVolMiniGap = 6.0;
-/// 滑块步进（分钟）。松手时吸附到它的整数倍 —— 120 分钟铺在一条滑块上，
-/// 不吸附根本选不准，而"设了 37 分钟"对用户没有任何意义。
-static const double  QPVolMiniStep = 5.0;
+/// 步进（分钟）。松手时吸附到它的整数倍。
+/// 上限 60 分钟铺在一条 ~150pt 的细条上（≈2.5pt/分钟），1 分钟一档还拖得准；
+/// 若上限改回 120，这里再保持 1 就等于 1.2pt 一档 —— 一根手指根本分不出来，那时才该放大步进。
+static const double  QPVolMiniStep = 1.0;
 
 #pragma mark - 一条竖滑块
 
@@ -210,35 +211,121 @@ static NSString *QPDurationText(double minutes) {
     return [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)h, (long)r];
 }
 
-/// 圆角胶囊轨道图片。`UISlider` 自带的那条轨道只有 2pt 高，磨砂深底上几乎看不出「圆角」，
-/// 观感就是一根细线；换成 8pt 高的胶囊才像一条能按的滑条。
-/// 🔴 设了轨道图片之后，那两个「已填充 / 未填充」的 tint 颜色属性会被**完全忽略**，
-///    颜色只能进图片里。两处都写一遍的后果是"改 tint 看起来没生效"，排查半天。
-static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
-    CGFloat w = h * 2.0;                        // 两端各一个半圆
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *r =
-        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:fmt];
-    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [color setFill];
-        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, w, h)
-                                                       cornerRadius:h / 2.0];
-        [p fill];
-    }];
-    // 只拉伸中间那一段，两端半圆保持原样 —— 否则拉长后两端会被拉成椭圆，圆角就没了。
-    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, h / 2.0, 0, h / 2.0)
-                               resizingMode:UIImageResizingModeStretch];
+/// 横向定时条的轨道粗细。「细长」= 轨道只有 10pt，圆角半径取半高（正好是胶囊）。
+static const CGFloat QPVolFillTrackH = 10.0;
+
+/// 控件此刻是不是正被拖着。判据用手势的**实时状态**（可实测），
+/// 不用自己维护的布尔 —— 那个一旦漏复位，这条滑块就永久不刷新了。
+static BOOL QPVolDragging(UIControl *c) {
+    for (UIGestureRecognizer *g in c.gestureRecognizers) {
+        if (g.state == UIGestureRecognizerStateBegan ||
+            g.state == UIGestureRecognizerStateChanged) return YES;
+    }
+    return NO;
 }
 
-/// 「拖动定时」的一行：**单行**排 图标 → 标题 → 圆角滑条 → 倒计时。
+/// 横向的「液面」条：跟上面三条竖条**同一套视觉**（半透明圆角槽 + 纯白填充，没有圆点），
+/// 只是横过来、做细。定时条和音量条一共四种形状，只有一套画法才不会各长一个样。
 ///
-/// 🔴 为什么这一行用系统 `UISlider`，而上面三条竖条却自绘：
-///    横条的可见形状本来就是「细轨道 + 一个圆点」，那正是 UISlider 的长相，白拿
-///    pan / 点按 / 边界；竖条是「整条被填满的液体」，UISlider 根本表达不了才自己画。
+/// 🔴 不用 `UISlider`：它的可见形状是「细轨道 + 一个圆点」，圆点在这里没人要；
+///    而且上面三条竖条那种「整条被填满的液体」UISlider 根本表达不了，两套画法必然长得不一样。
+///
+/// 🔴 控件自身**比轨道高**：轨道只有 10pt，若把 bounds 也做成 10pt，手指几乎点不中、
+///    拖两下就滑出手指。触摸区 34pt、轨道居中画在里面，手感按控件算、长相按轨道算。
+@interface QPVolFillBar : UIControl
+@property (nonatomic) float value;      // 0..1
+@property (nonatomic) BOOL readOnly;    // 拖不了（比如静音铃声那条读不到音量层）
+@end
+
+@implementation QPVolFillBar {
+    UIView *_track;
+    UIView *_fill;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _track = [[UIView alloc] initWithFrame:CGRectZero];
+        _track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+        _track.layer.cornerRadius = QPVolFillTrackH / 2.0;
+        _track.layer.cornerCurve = kCACornerCurveContinuous;
+        // 填充贴到两端时靠它裁出圆角，否则会露出两个直角、看着像条从槽里溢出来。
+        _track.clipsToBounds = YES;
+        _track.userInteractionEnabled = NO;
+        [self addSubview:_track];
+
+        // 填充：**宽度**表达液面、x 固定 0。改 x 的话左端那两个圆角会跟着走，
+        // 看起来像一条独立的小条在槽里滑动，而不是「已经过去的那一截」。
+        _fill = [[UIView alloc] initWithFrame:CGRectZero];
+        _fill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        _fill.userInteractionEnabled = NO;
+        [_track addSubview:_fill];
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+                                        initWithTarget:self action:@selector(handlePan:)];
+        [self addGestureRecognizer:pan];
+        // 只有 pan 的话「点在中段」什么都不发生，用户会以为条是坏的。
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+                                        initWithTarget:self action:@selector(handleTap:)];
+        [self addGestureRecognizer:tap];
+    }
+    return self;
+}
+
+- (void)setValue:(float)value {
+    _value = MAX(0.0f, MIN(1.0f, value));
+    [self setNeedsLayout];
+}
+
+- (void)setReadOnly:(BOOL)readOnly {
+    _readOnly = readOnly;
+    self.userInteractionEnabled = !readOnly;
+    self.alpha = readOnly ? 0.55 : 1.0;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    _track.frame = CGRectMake(0, (b.size.height - QPVolFillTrackH) / 2.0,
+                              b.size.width, QPVolFillTrackH);
+    CGFloat w = round(b.size.width * _value);
+    _fill.hidden = (w < 1.0);       // 0 宽度也会留一条亮边
+    _fill.frame = CGRectMake(0, 0, w, QPVolFillTrackH);
+}
+
+/// 手指 x 换算成 0..1：**左端 0、右端满**，和竖条「底部 0、顶部满」是同一个直觉。
+/// 🔴 整条等比、**不留死区**：留一段「拖到头还是满」的死区，用户会觉得右端那截是坏的。
+- (float)valueAtPoint:(CGPoint)p {
+    CGFloat w = self.bounds.size.width;
+    if (w < 1.0) return 0.0f;
+    return MAX(0.0f, MIN(1.0f, p.x / w));
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)g {
+    if (self.readOnly) return;
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+        self.value = [self valueAtPoint:[g locationInView:self]];
+        [self sendActionsForControlEvents:UIControlEventValueChanged];
+    }
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        [self sendActionsForControlEvents:UIControlEventTouchUpInside];   // 松手 ⇒ 由外面真正设定时器
+    }
+}
+
+- (void)handleTap:(UITapGestureRecognizer *)g {
+    if (self.readOnly) return;
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    self.value = [self valueAtPoint:[g locationInView:self]];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+}
+
+@end
+
+/// 「拖动定时」的一行：**单行**排 图标 → 标题 → 细长横条 → 倒计时。
+/// 横条是 `QPVolFillBar`（和上面三条竖条同一套视觉），不是 `UISlider`。
 @interface QPVolumeMiniRow : UIView
 - (instancetype)initWithKind:(QPVolumeTimerKind)kind;
-/// 从定时器模块同步（滑块位置 + 读数）。面板每 0.5 秒刷一次，也在我自己松手时刷。
+/// 从定时器模块同步（条的位置 + 读数）。面板每 0.5 秒刷一次，也在我自己松手时刷。
 - (void)refresh;
 @end
 
@@ -247,7 +334,7 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
     UIImageView *_icon;
     UILabel *_title;
     UILabel *_detail;
-    UISlider *_slider;
+    QPVolFillBar *_bar;
 }
 
 - (instancetype)initWithKind:(QPVolumeTimerKind)kind {
@@ -270,7 +357,7 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
         _title.minimumScaleFactor = 0.8;
         [self addSubview:_title];
 
-        // 倒计时读数：**固定位宽 + 右对齐**。宽度跟着内容变的话，滑块右端会随时间左右抖，
+        // 倒计时读数：**固定位宽 + 右对齐**。宽度跟着内容变的话，条右端会随时间左右抖，
         // 看起来像条自己变长变短。等宽数字管住"每一位一样宽"，固定位宽管住"整块不挪"。
         _detail = [[UILabel alloc] initWithFrame:CGRectZero];
         _detail.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
@@ -280,50 +367,51 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
         _detail.minimumScaleFactor = 0.72;
         [self addSubview:_detail];
 
-        _slider = [[UISlider alloc] initWithFrame:CGRectZero];
-        _slider.minimumValue = 0.0;
-        _slider.maximumValue = (float)QPVolumeTimerMaxMinutes;
-        // 圆角胶囊轨道（8pt）。见 `QPVolCapsule` 里那句：设了图片，tint 就不管用了。
-        const CGFloat trackH = 8.0;
-        [_slider setMinimumTrackImage:QPVolCapsule(trackH, [UIColor colorWithWhite:1.0 alpha:0.90])
-                             forState:UIControlStateNormal];
-        [_slider setMaximumTrackImage:QPVolCapsule(trackH, [UIColor colorWithWhite:1.0 alpha:0.16])
-                             forState:UIControlStateNormal];
-        _slider.thumbTintColor = [UIColor colorWithWhite:1.0 alpha:0.98];
+        _bar = [[QPVolFillBar alloc] initWithFrame:CGRectZero];
         // 拖动时只改读数（便宜）；松手才真正设定时器 —— 拖过去经过的每一格都起一次
         // 定时器没有任何意义，还会因为频繁写盘 + 频繁 IPC 把面板拖卡。
-        [_slider addTarget:self action:@selector(sliderChanging:) forControlEvents:UIControlEventValueChanged];
-        [_slider addTarget:self action:@selector(sliderSettled:)
-          forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside)];
-        [self addSubview:_slider];
+        [_bar addTarget:self action:@selector(barChanging:) forControlEvents:UIControlEventValueChanged];
+        [_bar addTarget:self action:@selector(barSettled:)
+         forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside)];
+        [self addSubview:_bar];
 
         [self refresh];
     }
     return self;
 }
 
-- (double)snapped:(float)v {
-    double m = round((double)v / QPVolMiniStep) * QPVolMiniStep;
+/// 条上的位置（0..1）→ 分钟。**步长在这里吸附**，松手才生效。
+- (double)minutesForValue:(float)v {
+    double m = round((double)v * QPVolumeTimerMaxMinutes / QPVolMiniStep) * QPVolMiniStep;
     return MAX(0.0, MIN(QPVolumeTimerMaxMinutes, m));
 }
 
-- (void)sliderChanging:(UISlider *)s {
-    // 只改字，不设值：拖动过程中显示「你正在选多久」。
-    _detail.text = QPDurationText([self snapped:s.value]);
+/// 分钟 → 条上的位置。倒过来换算，和 `minutesForValue:` 必须是一对 ——
+/// 各写一遍的话「设了 30 分钟，松手后条自己挪到 31」。
+- (float)valueForMinutes:(double)m {
+    if (QPVolumeTimerMaxMinutes < 0.5) return 0.0f;
+    return (float)MAX(0.0, MIN(1.0, m / QPVolumeTimerMaxMinutes));
 }
 
-- (void)sliderSettled:(UISlider *)s {
-    double mins = [self snapped:s.value];
-    s.value = (float)mins;          // 视觉吸附。程序性赋值**不**触发 ValueChanged，不会打环。
+- (void)barChanging:(QPVolFillBar *)bar {
+    // 只改字，不设值：拖动过程中显示「你正在选多久」。
+    _detail.text = QPDurationText([self minutesForValue:bar.value]);
+}
+
+- (void)barSettled:(QPVolFillBar *)bar {
+    double mins = [self minutesForValue:bar.value];
+    bar.value = [self valueForMinutes:mins];      // 视觉吸附。程序性赋值**不**触发 ValueChanged，不会打环。
     BOOL ok = QPVolumeTimerSet(_kind, mins);
     if (!ok) {
-        // 🔴 设不上必须当场说：否则滑块停在一个"看起来已经设好"的位置，
+        // 🔴 设不上必须当场说：否则条停在一个"看起来已经设好"的位置，
         //    而十分钟后铃声根本没恢复 —— 用户没有任何线索知道哪一步没成。
         QPLog(@"[volume] %@ 设定失败（原因见上一行 [timer] 日志）", QPVolumeTimerTitle(_kind));
         UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
         [fb notificationOccurred:UINotificationFeedbackTypeError];
     }
-    _slider.value = (float)QPVolumeTimerSetMinutes(_kind);
+    // 松手后一律按**模块里的真实状态**重画：设定失败时条会自己弹回原位，
+    // 而不是留在一个假的"已设定"位置上。
+    bar.value = [self valueForMinutes:QPVolumeTimerSetMinutes(_kind)];
     double left = QPVolumeTimerRemainingMinutes(_kind);
     _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
                               : QPDurationText(0);
@@ -332,7 +420,7 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
 - (void)refresh {
     // 🔴 正拖着这一条就什么都不动：每秒一次的刷新会把用户拖到的位置弹回去，
     //    症状是「拖到一半自己跳一下」。判据用手势的实时状态，不用自己维护的布尔。
-    if (_slider.isTracking || _slider.isHighlighted) return;
+    if (QPVolDragging(_bar)) return;
 
     if (_kind == QPVolumeTimerKindMuteRingtone) {
         // 静音铃声要写系统铃声音量，没有音量层就拖不了；
@@ -340,10 +428,11 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
         // 这里读的是**已缓存**的探测结论（`QPVolumeObserve`/`reloadFromSystem` 已探过），
         // 不是每次都去 dlopen —— 这个函数每半秒跑一次。
         BOOL ok = QPVolumeAvailable();
-        _slider.enabled = ok;
+        _bar.readOnly = !ok;
         self.alpha = ok ? 1.0 : 0.55;
     }
-    _slider.value = (float)QPVolumeTimerSetMinutes(_kind);
+    // 条摆的是「设了多久」，读数是「还剩多久」—— 两个量，不能互相顶替。
+    _bar.value = [self valueForMinutes:QPVolumeTimerSetMinutes(_kind)];
     double left = QPVolumeTimerRemainingMinutes(_kind);
     _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
                               : QPDurationText(0);
@@ -352,24 +441,22 @@ static UIImage *QPVolCapsule(CGFloat h, UIColor *color) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    // 单行：图标 | 标题 | 圆角滑条 | 倒计时。四段从左往右排，滑条吃掉剩下的宽度。
-    // 🔴 倒计时那一段是**固定宽**：让它按内容自适应的话，秒数一跳（59 分 → 58 分 同宽，
-    //    但「1 小时 5 分」→「65 分钟」不同宽）滑条右端就跟着挪，看着像条自己在伸缩。
-    // 🔴 两端各留 `thumbPad`：`UISlider` 的 thumb 会伸出自身 bounds 两端各约半个直径
-    //    （它不裁剪），不预留的话拖到头时 thumb 直接压在标题和倒计时上。
-    const CGFloat iconPt   = 15.0;
-    const CGFloat gap      = 7.0;
-    const CGFloat titleW   = 52.0;   // 「静音铃声」/「定时锁屏」都是 4 字
-    const CGFloat detailW  = 78.0;   // 最长「还剩 1 小时 30 分」，配 minimumScaleFactor 兜底
-    const CGFloat thumbPad = 16.0;
-    const CGFloat sliderH  = 34.0;   // 滑条的可触区；轨道只有 8pt，是画在中间那条
+    // 单行：图标 | 标题 | 细长横条 | 倒计时。四段从左往右排，横条吃掉剩下的宽度。
+    // 🔴 倒计时那一段是**固定宽**：让它按内容自适应的话，「还剩 59 分钟」→「还剩 1 小时」
+    //    宽度一变，条右端就跟着挪，看着像条自己在伸缩。
+    // 上限 60 分钟后最长文案是「还剩 1 小时」，68pt 够用（再靠 minimumScaleFactor 兜底）。
+    const CGFloat iconPt  = 15.0;
+    const CGFloat gap     = 7.0;
+    const CGFloat titleW  = 52.0;    // 「静音铃声」/「定时锁屏」都是 4 字
+    const CGFloat detailW = 68.0;
+    const CGFloat barH    = 34.0;    // 横条的**触摸区**；10pt 轨道居中画在里面
 
     _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
     _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);
 
-    CGFloat sx = CGRectGetMaxX(_title.frame) + gap + thumbPad;
-    CGFloat sw = MAX(56.0, b.size.width - sx - thumbPad - detailW);
-    _slider.frame = CGRectMake(sx, (b.size.height - sliderH) / 2.0, sw, sliderH);
+    CGFloat bx = CGRectGetMaxX(_title.frame) + gap;
+    CGFloat bw = MAX(56.0, b.size.width - bx - gap - detailW);
+    _bar.frame = CGRectMake(bx, (b.size.height - barH) / 2.0, bw, barH);
     _detail.frame = CGRectMake(b.size.width - detailW, 0, detailW, b.size.height);
 }
 

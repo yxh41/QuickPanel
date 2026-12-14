@@ -25,7 +25,10 @@ typedef NS_ENUM(NSInteger, QPVolumeTimerKind) {
     QPVolumeTimerKindCount
 };
 
-/// 滑块能拖到的最长时长（分钟）。**唯一真源**：滑块的 maximumValue 和文案格式化都读它。
+/// 能拖到的最长时长（分钟）。**唯一真源**：横条的位置换算和文案格式化都读它。
+/// 🔴 只在**设定那一刻**夹（`QPVolumeTimerSet`）；从盘上读回来不夹 ——
+///    旧版（上限 120）设下的更长时间若被提前夹到 60，等于把铃声/锁屏提前恢复，
+///    那是用户没要求的行为，比条显示满格糟得多。
 extern const double QPVolumeTimerMaxMinutes;
 
 NSString *QPVolumeTimerTitle(QPVolumeTimerKind k);
