@@ -318,204 +318,185 @@ void QPVolumeLogOnce(void) {
           a, (int)lroundf(a * QPVolumeSteps));
 }
 
-#pragma mark - 静音模式（SilentMode）
+#pragma mark - 静音模式（SBRingerControl —— 真静音）
 
-/// `AVSystemController` 的静音模式属性键。
-/// 🔴 这是**契约**，不是随手写的字符串：写成别的值不报错，只是永远 set 不上，
-///    表现跟"没这把刀"一模一样 ⇒ 必须靠回读分辨。
-static NSString *const kQPSilentAttrKey = @"SilentMode";
-
-/// 写刀的形状。私有 API 的签名逐版本变过，硬按一个形状调就是 SIGSEGV，
-/// 所以先读类型编码压成骨架，再按骨架决定怎么发这条消息。
-typedef NS_ENUM(NSInteger, QPSilentSetShape) {
-    QPSilentSetNone = 0,
-    QPSilentSetBoolError,     // -setSilentMode:error:          (BOOL, NSError **)
-    QPSilentSetBool,          // -setSilentMode:                (BOOL)
-    QPSilentSetAttribute,     // -setAttribute:forKey:error:    (id, id, NSError **)
-};
-
-typedef NS_ENUM(NSInteger, QPSilentGetShape) {
-    QPSilentGetNone = 0,
-    QPSilentGetAttribute,     // -getAttribute:forKey:error:    ⇒ id
-    QPSilentGetAttrSimple,    // -attributeForKey:              ⇒ id
-    QPSilentGetOutChar,       // -getSilentMode:error:          ⇒ char 出参
-    QPSilentGetChar,          // -silentMode / -silentModeAndReturnError:  ⇒ char
-};
+/// 🔴 0.0.95：上一版走 `AVSystemController` 的 `SilentMode` 属性，真机日志实锤是死路：
+///    `[silent] AVSystemController 带 Silent 的方法 0 个` —— 这个类上根本没有静音方法。
+///    当时挑到的 `setAttribute:forKey:error:` / `attributeForKey:` 是**通用 KVC 方法**，
+///    对任何 key 都存在，但 `SilentMode` 这个 key 系统不认 ⇒ 写进去回读 -1 ⇒ 退到压音量。
+///    「名字对上了 ≠ 这把刀管这件事」，这里就是活的教训。
+///
+/// 真刀是 SpringBoard 的 `ringerControl`（用户自己的 ReachDeck 插件在 iOS 16 上验证过）：
+///   -[SBRingerControl setRingerMuted:] / -isRingerMuted
+/// 这个状态就是侧边静音拨片那个「真静音」，跟铃声音量（1/16 那一档）是两回事。
+///
+/// 🔴 私有 API 签名逐版本变过 ⇒ 先按名字找，读类型编码压骨架比对；
+///    形状不对就换候选，绝不按猜的形状硬调（SIGSEGV）。
+static NSString *const kQPRingerMuteSet = @"setRingerMuted:";
+static NSString *const kQPRingerMuteGet = @"isRingerMuted";
+static NSString *const kQPRingerMuteGetAcc = @"_accessibilityIsRingerMuted";   // SpringBoard 上的读法
+static NSString *const kQPRingerMuteToggle = @"toggleRingerMute";             // 最后退路：只能翻状态
 
 typedef struct {
-    SEL               setSel;
-    IMP               setImp;
-    QPSilentSetShape  setShape;
-    SEL               getSel;
-    IMP               getImp;
-    QPSilentGetShape  getShape;
-    BOOL              probed;
-    BOOL              available;
-} QPSilentAPI;
+    __unsafe_unretained id ringer;   // SBRingerControl 实例（SpringBoard 持有）
+    __unsafe_unretained id sb;       // SpringBoard 自己（读 _accessibilityIsRingerMuted）
+    SEL setSel; IMP setImp;          // -setRingerMuted:(BOOL)
+    SEL getSel; IMP getImp;          // -isRingerMuted / -_accessibilityIsRingerMuted ⇒ BOOL
+    BOOL viaToggle;                  // 只有 toggle，没有 set：写入只能翻，不能指定
+    BOOL probed;
+    BOOL available;
+} QPRingerAPI;
+static QPRingerAPI gQPRinger;
 
-static QPSilentAPI gQPSilent;
-
-static BOOL QPSilentSigBoolError(NSString *s) {
-    return [s hasSuffix:@"c^@"] || [s hasSuffix:@"B^@"];
+/// BOOL 单参数写刀骨架：`v@:B` / `v@:c`（void + BOOL/char）
+static BOOL QPRingerSetSigOK(NSString *s) {
+    return [s isEqualToString:@"v@:B"] || [s isEqualToString:@"v@:c"] ||
+           [s isEqualToString:@"B@:B"] || [s isEqualToString:@"c@:c"];
 }
-static BOOL QPSilentSigBoolOnly(NSString *s) {
-    return [s hasSuffix:@"c"] || [s hasSuffix:@"B"];
-}
-static BOOL QPSilentSigAttrSet(NSString *s) {
-    return [s isEqualToString:@"B@:@@^@"] || [s isEqualToString:@"c@:@@^@"] || [s isEqualToString:@"v@:@@^@"];
-}
-static BOOL QPSilentSigAttrGet(NSString *s) {
-    return [s isEqualToString:@"@@:@@^@"] || [s isEqualToString:@"v@:@@^@"] || [s isEqualToString:@"@@:@"];
+/// 无参读刀骨架：`B@:` / `c@:`（BOOL/char 返回）
+static BOOL QPRingerGetSigOK(NSString *s) {
+    return [s isEqualToString:@"B@:"] || [s isEqualToString:@"c@:"];
 }
 
-static int QPSilentShapeForSetter(NSString *name, NSString *sig) {
-    if ([name hasPrefix:@"setAttribute"]) return QPSilentSigAttrSet(sig) ? QPSilentSetAttribute : QPSilentSetNone;
-    if (QPSilentSigBoolError(sig)) return QPSilentSetBoolError;
-    if (QPSilentSigBoolOnly(sig))  return QPSilentSetBool;
-    return QPSilentSetNone;
-}
-static int QPSilentShapeForGetter(NSString *name, NSString *sig) {
-    if ([name hasPrefix:@"getAttribute"]) return QPSilentSigAttrGet(sig) ? QPSilentGetAttribute : QPSilentGetNone;
-    if ([name isEqualToString:@"attributeForKey:"]) return QPSilentSigAttrGet(sig) ? QPSilentGetAttrSimple : QPSilentGetNone;
-    if ([sig hasSuffix:@"^c^@"] || [sig hasSuffix:@"^B^@"]) return QPSilentGetOutChar;
-    if ([sig isEqualToString:@"c@:"] || [sig isEqualToString:@"B@:"] ||
-        [sig isEqualToString:@"c@:^@"] || [sig isEqualToString:@"B@:^@"]) return QPSilentGetChar;
-    return QPSilentGetNone;
-}
-
-static void QPSilentProbe(void) {
-    if (gQPSilent.probed) return;
-    gQPSilent.probed = YES;
-
-    id sc = QPVolSystemController();
-    if (!sc) {
-        QPLog(@"[silent] 取不到 AVSystemController ⇒ 静音模式不可用（会退到压铃声音量）");
-        return;
+/// 拿 SpringBoard 的 ringerControl：先问 SpringBoard 自己，再问 SBMediaController。
+/// 两个都试是因为这个单例挂在哪个类上 iOS 各版本改过；拿不到就如实说，不猜。
+static id QPRingerControl(void) {
+    Class sbCls = objc_getClass("SpringBoard");
+    id sb = nil;
+    if (sbCls && [sbCls respondsToSelector:NSSelectorFromString(@"sharedApplication")]) {
+        sb = ((id (*)(id, SEL))objc_msgSend)((id)sbCls, NSSelectorFromString(@"sharedApplication"));
     }
-    Class cls = object_getClass(sc);
+    if (!sb) return nil;
 
-    // 🔴 先把带 Silent 的方法**全部**连同类型骨架打一次（每进程一次）。
-    //    私有 API 的签名按版本变过，猜形状去硬调 = SIGSEGV；挑不到刀时，
-    //    这份清单就是唯一能回答"这个系统上它长什么样"的东西。
-    NSMutableArray<NSString *> *seen = [NSMutableArray array];
-    for (Class c = cls; c && c != [NSObject class]; c = class_getSuperclass(c)) {
+    SEL rc = NSSelectorFromString(@"ringerControl");
+    id r = [sb respondsToSelector:rc] ? ((id (*)(id, SEL))objc_msgSend)(sb, rc) : nil;
+    if (!r) {
+        Class mc = objc_getClass("SBMediaController");
+        id shared = nil;
+        if (mc && [mc respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+            shared = ((id (*)(id, SEL))objc_msgSend)((id)mc, NSSelectorFromString(@"sharedInstance"));
+        }
+        if ([shared respondsToSelector:rc]) r = ((id (*)(id, SEL))objc_msgSend)(shared, rc);
+    }
+    if (r) gQPRinger.sb = sb;
+    return r;
+}
+
+static void QPRingerProbe(void) {
+    if (gQPRinger.probed) return;
+    gQPRinger.probed = YES;
+
+    Class sbCls = objc_getClass("SpringBoard");
+    id sb = nil;
+    if (sbCls && [sbCls respondsToSelector:NSSelectorFromString(@"sharedApplication")]) {
+        sb = ((id (*)(id, SEL))objc_msgSend)((id)sbCls, NSSelectorFromString(@"sharedApplication"));
+    }
+    id rc = QPRingerControl();
+    gQPRinger.ringer = rc;
+    gQPRinger.sb = sb;
+
+    if (rc) {
+        // 🔴 把带 Ringer / Mute 的方法连骨架打一次（每进程一次）。
+        //    挑不到刀时这份清单是唯一能回答「这系统上它叫什么」的东西。
+        NSMutableArray<NSString *> *seen = [NSMutableArray array];
         unsigned int n = 0;
-        Method *list = class_copyMethodList(c, &n);
+        Method *list = class_copyMethodList(object_getClass(rc), &n);
         for (unsigned int i = 0; list && i < n; i++) {
             NSString *nm = NSStringFromSelector(method_getName(list[i]));
-            if ([nm rangeOfString:@"silent" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            if ([nm rangeOfString:@"inger" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [nm rangeOfString:@"mute" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
             [seen addObject:[NSString stringWithFormat:@"%@[%@]", nm,
                              QPSigSkeleton(method_getTypeEncoding(list[i]))]];
         }
         if (list) free(list);
+        QPLog(@"[silent] SBRingerControl 带 Ringer/Mute 的方法 %lu 个：%@",
+              (unsigned long)seen.count, [seen componentsJoinedByString:@" "]);
+    } else {
+        QPLog(@"[silent] 取不到 SpringBoard 的 ringerControl ⇒ 真静音不可用（会退到压铃声音量）");
+        return;
     }
-    QPLog(@"[silent] AVSystemController 带 Silent 的方法 %lu 个：%@",
-          (unsigned long)seen.count, [seen componentsJoinedByString:@" "]);
-
-    NSArray<NSString *> *setNames = @[ @"setSilentMode:error:", @"setSilentMode:",
-                                       @"setAttribute:forKey:error:" ];
-    NSArray<NSString *> *getNames = @[ @"getAttribute:forKey:error:", @"attributeForKey:",
-                                       @"getSilentMode:error:", @"silentMode", @"silentModeAndReturnError:" ];
 
     NSString *setWhy = @"(无)", *getWhy = @"(无)";
-    for (NSString *name in setNames) {
-        Method m = class_getInstanceMethod(cls, NSSelectorFromString(name));
-        if (!m) continue;
+    // 写刀：先 setRingerMuted:，没有就退到 toggleRingerMute（只能翻状态）。
+    Method m = class_getInstanceMethod(object_getClass(rc), NSSelectorFromString(kQPRingerMuteSet));
+    if (m) {
         NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
-        int shape = QPSilentShapeForSetter(name, sig);
-        if (shape == QPSilentSetNone) { setWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", name, sig]; continue; }
-        gQPSilent.setSel = method_getName(m);
-        gQPSilent.setImp = method_getImplementation(m);
-        gQPSilent.setShape = (QPSilentSetShape)shape;
-        setWhy = [NSString stringWithFormat:@"按名字命中 %@（%@）", name, sig];
-        break;
+        if (QPRingerSetSigOK(sig)) {
+            gQPRinger.setSel = method_getName(m);
+            gQPRinger.setImp = method_getImplementation(m);
+            setWhy = [NSString stringWithFormat:@"按名字命中 %@（%@）", kQPRingerMuteSet, sig];
+        } else {
+            setWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", kQPRingerMuteSet, sig];
+        }
     }
-    for (NSString *name in getNames) {
-        Method m = class_getInstanceMethod(cls, NSSelectorFromString(name));
-        if (!m) continue;
-        NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
-        int shape = QPSilentShapeForGetter(name, sig);
-        if (shape == QPSilentGetNone) { getWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", name, sig]; continue; }
-        gQPSilent.getSel = method_getName(m);
-        gQPSilent.getImp = method_getImplementation(m);
-        gQPSilent.getShape = (QPSilentGetShape)shape;
-        getWhy = [NSString stringWithFormat:@"按名字命中 %@（%@）", name, sig];
+    if (!gQPRinger.setSel) {
+        Method t = class_getInstanceMethod(object_getClass(rc), NSSelectorFromString(kQPRingerMuteToggle));
+        if (t && QPRingerGetSigOK(QPSigSkeleton(method_getTypeEncoding(t)))) {
+            gQPRinger.setSel = method_getName(t);
+            gQPRinger.setImp = method_getImplementation(t);
+            gQPRinger.viaToggle = YES;
+            setWhy = @"退到 toggleRingerMute（只能翻，不能指定）";
+        }
+    }
+
+    // 读刀：ringer 的 isRingerMuted 优先，SpringBoard 的 _accessibilityIsRingerMuted 次之。
+    // 两个都收，是因为 iOS 各版本挂的位置不一样 —— 名字和骨架都要对上。
+    NSArray *getNames = @[ kQPRingerMuteGet, kQPRingerMuteGetAcc ];
+    for (NSString *nm in getNames) {
+        id owner = [nm isEqualToString:kQPRingerMuteGetAcc] ? sb : rc;
+        if (!owner) continue;
+        Method gm = class_getInstanceMethod(object_getClass(owner), NSSelectorFromString(nm));
+        if (!gm) continue;
+        NSString *sig = QPSigSkeleton(method_getTypeEncoding(gm));
+        if (!QPRingerGetSigOK(sig)) { getWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", nm, sig]; continue; }
+        gQPRinger.getSel = method_getName(gm);
+        gQPRinger.getImp = method_getImplementation(gm);
+        getWhy = [NSString stringWithFormat:@"按名字命中 %@（%@，在 %@）", nm, sig,
+                  [nm isEqualToString:kQPRingerMuteGetAcc] ? @"SpringBoard" : @"SBRingerControl"];
         break;
     }
 
-    // 🔴 没读到就不算可用：静音是"要么真静音、要么别假装"。
-    //    没有读回就不能确认关得掉 —— 卡在静音模式里 = 通知永远不响，比不做更糟。
-    gQPSilent.available = (gQPSilent.setSel != NULL && gQPSilent.getSel != NULL);
+    gQPRinger.available = (gQPRinger.setSel != NULL);
     QPLog(@"[silent] 选刀 set=%@ [%@] | get=%@ [%@] ⇒ %@",
-          gQPSilent.setSel ? NSStringFromSelector(gQPSilent.setSel) : @"(没挑到)", setWhy,
-          gQPSilent.getSel ? NSStringFromSelector(gQPSilent.getSel) : @"(没挑到)", getWhy,
-          gQPSilent.available ? @"可用" : @"不可用");
+          gQPRinger.setSel ? NSStringFromSelector(gQPRinger.setSel) : @"(没挑到)", setWhy,
+          gQPRinger.getSel ? NSStringFromSelector(gQPRinger.getSel) : @"(没挑到)", getWhy,
+          gQPRinger.available ? @"可用" : @"不可用");
 }
 
 BOOL QPSilentModeAvailable(void) {
-    QPSilentProbe();
-    return gQPSilent.available;
+    QPRingerProbe();
+    return gQPRinger.available;
 }
 
 int QPSilentModeGet(void) {
-    QPSilentProbe();
-    if (!gQPSilent.getSel || !gQPSilent.getImp) return -1;
-    id sc = QPVolSystemController();
-    if (!sc) return -1;
-
-    switch (gQPSilent.getShape) {
-        case QPSilentGetAttribute: {
-            id v = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(sc, gQPSilent.getSel, kQPSilentAttrKey, NULL);
-            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v boolValue] ? 1 : 0;
-            return -1;
-        }
-        case QPSilentGetAttrSimple: {
-            id v = ((id (*)(id, SEL, id))objc_msgSend)(sc, gQPSilent.getSel, kQPSilentAttrKey);
-            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v boolValue] ? 1 : 0;
-            return -1;
-        }
-        case QPSilentGetOutChar: {
-            char out = (char)-1;
-            ((BOOL (*)(id, SEL, char *, NSError **))objc_msgSend)(sc, gQPSilent.getSel, &out, NULL);
-            return (out == 0 || out == 1) ? (int)out : -1;
-        }
-        case QPSilentGetChar: {
-            char r;
-            if ([NSStringFromSelector(gQPSilent.getSel) hasSuffix:@"Error:"]) {
-                r = ((char (*)(id, SEL, NSError **))objc_msgSend)(sc, gQPSilent.getSel, NULL);
-            } else {
-                r = ((char (*)(id, SEL))objc_msgSend)(sc, gQPSilent.getSel);
-            }
-            return (r == 0 || r == 1) ? (int)r : -1;
-        }
-        default:
-            return -1;
-    }
+    QPRingerProbe();
+    if (!gQPRinger.getSel || !gQPRinger.getImp) return -1;
+    id owner = [NSStringFromSelector(gQPRinger.getSel) isEqualToString:kQPRingerMuteGetAcc]
+               ? gQPRinger.sb : gQPRinger.ringer;
+    if (!owner) return -1;
+    BOOL r = ((BOOL (*)(id, SEL))objc_msgSend)(owner, gQPRinger.getSel);
+    return r ? 1 : 0;
 }
 
 int QPSilentModeApply(BOOL on) {
-    QPSilentProbe();
-    if (!gQPSilent.setSel || !gQPSilent.setImp) return -1;
-    id sc = QPVolSystemController();
-    if (!sc) return -1;
+    QPRingerProbe();
+    if (!gQPRinger.setSel || !gQPRinger.setImp || !gQPRinger.ringer) return -1;
 
     int before = QPSilentModeGet();
     BOOL sent = NO;
-    switch (gQPSilent.setShape) {
-        case QPSilentSetBoolError:
-            sent = ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)(sc, gQPSilent.setSel, on, NULL);
-            break;
-        case QPSilentSetBool:
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(sc, gQPSilent.setSel, on);
-            sent = YES;   // 没有返回值可看：真结果只能靠下面回读
-            break;
-        default:
-            sent = ((BOOL (*)(id, SEL, id, id, NSError **))objc_msgSend)(
-                sc, gQPSilent.setSel, @(on), kQPSilentAttrKey, NULL);
-            break;
+    if (gQPRinger.viaToggle) {
+        // toggle 只能翻状态：先读现在是什么，跟目标不一样才翻一次。
+        if (before < 0) return -1;      // 读不到就不许盲翻 —— 翻错了就是永久静音
+        if ((before ? 1 : 0) != (on ? 1 : 0)) {
+            ((void (*)(id, SEL))objc_msgSend)(gQPRinger.ringer, gQPRinger.setSel);
+        }
+        sent = YES;
+    } else {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(gQPRinger.ringer, gQPRinger.setSel, on);
+        sent = YES;
     }
 
-    // 写出去 ≠ 系统照做（0.0.89 那条教训）：立刻回读。
+    // 🔴 写出去 ≠ 系统照做（0.0.89 那条教训）：立刻回读。
     int after = QPSilentModeGet();
     int want = on ? 1 : 0;
     BOOL verified = (after == want);
