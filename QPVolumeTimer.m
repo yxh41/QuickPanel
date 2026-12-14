@@ -2,6 +2,7 @@
 #import "QPVolumeControl.h"
 #import "QPConfig.h"
 #import "QPAction.h"
+#import "QPIdleGuard.h"
 
 #import <math.h>
 #import <sys/stat.h>
@@ -283,6 +284,8 @@ static void QPTimerFire(QPVolumeTimerKind k) {
         }
         gSlots[k].active = NO;
         gSlots[k].setMinutes = 0;
+        // 松开：从现在起回到系统的自动锁定，不再由我们压着。
+        QPIdleGuardRelease(@"定时锁屏到点");
     }
     QPTimerSave();          // 立刻落盘：崩在这之后也不会让已完成的定时器复活
 }
@@ -404,6 +407,11 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
     } else {
         QPLog(@"[timer] %@ 设定 %.0f 分钟", QPVolumeTimerTitle(k), minutes);
     }
+    if (k == QPVolumeTimerKindLockScreen) {
+        // 用户要的语义：**有倒计时就按倒计时锁**。那倒计时期间自动锁定必须被压住，
+        // 否则它先到（常常短得多），到点那一下就成了对着已锁屏再按一次电源键 = 点亮屏幕。
+        QPIdleGuardHold(@"定时锁屏期间");
+    }
     QPTimerSave();
     QPTimerEnsureTick();
     return YES;
@@ -429,6 +437,7 @@ void QPVolumeTimerCancel(QPVolumeTimerKind k) {
         gSlots[k].muteEngine = QPMuteEngineNone;
         gSlots[k].savedSilent = -1;
     }
+    if (k == QPVolumeTimerKindLockScreen) QPIdleGuardRelease(@"取消定时锁屏");
     gSlots[k].active = NO;
     gSlots[k].setMinutes = 0;
     QPTimerSave();
@@ -507,6 +516,8 @@ void QPVolumeTimerRestoreAll(void) {
             gSlots[QPVolumeTimerKindLockScreen] = lock;
             gSlots[QPVolumeTimerKindLockScreen].active = YES;
             resumed++;
+            // respring 换了进程 ⇒ 之前那条断言随旧进程没了，必须重新按住。
+            QPIdleGuardHold(@"接回未到点的定时锁屏");
             QPLog(@"[timer] 接回「定时锁屏」：还剩 %.0f 分钟", (lock.deadline - now) / 60.0);
         } else {
             // 🔴 锁屏过期**绝不补**：用户可能正拿着手机，莫名其妙锁屏比"没锁"更糟。
