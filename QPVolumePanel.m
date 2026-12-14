@@ -199,20 +199,21 @@ static UIColor *QPVolInk(BOOL covered) {
 
 #pragma mark - 一个定时小滑块
 
-/// 时长文案。**唯一真源**：拖动预览、已设定的读数、倒计时都用它。
-/// 各写一套的下场是「拖动时写 1 小时 5 分、松手后显示 65 分钟」。
-static NSString *QPDurationText(double minutes) {
-    if (minutes <= 0.4) return @"关闭";
-    NSInteger m = (NSInteger)lround(minutes);
-    if (m < 60) return [NSString stringWithFormat:@"%ld 分钟", (long)m];
-    NSInteger h = m / 60;
-    NSInteger r = m % 60;
-    if (r == 0) return [NSString stringWithFormat:@"%ld 小时", (long)h];
-    return [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)h, (long)r];
+/// 倒计时/时长文案，`mm:ss`。**唯一真源**：拖动预览、已设定时长、倒计时都读它。
+/// 各写一套的下场是「拖动时写 30:00、松手后显示 30 分钟」。
+///
+/// 🔴 一律补零成两位：`9:5` 和 `09:05` 宽度差近一半，右对齐的数字会左右跳；
+///    而 `00:00` 这种形状一眼就知道是"分:秒"，不用再找单位。
+static NSString *QPClockText(double minutes) {
+    if (!(minutes > 0.0)) minutes = 0.0;       // 连 NaN 一起挡掉（`!(x > 0)` 对 NaN 为真）
+    long total = lround(minutes * 60.0);
+    if (total < 0) total = 0;
+    return [NSString stringWithFormat:@"%02ld:%02ld", total / 60, total % 60];
 }
 
-/// 横向定时条的轨道粗细。「细长」= 轨道只有 10pt，圆角半径取半高（正好是胶囊）。
-static const CGFloat QPVolFillTrackH = 10.0;
+/// 横向定时条的轨道粗细。「细长」= 轨道 14pt，圆角半径取半高（正好是胶囊）。
+/// 🔴 这一条是**长相**；手指点不点得中是控件高度（`barH` 34pt）那一条的事，两者分开。
+static const CGFloat QPVolFillTrackH = 14.0;
 
 /// 控件此刻是不是正被拖着。判据用手势的**实时状态**（可实测），
 /// 不用自己维护的布尔 —— 那个一旦漏复位，这条滑块就永久不刷新了。
@@ -360,8 +361,9 @@ static BOOL QPVolDragging(UIControl *c) {
         // 倒计时读数：**固定位宽 + 右对齐**。宽度跟着内容变的话，条右端会随时间左右抖，
         // 看起来像条自己变长变短。等宽数字管住"每一位一样宽"，固定位宽管住"整块不挪"。
         _detail = [[UILabel alloc] initWithFrame:CGRectZero];
-        _detail.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
-        _detail.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        // 12pt semibold：`mm:ss` 是这一行里唯一的数字读数，太小会看成装饰。
+        _detail.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        _detail.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
         _detail.textAlignment = NSTextAlignmentRight;
         _detail.adjustsFontSizeToFitWidth = YES;
         _detail.minimumScaleFactor = 0.72;
@@ -395,7 +397,7 @@ static BOOL QPVolDragging(UIControl *c) {
 
 - (void)barChanging:(QPVolFillBar *)bar {
     // 只改字，不设值：拖动过程中显示「你正在选多久」。
-    _detail.text = QPDurationText([self minutesForValue:bar.value]);
+    _detail.text = QPClockText([self minutesForValue:bar.value]);
 }
 
 - (void)barSettled:(QPVolFillBar *)bar {
@@ -412,9 +414,8 @@ static BOOL QPVolDragging(UIControl *c) {
     // 松手后一律按**模块里的真实状态**重画：设定失败时条会自己弹回原位，
     // 而不是留在一个假的"已设定"位置上。
     bar.value = [self valueForMinutes:QPVolumeTimerSetMinutes(_kind)];
-    double left = QPVolumeTimerRemainingMinutes(_kind);
-    _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
-                              : QPDurationText(0);
+    // 这一格是**倒计时**：从"你选的总时长"一格一格往下走。
+    _detail.text = QPClockText(QPVolumeTimerRemainingMinutes(_kind));
 }
 
 - (void)refresh {
@@ -433,23 +434,21 @@ static BOOL QPVolDragging(UIControl *c) {
     }
     // 条摆的是「设了多久」，读数是「还剩多久」—— 两个量，不能互相顶替。
     _bar.value = [self valueForMinutes:QPVolumeTimerSetMinutes(_kind)];
-    double left = QPVolumeTimerRemainingMinutes(_kind);
-    _detail.text = (left > 0) ? [@"还剩 " stringByAppendingString:QPDurationText(left)]
-                              : QPDurationText(0);
+    _detail.text = QPClockText(QPVolumeTimerRemainingMinutes(_kind));
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
     // 单行：图标 | 标题 | 细长横条 | 倒计时。四段从左往右排，横条吃掉剩下的宽度。
-    // 🔴 倒计时那一段是**固定宽**：让它按内容自适应的话，「还剩 59 分钟」→「还剩 1 小时」
-    //    宽度一变，条右端就跟着挪，看着像条自己在伸缩。
-    // 上限 60 分钟后最长文案是「还剩 1 小时」，68pt 够用（再靠 minimumScaleFactor 兜底）。
+    // 🔴 倒计时那一段是**固定宽**：`mm:ss` 虽然长度恒定，但位宽定死才能和三条竖条一样
+    //    在拖动/倒计时之间一动不动；靠内容自适应的话，将来文案一改条右端就跟着挪。
+    // `00:00` 五个等宽字符 ≈36pt，48pt 留出余量（再靠 minimumScaleFactor 兜底）。
     const CGFloat iconPt  = 15.0;
     const CGFloat gap     = 7.0;
     const CGFloat titleW  = 52.0;    // 「静音铃声」/「定时锁屏」都是 4 字
-    const CGFloat detailW = 68.0;
-    const CGFloat barH    = 34.0;    // 横条的**触摸区**；10pt 轨道居中画在里面
+    const CGFloat detailW = 48.0;
+    const CGFloat barH    = 34.0;    // 横条的**触摸区**；14pt 轨道居中画在里面
 
     _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
     _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);
@@ -596,7 +595,9 @@ static BOOL QPVolDragging(UIControl *c) {
         // 🔴 只读标记跟着**这一次读数**走，不做成一次性的：
         //    写成"读不到就永久只读"，一次偶发失败会让这条滑块在本次进程里再也拖不动。
         _bars[i].readOnly = (v < 0.0f);
-        if (v >= 0.0f) _bars[i].value = v;
+        // 和 `barChanged:` 夹同一个下限：条能摆到的位置必须都是系统真能做到的位置。
+        // 少了这一夹就会出现「刚打开显示 0、一拖动跳 6%」—— 两处各夹一套，迟早对不齐。
+        if (v >= 0.0f) _bars[i].value = MAX(QPVolumeFloor((QPVolumeChannel)i), v);
     }
     [self refreshMiniRows];
 }
@@ -607,7 +608,12 @@ static BOOL QPVolDragging(UIControl *c) {
 
 - (void)barChanged:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
-    QPVolumeSet(c, bar.value);
+    QPVolumeSet(c, bar.value);            // 内部已夹到该通道的系统下限
+    // 🔴 视觉上也夹到同一个下限（铃声 = 1/16）：只夹写入的话，手指拖到底时条显示"空的"，
+    //    松手又弹到 6% —— 用户看到的就是「拉到 0 老是跳到 6%」。
+    //    夹在拖动过程中，条从一开始就停在系统真能给到的最低档，不再有那一下弹跳。
+    float floorV = QPVolumeFloor(c);
+    if (bar.value < floorV) bar.value = floorV;
 }
 
 - (void)barSettled:(QPVolumeBar *)bar {

@@ -267,6 +267,13 @@ float QPVolumeGet(QPVolumeChannel c) {
     return MAX(0.0f, MIN(1.0f, v));
 }
 
+float QPVolumeFloor(QPVolumeChannel c) {
+    // 铃声：iOS 音量按 16 档量化，铃声/提醒最低就是"一格"（1/16 = 6.25%）。
+    // 写 0 会被系统夹回来 —— 所以界面从一开始就该停在这里，而不是显示 0 再弹回去。
+    if (c == QPVolumeChannelRingtone) return 1.0f / 16.0f;
+    return 0.0f;
+}
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     QPVolumeProbe();
     if (!gQPVol.setter || !gQPVol.setImp) return NO;
@@ -274,8 +281,11 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     id sc = QPVolSystemController();
     if (!sc) return NO;
 
+    // 🔴 夹到该通道的下限，别让"根本不可能实现的值"发出去：
+    //    发出去系统也会夹，而我们把用户的拖动记成 0、松手再弹回 6% —— 那看起来就是坏掉了。
+    float vv = MAX(QPVolumeFloor(c), MIN(1.0f, v));
     QPSetFn fn = (QPSetFn)gQPVol.setImp;
-    fn(sc, gQPVol.setter, MAX(0.0f, MIN(1.0f, v)), QPCategoryFor(c));
+    fn(sc, gQPVol.setter, vv, QPCategoryFor(c));
     return YES;
 }
 

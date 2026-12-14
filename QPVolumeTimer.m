@@ -26,8 +26,19 @@ static QPTimerSlot gSlots[QPVolumeTimerKindCount];
 static NSTimer *gTick;
 static BOOL gRestored;
 
-/// 铃声"算静音"的阈值。轮询与恢复都读它，别在两处各写一个 0.02。
+/// 铃声"算静音"的容差。轮询与恢复都读它，别在两处各写一个 0.02。
 static const float QPMuteEpsilon = 0.02f;
+
+/// 铃声"算我们已经压到静音"的上限。
+///
+/// 🔴 这里必须问 `QPVolumeFloor`，**不能**写一个 0.02 之类的"接近 0"：
+///    iOS 的铃声音量按 16 档量化，最低一档是 1/16 = 0.0625，我们写 0 系统会夹到这一档。
+///    v0.0.85 就是拿 0.02 去判 ⇒ 真机上永远判 false ⇒
+///    「到点该恢复铃声」这一步被挡在门外，**铃声永久停在 6%**，而界面上什么都不显示。
+///    这就是"阈值必须和写入目标同源"的那条铁律：写下去的值和判定用的值各写一遍，必然对不上。
+static float QPMuteCeiling(void) {
+    return QPVolumeFloor(QPVolumeChannelRingtone) + QPMuteEpsilon;
+}
 
 #pragma mark - 小工具
 
@@ -90,7 +101,7 @@ static BOOL QPTimerLoadSlot(QPVolumeTimerKind k, QPTimerSlot *out) {
 static BOOL QPRingtoneStillMuted(void) {
     float cur = QPVolumeGet(QPVolumeChannelRingtone);
     if (cur < 0.0f) return NO;                 // 读不到就不动，宁可什么都不做
-    return (cur <= QPMuteEpsilon);
+    return (cur <= QPMuteCeiling());
 }
 
 static void QPTimerRestoreRingtone(QPVolumeTimerKind k, const char *why) {
@@ -100,7 +111,7 @@ static void QPTimerRestoreRingtone(QPVolumeTimerKind k, const char *why) {
         QPLog(@"[timer] %s：铃声已经不是静音了 ⇒ 不动（用户中途调过）", why);
         return;
     }
-    if (saved <= QPMuteEpsilon) return;        // 设定前本来就是静音，没什么可恢复
+    if (saved <= QPMuteCeiling()) return;      // 设定前本来就是最低档，没什么可恢复
     QPVolumeSet(QPVolumeChannelRingtone, saved);
     QPLog(@"[timer] %s ⇒ 铃声恢复 %.2f", why, saved);
 }
@@ -180,7 +191,7 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
             return NO;
         }
         gSlots[k].savedRingtone = cur;
-        if (cur > QPMuteEpsilon) QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
+        if (cur > QPMuteCeiling()) QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
     }
 
     gSlots[k].active = YES;
@@ -248,7 +259,7 @@ void QPVolumeTimerRestoreAll(void) {
             // 但保险起见再压一次（写一个已经是 0 的值是无害的，写一个不是 0 的才是真需要）。
             gSlots[QPVolumeTimerKindMuteRingtone] = slot;
             gSlots[QPVolumeTimerKindMuteRingtone].active = YES;
-            if (QPVolumeGet(QPVolumeChannelRingtone) > QPMuteEpsilon) {
+            if (QPVolumeGet(QPVolumeChannelRingtone) > QPMuteCeiling()) {
                 QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
             }
             resumed++;
