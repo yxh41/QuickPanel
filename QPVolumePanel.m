@@ -484,7 +484,8 @@ static BOOL QPVolDragging(UIControl *c) {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor clearColor];
 
-        NSArray<NSString *> *symbols = @[ @"speaker.wave.2.fill", @"bell.fill", @"alarm.fill" ];
+        // 第三条 0.0.98 起是屏幕亮度（sun.max.fill），不再是闹钟音量。
+        NSArray<NSString *> *symbols = @[ @"speaker.wave.2.fill", @"bell.fill", @"sun.max.fill" ];
         for (NSInteger i = 0; i < QPVolumeChannelCount; i++) {
             QPVolumeBar *bar = [[QPVolumeBar alloc] initWithSymbol:symbols[(NSUInteger)i]];
             bar.symbolName = symbols[(NSUInteger)i];

@@ -1,5 +1,6 @@
 #import "QPVolumeControl.h"
 #import "QPConfig.h"
+#import "QPBrightness.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>   // objc_msgSend 显式声明（私有类方法不能在编译期认名字）
@@ -14,7 +15,6 @@
 static NSString *QPCategoryFor(QPVolumeChannel c) {
     switch (c) {
         case QPVolumeChannelRingtone: return @"Ringtone";
-        case QPVolumeChannelAlarm:    return @"Alarm";
         default:                      return @"Audio/Video";
     }
 }
@@ -25,14 +25,13 @@ static NSInteger QPChannelForCategory(NSString *cat) {
     if (![cat isKindOfClass:[NSString class]]) return -1;
     if ([cat isEqualToString:@"Audio/Video"]) return QPVolumeChannelMedia;
     if ([cat isEqualToString:@"Ringtone"])    return QPVolumeChannelRingtone;
-    if ([cat isEqualToString:@"Alarm"])       return QPVolumeChannelAlarm;
     return -1;
 }
 
 NSString *QPVolumeChannelTitle(QPVolumeChannel c) {
     switch (c) {
         case QPVolumeChannelRingtone: return @"铃声";
-        case QPVolumeChannelAlarm:    return @"闹钟";
+        case QPVolumeChannelBrightness:    return @"亮度";
         default:                      return @"音量";
     }
 }
@@ -245,6 +244,9 @@ BOOL QPVolumeAvailable(void) {
 }
 
 float QPVolumeGet(QPVolumeChannel c) {
+    // 🔴 第三条是屏幕亮度，走独立路径，不碰音量层 —— 亮度读不到跟音量层可不可用无关。
+    if (c == QPVolumeChannelBrightness) return QPBrightnessGet();
+
     QPVolumeProbe();
     if (!gQPVol.getter || !gQPVol.getImp) return -1.0f;
 
@@ -286,6 +288,9 @@ float QPVolumeSnap(QPVolumeChannel c, float v) {
 }
 
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
+    // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
+    if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
+
     QPVolumeProbe();
     if (!gQPVol.setter || !gQPVol.setImp) return NO;
 
@@ -311,10 +316,10 @@ void QPVolumeLogOnce(void) {
     (void)QPVolumeAvailable();
     float m = QPVolumeGet(QPVolumeChannelMedia);
     float r = QPVolumeGet(QPVolumeChannelRingtone);
-    float a = QPVolumeGet(QPVolumeChannelAlarm);
+    float a = QPVolumeGet(QPVolumeChannelBrightness);
     // 打到三位小数 + 百分比（跟控制中心同一个口径）：`0.344` 这类读数一眼能看出
     // 不是 16 档整数倍，也方便直接对"面板 34% vs 控制中心 34%"。
-    QPLog(@"[volume] 读数 媒体=%.3f(%d%%) 铃声=%.3f(%d%%) 闹钟=%.3f(%d%%)（-1 = 没读到）",
+    QPLog(@"[volume] 读数 媒体=%.3f(%d%%) 铃声=%.3f(%d%%) 亮度=%.3f(%d%%)（-1 = 没读到）",
           m, (int)lroundf(m * 100.0f),
           r, (int)lroundf(r * 100.0f),
           a, (int)lroundf(a * 100.0f));

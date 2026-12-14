@@ -154,7 +154,7 @@ static void QPActraReadyCallback(CFNotificationCenterRef center, void *observer,
     //    挂到手势上的东西不能有这种漂移。
     [actions addObject:@{@"id": @"panel.volume",
                          @"title": @"音量面板 · 展开",
-                         @"description": @"音量 / 铃声 / 闹钟三条，卡片内展开",
+                         @"description": @"媒体 / 铃声 / 亮度三条，卡片内展开",
                          @"symbolName": @"slider.horizontal.3"}];
 
     NSArray<QPButton *> *buttons = [QPConfig shared].buttons;

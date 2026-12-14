@@ -89,7 +89,7 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"url"])        return @"打开 URL（值 = 链接）";
     if ([aid isEqualToString:@"shortcut"])   return @"运行快捷指令（值 = 指令名）";
     if ([aid isEqualToString:@"menu"])       return @"子菜单（子项在 config.plist 的 items 里写）";
-    if ([aid isEqualToString:@"volume"])     return @"音量面板（音量/铃声/闹钟，卡片内展开）";
+    if ([aid isEqualToString:@"volume"])     return @"音量面板（媒体/铃声/亮度，卡片内展开）";
     if ([aid isEqualToString:@"lock"])       return @"锁屏";
     if ([aid isEqualToString:@"flashlight"]) return @"手电筒";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
