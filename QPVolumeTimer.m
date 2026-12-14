@@ -118,6 +118,28 @@ static BOOL QPRingtoneStillMuted(void) {
     return YES;
 }
 
+/// 把铃声压到我们认的最低档，并**回读确认**。
+///
+/// 两处共用：①设定定时的那一刻 ②respring 接回「还没到点」的静音。
+/// 🔴 不验就等于「界面说已设定、铃声其实没降」；而且到点那一刻
+///    `QPRingtoneStillMuted()` 会看到 cur > 下限，于是打一句
+///    「判为用户中途调过」—— **把我们自己的失败归因给用户**。
+/// 返回 YES = 现在确实处于「我们压下去的静音」（本来就在最低档也算）。
+static BOOL QPTimerForceMute(NSString *why) {
+    float before = QPVolumeGet(QPVolumeChannelRingtone);
+    if (before >= 0.0f && before <= QPMuteCeiling()) {
+        // 留痕：不然"设定成功但没看到压静音那行"又会被当成「这刀没走到」。
+        QPLog(@"[timer] %@：铃声已在最低档（%.3f ≤ %.3f）⇒ 不用压", why, before, QPMuteCeiling());
+        return YES;
+    }
+    BOOL sent = QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
+    float after = QPVolumeGet(QPVolumeChannelRingtone);
+    BOOL ok = sent && after >= 0.0f && after <= QPMuteCeiling();
+    QPLog(@"[timer] %@：压到最低 请求 0.000 | 发出%@ | 回读 %.3f ⇒ %@",
+          why, sent ? @"了" : @"失败", after, ok ? @"已静音" : @"**没静音**");
+    return ok;
+}
+
 /// 恢复的结果。**三态**：不能只用 BOOL —— 「本来就没事」和「写不进去」的后续动作完全不同。
 typedef NS_ENUM(NSInteger, QPRestoreResult) {
     /// 恢复了 / 本来就没什么可恢复 / 被判为用户中途调过 ⇒ 记录可以清掉。
@@ -131,15 +153,19 @@ typedef NS_ENUM(NSInteger, QPRestoreResult) {
 /// 🔴 上一版这里全是静默早退 + 不看 `QPVolumeSet` 的返回值，还有一句
 ///    「`QPVolumeSet(...)` 之后直接打『铃声恢复 %.2f』」—— 那是**日志在替系统许诺**：
 ///    写没写进去根本没验过，用户看到"没恢复"时日志却写着"已恢复"。
-static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, const char *why) {
+/// 🔴 `why` 必须是 `NSString *` 而不是 `const char *`：`%@` 走对象，编码不会错；
+///    用 `%s` 时 `stringWithFormat:` 按**默认 C 字符串编码**（iOS 实际落到 MacRoman）
+///    解释那段 UTF-8 字节，真机日志里就是 `铃音到期` 打成 `ÈùôÈü≥Âà∞Êúü`
+///    （0.0.90 真机日志实证）—— 证据当场变成乱码，等于没留。
+static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, NSString *why) {
     float saved = gSlots[k].savedRingtone;
     if (saved < 0.0f) {
-        QPLog(@"[timer] %s：没有铃声原值 ⇒ 无从恢复（记录清掉）", why);
+        QPLog(@"[timer] %@：没有铃声原值 ⇒ 无从恢复（记录清掉）", why);
         return QPRestoreSettled;
     }
     if (!QPRingtoneStillMuted()) return QPRestoreSettled;
     if (saved <= QPMuteCeiling()) {
-        QPLog(@"[timer] %s：原值 %.3f 本来就在最低档 ⇒ 不用动", why, saved);
+        QPLog(@"[timer] %@：原值 %.3f 本来就在最低档 ⇒ 不用动", why, saved);
         return QPRestoreSettled;
     }
 
@@ -149,7 +175,7 @@ static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, const char *w
     // 写出去 ≠ 系统照做：立刻回读。回读不符就是真没恢复，跟上面那个静默 return 一样要重试。
     float after = QPVolumeGet(QPVolumeChannelRingtone);
     BOOL ok = sent && after >= 0.0f && fabsf(after - saved) <= 0.02f;
-    QPLog(@"[timer] %s ⇒ 请求 %.3f | 发出%@ | 回读 %.3f ⇒ %@",
+    QPLog(@"[timer] %@ ⇒ 请求 %.3f | 发出%@ | 回读 %.3f ⇒ %@",
           why, saved, sent ? @"了" : @"失败", after, ok ? @"已恢复" : @"**没恢复**");
     if (ok) { gMuteRestoreTries = 0; return QPRestoreSettled; }
     return QPRestoreRetry;
@@ -158,20 +184,20 @@ static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, const char *w
 /// 恢复没成功：把 deadline 推到 10 秒后、保持 active，让心跳再来一次。
 /// 🔴 **不动 `setMinutes` / `savedRingtone`**，而且盘上记录照旧保留 ——
 ///    丢原值等于把用户铃声永久压在最低档，那是最不能接受的结果。
-static void QPTimerScheduleRetry(const char *why) {
+static void QPTimerScheduleRetry(NSString *why) {
     QPVolumeTimerKind k = QPVolumeTimerKindMuteRingtone;
     if (gMuteRestoreTries >= QPRetryMax) {
         // 放弃重试，但**不写盘**：盘上那条记录留着，下次启动 `QPVolumeTimerRestoreAll`
         // 还会走「迟到也要恢复」那条路。内存里先停掉，免得心跳空转。
         gSlots[k].active = NO;
-        QPLog(@"[timer] %s：重试 %d 次都失败 ⇒ 停止重试。铃声仍在最低档，"
+        QPLog(@"[timer] %@：重试 %d 次都失败 ⇒ 停止重试。铃声仍在最低档，"
               @"请手动调高（盘上记录已保留，下次启动会再试）", why, gMuteRestoreTries);
         return;
     }
     gMuteRestoreTries++;
     gSlots[k].active = YES;
     gSlots[k].deadline = QPTimerNow() + QPRetryDelay;
-    QPLog(@"[timer] %s：%.0f 秒后再试（第 %d/%d 次）", why, QPRetryDelay, gMuteRestoreTries, QPRetryMax);
+    QPLog(@"[timer] %@：%.0f 秒后再试（第 %d/%d 次）", why, QPRetryDelay, gMuteRestoreTries, QPRetryMax);
 }
 
 static void QPTimerFire(QPVolumeTimerKind k) {
@@ -181,9 +207,9 @@ static void QPTimerFire(QPVolumeTimerKind k) {
           QPVolumeTimerTitle(k), QPTimerNow() - gSlots[k].deadline);
 
     if (k == QPVolumeTimerKindMuteRingtone) {
-        QPRestoreResult r = QPTimerRestoreRingtone(k, "静音到期");
+        QPRestoreResult r = QPTimerRestoreRingtone(k, @"静音到期");
         if (r == QPRestoreRetry) {
-            QPTimerScheduleRetry("静音到期");
+            QPTimerScheduleRetry(@"静音到期");
             QPTimerSave();          // 重试状态也要落盘，进程被杀后还能接回来
             return;                 // active 仍为 YES ⇒ 心跳会再来
         }
@@ -262,7 +288,11 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
             return NO;
         }
         gSlots[k].savedRingtone = cur;
-        if (cur > QPMuteCeiling()) QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
+        if (!QPTimerForceMute(@"静音铃声设定")) {
+            gSlots[k].savedRingtone = -1.0f;   // 没压下去 ⇒ 这条记录不成立
+            QPLog(@"[timer] 静音铃声：没能把铃声压下去 ⇒ 拒绝设定（否则到点无从恢复）");
+            return NO;
+        }
     }
 
     gSlots[k].active = YES;
@@ -287,12 +317,12 @@ void QPVolumeTimerCancel(QPVolumeTimerKind k) {
     if (k == QPVolumeTimerKindMuteRingtone) {
         // 取消**不等于**放弃恢复：铃声是被我们压到 0 的，用户按取消是想"不要这个定时"，
         // 不是想"让铃声永远静音" ⇒ 该恢复的还是要恢复（但只在它确实还是静音时才动）。
-        QPRestoreResult r = QPTimerRestoreRingtone(k, "取消静音定时");
+        QPRestoreResult r = QPTimerRestoreRingtone(k, @"取消静音定时");
         if (r == QPRestoreRetry) {
             // 取消时恢复也失败 ⇒ 绝不能就这样把原值丢掉（那就是永久静音）。
             // 安排一次重试；`setMinutes` 保持原值，所以面板上这条还会显示着 ——
             // 那是**诚实的**：铃声确实还没回来。
-            QPTimerScheduleRetry("取消静音定时");
+            QPTimerScheduleRetry(@"取消静音定时");
             QPTimerSave();
             return;
         }
@@ -338,9 +368,8 @@ void QPVolumeTimerRestoreAll(void) {
             // 但保险起见再压一次（写一个已经是 0 的值是无害的，写一个不是 0 的才是真需要）。
             gSlots[QPVolumeTimerKindMuteRingtone] = slot;
             gSlots[QPVolumeTimerKindMuteRingtone].active = YES;
-            if (QPVolumeGet(QPVolumeChannelRingtone) > QPMuteCeiling()) {
-                QPVolumeSet(QPVolumeChannelRingtone, 0.0f);
-            }
+            // 未到点就接回来 ⇒ 铃声得继续压着（也回读确认，免得"接回来了但其实没静音"）。
+            QPTimerForceMute(@"接回未到点的静音");
             resumed++;
             QPLog(@"[timer] 接回「静音铃声」：还剩 %.0f 分钟", (slot.deadline - now) / 60.0);
         } else {
@@ -348,10 +377,10 @@ void QPVolumeTimerRestoreAll(void) {
             //    这跟锁屏相反（下面说明），所以两条路的过期处理必须分开写。
             gSlots[QPVolumeTimerKindMuteRingtone] = slot;
             QPRestoreResult r = QPTimerRestoreRingtone(QPVolumeTimerKindMuteRingtone,
-                                                       "重启前就到期的静音");
+                                                       @"重启前就到期的静音");
             if (r == QPRestoreRetry) {
                 // 音量层就绪了但写不进去 ⇒ 也得留着重试，别把原值扔了。
-                QPTimerScheduleRetry("重启前就到期的静音");
+                QPTimerScheduleRetry(@"重启前就到期的静音");
                 resumed++;
             } else {
                 gSlots[QPVolumeTimerKindMuteRingtone].savedRingtone = -1.0f;
