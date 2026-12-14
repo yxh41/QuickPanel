@@ -2,6 +2,7 @@
 #import "QPConfig.h"
 
 #import <objc/runtime.h>
+#import <objc/message.h>   // objc_msgSend 显式声明（私有类方法不能在编译期认名字）
 #import <UIKit/UIKit.h>
 #import <string.h>
 
