@@ -727,3 +727,53 @@ void QPVolumeUnobserve(id<NSObject> token) {
     if (!token) return;
     [[NSNotificationCenter defaultCenter] removeObserver:token];
 }
+
+#pragma mark - 铃声条到底 = 真静音（0.1.05，对齐 Ring 的 muteWithSlider）
+
+/// 🔴 现场（0.1.04 侦察）：用户对比的「控制中心铃声」是 Ring（`com.yan.ring`）加的条。
+///    Ring 跟我们用**同一对** API（`setVolumeTo:forCategory:` / `getVolume:forCategory:`），
+///    但它的 `Root.plist` 里 `muteWithSlider` 默认 **True**：
+///    滑块到 0% ⇒ `setRingerMuted:YES`（`SBRingerControl`），手机真的不响。
+///    我们的条拖到底只是写到系统下限 0.0625 ⇒ **铃声还以 6% 响**。
+///    ⇒ 「数字一样、后果不一样」，这才是"还是不一致"的实质。
+///
+/// 🔴 `sSliderMuted` 只记「这次静音是我们开的」：
+///    开之前用户本来就静音（侧边拨片 / 别的插件）⇒ 不接管，离开底部也不替他关。
+///    少了这条判断，拖一下滑块就会把用户自己的静音拨片状态改掉 —— 那是别人的开关。
+static BOOL sQPRingtoneSliderMuted = NO;
+
+int QPRingtoneSliderMuteSync(BOOL atBottom) {
+    if (!QPSilentModeAvailable()) return -1;      // 没有 setRingerMuted: 这把刀
+
+    if (atBottom) {
+        if (sQPRingtoneSliderMuted) return 1;     // 已经是我们开的：幂等，别反复一次 IPC
+        int cur = QPSilentModeGet();
+        if (cur == 1) {
+            // 用户本来就静音：保持我们的"不接管"标记，离开底部时不能关它。
+            QPLog(@"[volume] 铃声条到底：原本已静音 ⇒ 不接管（离开底部也不会替你关）");
+            return 1;
+        }
+        int r = QPSilentModeApply(YES);
+        // 🔴 0 = 发出去了但回读没验到，按「可能已生效」处理（跟 0.0.89 的三态纪律一致）：
+        //    不接管它会导致这次静音永远没人关；接管了最坏是多重一次关静音，代价小得多。
+        if (r == 1 || r == 0) {
+            sQPRingtoneSliderMuted = YES;
+            QPLog(@"[volume] 铃声条到底 ⇒ 真静音（Ring 的 muteWithSlider 语义）| %@",
+                  r == 1 ? @"回读已生效" : @"回读没验到，按已生效接管");
+            return 1;
+        }
+        QPLog(@"[volume] 铃声条到底 ⇒ 静音失败（见上一行 [silent]），音量仍停在系统下限");
+        return -1;
+    }
+
+    if (!sQPRingtoneSliderMuted) return 0;        // 不是我们开的，一律不碰
+    int r = QPSilentModeApply(NO);
+    if (r == 1 || r == 0) {
+        sQPRingtoneSliderMuted = NO;
+        QPLog(@"[volume] 铃声条离开底部 ⇒ 复原响铃（那是我们开的）| %@",
+              r == 1 ? @"回读已复原" : @"回读没验到，按已复原处理");
+        return 0;
+    }
+    QPLog(@"[volume] 铃声条离开底部 ⇒ 复原失败（见上一行 [silent]），下次拖动再试");
+    return -1;
+}

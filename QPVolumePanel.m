@@ -658,6 +658,13 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
     //   铃声显示 0 ⇒ 原始 1/16：直接写系统下限，不再写 0 被弹回 6%。
     float rawTarget = QPVolumeSnap(c, QPVolumeTargetValue(c, bar.value));
 
+    // 🔴 0.1.05：铃声条跨越「底部」这条线的那一刻同步真静音（对齐 Ring 的 muteWithSlider）。
+    //    必须排在下面节流 `return` **之前**：
+    //    ① 拖到底若等松手才静音，用户在底部的这段时间铃声是真响的；
+    //    ② 从底部往上拖时若静音没及时关，手会明显感到"音量拖不起来"。
+    //    函数内部只在状态真的翻转时才发 IPC，拖动手感不受影响。
+    if (c == QPVolumeChannelRingtone) QPRingtoneSliderMuteSync(bar.value <= 0.001f);
+
     CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
     if (now - _lastWrite[c] < QPVolWriteInterval) return;   // 节流：只让 UI 跟手，不写系统
     _lastWrite[c] = now;
@@ -671,6 +678,10 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
     float rawTarget = QPVolumeSnap(c, QPVolumeTargetValue(c, bar.value));
     QPVolumeSet(c, rawTarget);
     _lastWrite[c] = 0;   // 复位：下次按下第一下就能立刻写
+
+    // 🔴 0.1.05：松手再对齐一次静音。拖动路径上已经同步过，这里是兜底 ——
+    //    节流把某次 ValueChanged 吃掉时，跨界那一下可能没走 `barChanged:`。
+    if (c == QPVolumeChannelRingtone) QPRingtoneSliderMuteSync(bar.value <= 0.001f);
 
     float real = QPVolumeGet(c);
     if (real < 0.0f) return;                 // 读不到就不动，别把用户的拖动抹掉

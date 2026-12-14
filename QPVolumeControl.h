@@ -96,4 +96,19 @@ int QPSilentModeGet(void);
 ///    后者必须走兜底，否则功能等于没做。
 int QPSilentModeApply(BOOL on);
 
+/// 铃声条跨越「底部 / 离开底部」那一刻同步真静音，对应 Ring 的 `muteWithSlider` 语义。
+///
+/// 🔴 为什么需要它：`AVSystemController setVolumeTo:forCategory:@"Ringtone"` 对铃声有
+///    系统硬下限 1/16（0.1.02 真机：写 0 回读 0.062）。所以面板把条拖到底时，
+///    铃声其实还以 **6%** 的音量在响 —— 而用户对比的 Ring（`com.yan.ring`）在
+///    `muteWithSlider`（默认开）下拖到 0% 会直接 `setRingerMuted:YES`，手机真不响。
+///    两边「到底」的**后果**不同，才是"看着一样、听着不一样"的根因。
+///
+/// `atBottom` = 条的显示值是否为 0（CC 口径下 = 系统下限那一档）。
+/// 返回 **1 已静音 / 0 未静音（含"本来就不是我们开的"） / -1 没有这把刀**。
+///
+/// 🔴 只接管**我们自己开的**静音：开之前若用户已经是静音（拨片/别的插件），
+///    记下"不归我们管"，离开底部时**绝不**替他关 —— 否则拖一下滑块就把人家的静音拨片拨回来了。
+int QPRingtoneSliderMuteSync(BOOL atBottom);
+
 NS_ASSUME_NONNULL_END
