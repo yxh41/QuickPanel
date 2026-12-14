@@ -614,6 +614,12 @@ static BOOL QPVolDragging(UIControl *c) {
         }
     }
     [self refreshMiniRows];
+
+    // 🔴 0.1.04 只读诊断：面板打开这一刻，把「我们读到的值 / 换成显示百分比 /
+    //   控制中心缓存的 effectiveVolume / 此刻的活动通道」打成一行。
+    //   用户拿它跟控制中心条上的数字逐位对，就能定位"不一致"到底差在哪一号量上，
+    //   而不是继续在映射曲线上试。不写系统。
+    QPVolumeLogSnapshot(@"面板打开");
 }
 
 - (void)refreshMiniRows {

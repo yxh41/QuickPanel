@@ -6,6 +6,7 @@
 #import <objc/message.h>   // objc_msgSend 显式声明（私有类方法不能在编译期认名字）
 #import <dlfcn.h>
 #import <math.h>
+#import <string.h>         // strcmp：ivar 类型编码必须是 `f` 才读（0.1.04）
 
 #pragma mark - 系统音量广播（读写都要用）
 
@@ -356,6 +357,118 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     return YES;
 }
 
+#pragma mark - 控制中心口径对照（0.1.04 只读诊断）
+
+/// 🔴 症状：面板铃声跟控制中心"还是不一致"（0.1.03 已经把系统 1/16 映射成显示 0%）。
+///   用户直接问到点子上：「是不是快捷面板用的方法跟控制中心的方法不是同一种」。
+///   反汇编给的答案：**是不同的一条路**。
+///
+///   - 我们：`[AVSystemController setVolumeTo:forCategory:]` 写、
+///           `[AVSystemController getVolume:forCategory:]` 读（按 category 同步问系统）；
+///   - 控制中心 / 音量 HUD：`-[SBVolumeControl setActiveCategoryVolume:]`
+///           与 `-[SBVolumeControl _effectiveVolume]`（后者是**缓存**，值来自
+///           `AVSystemController_EffectiveVolumeDidChangeNotification`，
+///           `_effectiveVolumeChanged:` 里的原话就是 "Caching newEffectiveVolume: %f"）。
+///
+///   ⇒ 两侧的基准值和刷新时机都不同，靠调映射曲线永远抹不平。
+///
+/// 🔴 但**不能直接把面板的读改走 `_effectiveVolume`**：它只反映**当前活动通道**
+///   （`elasticValueViewControllerCurrentValue:` 原样返回它）。面板上铃声条常驻，
+///   而活动通道在放音乐时是媒体 ⇒ 拿它当铃声读数会读到媒体音量，比现在更错。
+///   所以这一段只读、只打印：先让真机把两边的数摆在一行里，再决定改哪一头。
+static BOOL QPVolCachedEffectiveVolume(float *out) {
+    if (out) *out = -1.0f;
+    Class sbCls = objc_getClass("SpringBoard");
+    if (!sbCls || ![sbCls respondsToSelector:NSSelectorFromString(@"sharedApplication")]) return NO;
+    id sb = ((id (*)(id, SEL))objc_msgSend)((id)sbCls, NSSelectorFromString(@"sharedApplication"));
+    SEL vcSel = NSSelectorFromString(@"volumeControl");
+    if (!sb || ![sb respondsToSelector:vcSel]) return NO;
+    id vc = ((id (*)(id, SEL))objc_msgSend)(sb, vcSel);
+    if (!vc) return NO;
+
+    SEL effSel = NSSelectorFromString(@"_effectiveVolume");
+    Method m = class_getInstanceMethod(object_getClass(vc), effSel);
+    if (m) {
+        NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
+        IMP imp = method_getImplementation(m);
+        if ([sig isEqualToString:@"f@:"]) {
+            if (out) *out = ((float (*)(id, SEL))imp)(vc, effSel);
+            return YES;
+        }
+        if ([sig isEqualToString:@"d@:"]) {
+            if (out) *out = (float)((double (*)(id, SEL))imp)(vc, effSel);
+            return YES;
+        }
+    }
+    // 退路：直接读同名 ivar。🔴 只在类型编码真的是 `f` 时读 ——
+    //    宽度对不上就是越界读到别的字段，打出来的数看着像音量其实不是。
+    Ivar iv = class_getInstanceVariable(object_getClass(vc), "_effectiveVolume");
+    const char *enc = iv ? ivar_getTypeEncoding(iv) : NULL;
+    if (enc && strcmp(enc, "f") == 0) {
+        if (out) *out = *(float *)((char *)(__bridge void *)vc + ivar_getOffset(iv));
+        return YES;
+    }
+    return NO;
+}
+
+/// `-[AVSystemController getActiveCategoryVolume:andName:]`：顺手把"现在活动的是哪条通道"
+/// 也读出来 —— 不然日志里出现 media/ringtone 两个值，看不出控制中心此刻显示的是哪条。
+static BOOL QPVolActiveCategory(float *outVal, NSString * __unsafe_unretained *outName) {
+    if (outVal) *outVal = -1.0f;
+    if (outName) *outName = nil;
+    id sc = QPVolSystemController();
+    if (!sc) return NO;
+    SEL sel = NSSelectorFromString(@"getActiveCategoryVolume:andName:");
+    Method m = class_getInstanceMethod(object_getClass(sc), sel);
+    if (!m) return NO;
+    NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
+    // 出参是 `float *` + `id *`（名字）。形状不对就不调 —— 猜错参数就是 SIGSEGV。
+    if (![sig isEqualToString:@"B@:^f^@"] && ![sig isEqualToString:@"v@:^f^@"]) return NO;
+
+    float tmp = -1.0f;
+    void *namePtr = NULL;
+    ((BOOL (*)(id, SEL, float *, void **))method_getImplementation(m))(sc, sel, &tmp, &namePtr);
+    if (outVal) *outVal = tmp;
+    if (outName) *outName = namePtr ? (__bridge NSString *)namePtr : nil;
+    return YES;
+}
+
+void QPVolumeLogSnapshot(NSString *why) {
+    static int snapCount = 0;
+    if (snapCount >= 30) return;      // 限流：日志窗口只留得下几十行，别把它刷掉
+    snapCount++;
+
+    if (!QPVolumeAvailable()) {
+        QPLog(@"[volume] 口径对照 (%@) ⇒ 音量层不可用，无可比", why);
+        return;
+    }
+
+    float ring  = QPVolumeGet(QPVolumeChannelRingtone);
+    float media = QPVolumeGet(QPVolumeChannelMedia);
+
+    float actVal = -1.0f;
+    __unsafe_unretained NSString *actName = nil;
+    BOOL haveAct = QPVolActiveCategory(&actVal, &actName);
+
+    float eff = -1.0f;
+    BOOL haveEff = QPVolCachedEffectiveVolume(&eff);
+
+    // 三条都在一行里：左边是我们（按 category 问系统），右边是控制中心（缓存 + 活动通道）。
+    // 用户看到的百分比就是 `→显示N%%` 那一段 —— 它跟控制中心条上的数字必须逐位相同。
+    NSString *ringTxt = (ring < 0.0f) ? @"(没读到)"
+        : [NSString stringWithFormat:@"%.3f→显示%d%%", ring,
+           (int)lroundf(QPVolumeDisplayValue(QPVolumeChannelRingtone, ring) * 100.0f)];
+    NSString *mediaTxt = (media < 0.0f) ? @"(没读到)"
+        : [NSString stringWithFormat:@"%.3f→显示%d%%", media,
+           (int)lroundf(QPVolumeDisplayValue(QPVolumeChannelMedia, media) * 100.0f)];
+
+    QPLog(@"[volume] 口径对照 (%@) 铃声 %@ | 媒体 %@ | 活动通道=%@ | CC缓存 _effectiveVolume=%@",
+          why,
+          ringTxt, mediaTxt,
+          haveAct ? [NSString stringWithFormat:@"%@(%.3f)", actName ?: @"(nil)", actVal] : @"(无这把刀)",
+          haveEff ? [NSString stringWithFormat:@"%.3f", eff] : @"(无这把刀)");
+}
+
 void QPVolumeLogOnce(void) {
     // 「每进程一次」用文件级 static 会随 dylib 重载归零，这里用关联标记更省事；
     // 不过 SpringBoard 里 dylib 只加载一次，static 就够，也更好读。
@@ -595,6 +708,14 @@ id<NSObject> QPVolumeObserve(void (^block)(QPVolumeChannel c, float v)) {
                   cat ?: @"(nil)", val.floatValue, (int)lroundf(val.floatValue * 100.0f),
                   (long)QPChannelForCategory(cat));
         }
+
+        // 🔴 0.1.04：外部（控制中心 / 音量键 / 别的 App）动过音量之后，立刻把
+        //    「我们按 category 问到的值」和「控制中心缓存的 effectiveVolume」摆在一起打一行。
+        //    这是唯一能定量回答"面板跟控制中心差的到底是哪一号量"的东西 ——
+        //    用户把控制中心拖到 0%，看这一行就知道系统里 Ringtone 原始值是 0 还是 0.062。
+        //    只读，不改行为。
+        QPVolumeLogSnapshot([NSString stringWithFormat:@"外部广播 %@=%.3f",
+                             cat ?: @"(nil)", val.floatValue]);
 
         NSInteger ch = QPChannelForCategory(cat);
         if (ch < 0) return;      // 认不出的通道一律不管：**不**猜成媒体

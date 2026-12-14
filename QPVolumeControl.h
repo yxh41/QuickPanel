@@ -54,6 +54,16 @@ float QPVolumeTargetValue(QPVolumeChannel c, float display);
 /// 本进程能不能读写系统音量。第一次调用会做一次探测并缓存结论。
 BOOL QPVolumeAvailable(void);
 
+/// 打一行「口径对照」：我们按 category 问出来的原始值 / 换成显示百分比 /
+/// 控制中心自己缓存的 `_effectiveVolume` / 此刻的**活动通道**名。
+///
+/// 🔴 只读诊断，不写系统、不改任何行为（0.1.04）。
+///    存在理由：控制中心那条滑块读的不是 `getVolume:forCategory:`，而是
+///    `SBVolumeControl` 缓存的 `_effectiveVolume`（来自 EffectiveVolume 通知）；
+///    两边到底差多少**必须靠一次真机读数定案**，不能继续调映射曲线。
+///    限流：每进程前 30 次（外部广播会反复触发它）。
+void QPVolumeLogSnapshot(NSString *why);
+
 /// 把「选中了哪把刀」+ 三个通道的读数各打一行日志（**每进程一次**）。
 ///
 /// 🔴 这里必须打日志，而且只打一次：`AVSystemController` 是私有类，
