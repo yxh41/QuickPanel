@@ -295,23 +295,32 @@ float QPVolumeSnap(QPVolumeChannel c, float v) {
     return MAX(QPVolumeFloor(c), MIN(1.0f, v));
 }
 
-/// 🔴 0.1.03：铃声的"系统原始值"与"控制中心显示值"是两套口径。
+/// 🔴 0.1.03：铃声的"系统原始值"与"显示值"是两套口径。
 ///   系统硬下限 1/16 = 0.0625（0.1.02 真机写 0 回读 0.062 实锤），
-///   控制中心把这一档铺到条底（视觉 0%），不是画成 6%。
-///   所以面板要跟 CC 一致，必须做线性映射；不能只把 raw 直接塞进 bar.value。
+///   条底那一档对应它，不是画成 6%。
 static const float kQPRingtoneNativeFloor = 0.0625f;
 
+/// 🔴 0.1.06：**只折叠下限那一档，其余原样**。
+///   0.1.03 做的是把 `[1/16, 1]` 线性拉伸到 `[0, 1]`：
+///     原始 0.500 → 显示 47%、0.250 → 显示 20% —— **中间段全程偏低**（最多 6.25%）。
+///   用户实测原话：「除了 100% 跟 0% 一致，其他数值基本都不一致」——
+///   这正是"全段拉伸"的指纹：两端不动点、中间处处偏。
+///   现场对照对象 Ring（com.yan.ring）反汇编里**没有任何 1/16 映射常量**，
+///   它就是 `位置 = 原始值` 线性；所以正确口径是"下限档 ⇒ 0，其余等于原值"。
 float QPVolumeDisplayValue(QPVolumeChannel c, float raw) {
-    if (c != QPVolumeChannelRingtone || raw < 0.0f) return raw;
-    float d = (raw - kQPRingtoneNativeFloor) / (1.0f - kQPRingtoneNativeFloor);
-    return MAX(0.0f, MIN(1.0f, d));
+    if (c != QPVolumeChannelRingtone) return raw;
+    if (raw < 0.0f) return raw;                 // -1 = 没读到，原样透出（不折成 0）
+    if (raw <= kQPRingtoneNativeFloor + 1e-4f) return 0.0f;
+    return raw;
 }
 
 float QPVolumeTargetValue(QPVolumeChannel c, float display) {
     float d = MAX(0.0f, MIN(1.0f, display));
     if (c != QPVolumeChannelRingtone) return d;
-    // 显示 0 直接写系统下限，不再写 0 让它回弹到 6%。
-    return kQPRingtoneNativeFloor + d * (1.0f - kQPRingtoneNativeFloor);
+    // 逆变换：下限档（含显示 0）⇒ 写系统下限，别写 0 让它弹回 6%；
+    // 其余**原样**写 —— 不再做拉伸的逆运算。
+    if (d <= kQPRingtoneNativeFloor + 1e-4f) return kQPRingtoneNativeFloor;
+    return d;
 }
 
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
