@@ -7,6 +7,14 @@
 #import <dlfcn.h>
 #import <math.h>
 
+#pragma mark - 系统音量广播（读写都要用）
+
+static NSString *const kQPSysVolumeChanged = @"AVSystemController_SystemVolumeDidChangeNotification";
+static NSString *const kQPSysVolumeValueKey = @"AVSystemController_AudioVolumeNotificationParameter";
+static NSString *const kQPSysVolumeCategoryKey = @"AVSystemController_AudioCategoryNotificationParameter";
+// 我们自己补发的广播带这个标记，观察者见到就跳过 —— 避免自写自收的回声。
+static NSString *const kQPSysOurOwnPost = @"QP.SelfPostedVolumeChange";
+
 #pragma mark - 通道 → 系统 category
 
 /// 面板上三条滑块对应系统的三个 volume category。
@@ -301,8 +309,21 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     //    发出去的值必须**就是系统会存的那个值**，否则"写 0 读回 0.06"这类落差
     //    最后全变成界面上的跳变。
     float vv = QPVolumeSnap(c, v);
+    NSString *cat = QPCategoryFor(c);
     QPSetFn fn = (QPSetFn)gQPVol.setImp;
-    fn(sc, gQPVol.setter, vv, QPCategoryFor(c));
+    fn(sc, gQPVol.setter, vv, cat);
+
+    // 🔴 0.1.01：程序写音量时系统**不发** SystemVolumeDidChange 广播（0.0.91 就发现，
+    //    当时靠 0.5s 轮询兜住面板）。控制中心监听这条广播 ⇒ 我们在面板改铃声后，
+    //    控制中心收不到通知、条不刷新。写后补发一条，带标记键让自己观察者跳过（防回声）。
+    //    广播里的值用**回读真值**而不是写入值：写 0 被夹到 1/16 时，控制中心该显示真值。
+    float real = QPVolumeGet(c);
+    float shown = (real >= 0.0f) ? real : vv;
+    [[NSNotificationCenter defaultCenter] postNotificationName:kQPSysVolumeChanged
+        object:nil
+        userInfo:@{ kQPSysVolumeValueKey: @(shown),
+                    kQPSysVolumeCategoryKey: cat,
+                    kQPSysOurOwnPost: @YES }];
     return YES;
 }
 
@@ -521,10 +542,6 @@ int QPSilentModeApply(BOOL on) {
 
 #pragma mark - 外部变化
 
-static NSString *const kQPSysVolumeChanged = @"AVSystemController_SystemVolumeDidChangeNotification";
-static NSString *const kQPSysVolumeValueKey = @"AVSystemController_AudioVolumeNotificationParameter";
-static NSString *const kQPSysVolumeCategoryKey = @"AVSystemController_AudioCategoryNotificationParameter";
-
 id<NSObject> QPVolumeObserve(void (^block)(QPVolumeChannel c, float v)) {
     if (!block) return nil;
     (void)QPVolumeProbe();
@@ -533,9 +550,23 @@ id<NSObject> QPVolumeObserve(void (^block)(QPVolumeChannel c, float v)) {
                                                               queue:[NSOperationQueue mainQueue]
                                                          usingBlock:^(NSNotification *note) {
         NSDictionary *ui = note.userInfo;
+        // 自己补发的广播：跳过回调，避免"写了又把自己条设一遍"的回声。
+        if ([ui[kQPSysOurOwnPost] boolValue]) return;
         NSNumber *val = ui[kQPSysVolumeValueKey];
         NSString *cat = ui[kQPSysVolumeCategoryKey];
         if (![val isKindOfClass:[NSNumber class]]) return;
+
+        // 🔴 只读诊断：系统在**控制中心/音量键**改音量时也会发这条广播。
+        //    打一行 category+值（限流：每进程前 20 条），就能回答
+        //    "控制中心那条铃声读的是哪个 category、什么口径" —— 单向同步的病因靠它定。
+        static int sysLogCount = 0;
+        if (sysLogCount < 20) {
+            sysLogCount++;
+            QPLog(@"[volume] 系统广播 category=%@ 值=%.3f(%d%%) ⇒ 通道%ld",
+                  cat ?: @"(nil)", val.floatValue, (int)lroundf(val.floatValue * 100.0f),
+                  (long)QPChannelForCategory(cat));
+        }
+
         NSInteger ch = QPChannelForCategory(cat);
         if (ch < 0) return;      // 认不出的通道一律不管：**不**猜成媒体
         block((QPVolumeChannel)ch, MAX(0.0f, MIN(1.0f, val.floatValue)));
