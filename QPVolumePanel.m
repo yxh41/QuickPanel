@@ -478,6 +478,7 @@ static BOOL QPVolDragging(UIControl *c) {
     id<NSObject> _observer;
     NSTimer *_uiTimer;              // 只在面板显示期间跑：倒计时和"该不该还能拖"都靠它
     BOOL _available;
+    CFTimeInterval _lastWrite[QPVolumeChannelCount];  // 每条上次写系统的时刻（拖动节流用）
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -635,19 +636,31 @@ static BOOL QPVolDragging(UIControl *c) {
     }
 }
 
+/// 拖动写系统的最小间隔（秒）。`handlePan:` 的 Changed 一秒来几十次，
+/// 每次都 `QPVolumeSet` = 几十次同步 IPC 到 mediaserverd ⇒ 用户感到"拖着卡"。
+/// 80ms 相当于每秒最多 12 次，UI 仍每帧跟手（value 在 handlePan 里已更新），
+/// 只是把"写系统"降频。最后那一下由 `barSettled:` 无条件补写，不会丢最终值。
+static const CFTimeInterval QPVolWriteInterval = 0.08;
+
 - (void)barChanged:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
-    // 🔴 拖动过程中就吸附到系统档位网格（16 档），而不是等松手才回读校正：
-    //    只夹写入的话，手指在 53% 时界面写 53%、系统存 50%，松手回读再改成 50% ——
-    //    用户看到数字跳一档，拿它跟设置里的滑块一比就是"百分比对不上"。
-    //    吸附之后，显示的值从按下那一刻起就是系统真会给的值。
+    // 系统音量是连续值（0.0.97 实锤），这里只夹下限/上界，不吸附网格 ——
+    // 显示的就是系统会给的真值，跟控制中心同口径。
     float snapped = QPVolumeSnap(c, bar.value);
     if (fabsf(bar.value - snapped) > 0.001f) bar.value = snapped;
+
+    CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    if (now - _lastWrite[c] < QPVolWriteInterval) return;   // 节流：只让 UI 跟手，不写系统
+    _lastWrite[c] = now;
     QPVolumeSet(c, snapped);
 }
 
 - (void)barSettled:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
+    // 🔴 松手无条件补写最终值：节流把最后 80ms 内的 ValueChanged 跳过了，
+    //    不补写就会停在倒数第二次的位置（"松手跳回去"的另一种成因）。
+    QPVolumeSet(c, QPVolumeSnap(c, bar.value));
+    _lastWrite[c] = 0;   // 复位：下次按下第一下就能立刻写
     float real = QPVolumeGet(c);
     if (real < 0.0f) return;                 // 读不到就不动，别把用户的拖动抹掉
     if (fabsf(real - bar.value) > 0.01f) {
