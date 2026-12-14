@@ -36,8 +36,20 @@ float QPVolumeFloor(QPVolumeChannel c);
 /// 把任意值夹到合法范围（0~1）。
 ///
 /// 🔴 0.0.97 起就不做 16 档吸附（真机 0.344×16=5.504 不是整数）；
-///    0.1.02 起连"铃声最低 1/16"也撤掉。这里只夹范围，面板显示的就是系统真值。
+///    0.1.02 起连"铃声最低 1/16"也撤掉。这里只夹系统原始范围；
+///    面板显示值另外按控制中心口径映射（见 `QPVolumeDisplayValue`）。
 float QPVolumeSnap(QPVolumeChannel c, float v);
+
+/// 把系统原始音量换成「控制中心那种显示口径」。
+///
+/// 🔴 铃声这条路系统硬下限是 1/16（真机 0.1.02 日志：写 0 回读 0.062）。
+///    控制中心把这一档画成条底（视觉 0%），而不是 6%。要让面板跟它一致，
+///    显示值必须是 `(raw - 1/16) / (15/16)`；媒体/亮度原样返回。
+float QPVolumeDisplayValue(QPVolumeChannel c, float raw);
+
+/// 把面板显示值换成要写给系统的原始值（上者的逆运算）。
+/// 显示 0 ⇒ 写 1/16（不是写 0 再被系统弹回 6%）；显示 1 ⇒ 写 1。
+float QPVolumeTargetValue(QPVolumeChannel c, float display);
 
 /// 本进程能不能读写系统音量。第一次调用会做一次探测并缓存结论。
 BOOL QPVolumeAvailable(void);

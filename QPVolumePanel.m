@@ -548,7 +548,8 @@ static BOOL QPVolDragging(UIControl *c) {
             if (g.state == UIGestureRecognizerStateBegan ||
                 g.state == UIGestureRecognizerStateChanged) return;
         }
-        bar.value = v;
+        // 外部（控制中心/音量键）报的是系统原始值；铃声要换成 CC 的显示口径。
+        bar.value = QPVolumeDisplayValue(c, v);
     });
 }
 
@@ -605,9 +606,12 @@ static BOOL QPVolDragging(UIControl *c) {
         // 🔴 只读标记跟着**这一次读数**走，不做成一次性的：
         //    写成"读不到就永久只读"，一次偶发失败会让这条滑块在本次进程里再也拖不动。
         _bars[i].readOnly = (v < 0.0f);
-        // 和 `barChanged:` 走同一个吸附出口：条能摆到的位置必须是系统真能做到的位置。
-        // 少了这一夹就会出现「刚打开显示 0、一拖动跳 6%」—— 两处各夹一套，迟早对不齐。
-        if (v >= 0.0f) _bars[i].value = QPVolumeSnap((QPVolumeChannel)i, v);
+        // 读数走同一个映射出口：铃声把系统 1/16 画成条底（跟控制中心同口径）。
+        // 少了这一映射，开面板是 6%、一拖到低处就跳，两个口径迟早对不齐。
+        if (v >= 0.0f) {
+            _bars[i].value = QPVolumeDisplayValue((QPVolumeChannel)i,
+                                                   QPVolumeSnap((QPVolumeChannel)i, v));
+        }
     }
     [self refreshMiniRows];
 }
@@ -631,7 +635,7 @@ static BOOL QPVolDragging(UIControl *c) {
             if (bar == nil || QPVolDragging(bar)) continue;
             float v = QPVolumeGet((QPVolumeChannel)i);
             if (v < 0.0f) continue;      // 读不到就保留现状，别把条打成 0
-            bar.value = QPVolumeSnap((QPVolumeChannel)i, v);
+            bar.value = QPVolumeDisplayValue((QPVolumeChannel)i, v);
         }
     }
 }
@@ -644,30 +648,32 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
 
 - (void)barChanged:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
-    // 系统音量是连续值（0.0.97 实锤），这里只夹下限/上界，不吸附网格 ——
-    // 显示的就是系统会给的真值，跟控制中心同口径。
-    float snapped = QPVolumeSnap(c, bar.value);
-    if (fabsf(bar.value - snapped) > 0.001f) bar.value = snapped;
+    // 🔴 0.1.03：bar.value 是「控制中心口径」的显示值，写系统前必须换回原始值。
+    //   铃声显示 0 ⇒ 原始 1/16：直接写系统下限，不再写 0 被弹回 6%。
+    float rawTarget = QPVolumeSnap(c, QPVolumeTargetValue(c, bar.value));
 
     CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
     if (now - _lastWrite[c] < QPVolWriteInterval) return;   // 节流：只让 UI 跟手，不写系统
     _lastWrite[c] = now;
-    QPVolumeSet(c, snapped);
+    QPVolumeSet(c, rawTarget);
 }
 
 - (void)barSettled:(QPVolumeBar *)bar {
     QPVolumeChannel c = (QPVolumeChannel)bar.tag;
     // 🔴 松手无条件补写最终值：节流把最后 80ms 内的 ValueChanged 跳过了，
     //    不补写就会停在倒数第二次的位置（"松手跳回去"的另一种成因）。
-    QPVolumeSet(c, QPVolumeSnap(c, bar.value));
+    float rawTarget = QPVolumeSnap(c, QPVolumeTargetValue(c, bar.value));
+    QPVolumeSet(c, rawTarget);
     _lastWrite[c] = 0;   // 复位：下次按下第一下就能立刻写
+
     float real = QPVolumeGet(c);
     if (real < 0.0f) return;                 // 读不到就不动，别把用户的拖动抹掉
-    if (fabsf(real - bar.value) > 0.01f) {
-        // 写出去但系统没照做 ⇒ 滑块必须显示**真实值**，不能让界面替系统说谎。
-        QPLog(@"[volume] %@ 写入 %.2f 但系统只有 %.2f ⇒ 滑块回读值",
-              QPVolumeChannelTitle(c), bar.value, real);
-        bar.value = real;
+    float realDisplay = QPVolumeDisplayValue(c, real);
+    if (fabsf(realDisplay - bar.value) > 0.01f) {
+        // 写出去但系统没照做 ⇒ 滑块要按 CC 口径回到真实位置，不能替系统说谎。
+        QPLog(@"[volume] %@ 显示 %.2f 写入原始 %.3f 回读原始 %.3f ⇒ 滑块按 CC 口径回读",
+              QPVolumeChannelTitle(c), bar.value, rawTarget, real);
+        bar.value = realDisplay;
     }
 }
 

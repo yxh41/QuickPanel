@@ -294,6 +294,25 @@ float QPVolumeSnap(QPVolumeChannel c, float v) {
     return MAX(QPVolumeFloor(c), MIN(1.0f, v));
 }
 
+/// 🔴 0.1.03：铃声的"系统原始值"与"控制中心显示值"是两套口径。
+///   系统硬下限 1/16 = 0.0625（0.1.02 真机写 0 回读 0.062 实锤），
+///   控制中心把这一档铺到条底（视觉 0%），不是画成 6%。
+///   所以面板要跟 CC 一致，必须做线性映射；不能只把 raw 直接塞进 bar.value。
+static const float kQPRingtoneNativeFloor = 0.0625f;
+
+float QPVolumeDisplayValue(QPVolumeChannel c, float raw) {
+    if (c != QPVolumeChannelRingtone || raw < 0.0f) return raw;
+    float d = (raw - kQPRingtoneNativeFloor) / (1.0f - kQPRingtoneNativeFloor);
+    return MAX(0.0f, MIN(1.0f, d));
+}
+
+float QPVolumeTargetValue(QPVolumeChannel c, float display) {
+    float d = MAX(0.0f, MIN(1.0f, display));
+    if (c != QPVolumeChannelRingtone) return d;
+    // 显示 0 直接写系统下限，不再写 0 让它回弹到 6%。
+    return kQPRingtoneNativeFloor + d * (1.0f - kQPRingtoneNativeFloor);
+}
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
     if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
