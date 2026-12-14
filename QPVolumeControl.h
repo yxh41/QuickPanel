@@ -64,4 +64,22 @@ void QPVolumeLogOnce(void);
 id<NSObject> _Nullable QPVolumeObserve(void (^block)(QPVolumeChannel c, float v));
 void QPVolumeUnobserve(id<NSObject> _Nullable token);
 
+// MARK: - 静音模式（SilentMode）
+
+/// 静音模式（= 侧边静音拨片那个状态）能不能读写。
+///
+/// 🔴 这才是「真静音」。铃声音量最低只到 `1/16`（6%），那不是静音 ——
+///    那是"很轻"，开会时照样听得见。用户要的静音铃声 = 这个开关。
+BOOL QPSilentModeAvailable(void);
+
+/// 读静音模式：**1 开 / 0 关 / -1 读不到**。三态，别拿 0 当失败。
+int QPSilentModeGet(void);
+
+/// 写静音模式。返回 **1 已生效（回读确认） / 0 发出去了但没验到 / -1 没刀或失败**。
+///
+/// 🔴 三态而不是 BOOL：`0`（没验到）和 `-1`（没刀）的后续动作完全不同 ——
+///    前者要按"可能已经生效"处理（不能再去压铃声音量，否则双重静音）；
+///    后者必须走兜底，否则功能等于没做。
+int QPSilentModeApply(BOOL on);
+
 NS_ASSUME_NONNULL_END

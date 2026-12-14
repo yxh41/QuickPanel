@@ -20,7 +20,20 @@ typedef struct {
     double deadline;      // CFAbsoluteTime（UTC 秒）。存绝对时间才能跨进程/跨 respring 用。
     double setMinutes;    // 设定的总时长（UI 摆滑块用）
     float savedRingtone;  // 静音前的铃声值（-1 = 没记过）
+    /// 这一轮静音是**怎么做的**：0 没做 / 1 静音模式 / 2 把铃声音量压到最低。
+    /// 🔴 恢复必须知道当初用的哪条路：静音模式要去关开关，压音量要去抬音量，
+    ///    搞错了就是「到点没恢复」，而盘上记录看着完全正常。
+    int muteEngine;
+    /// 静音模式原状态（-1 = 没记过 / 0 关 / 1 开）。
+    int savedSilent;
 } QPTimerSlot;
+
+/// 静音引擎。盘上要按数字存，所以写成枚举而不是 BOOL。
+typedef NS_ENUM(NSInteger, QPMuteEngine) {
+    QPMuteEngineNone = 0,
+    QPMuteEngineSilentMode,   // 真静音（侧边拨片那个状态）
+    QPMuteEngineVolumeFloor,  // 兜底：把铃声音量压到 1/16（不是静音，只是很轻）
+};
 
 static QPTimerSlot gSlots[QPVolumeTimerKindCount];
 static NSTimer *gTick;
@@ -73,7 +86,11 @@ static void QPTimerSave(void) {
         NSMutableDictionary *m = [NSMutableDictionary dictionary];
         m[@"deadline"] = @(gSlots[i].deadline);
         m[@"minutes"] = @(gSlots[i].setMinutes);
-        if (i == QPVolumeTimerKindMuteRingtone) m[@"saved"] = @(gSlots[i].savedRingtone);
+        if (i == QPVolumeTimerKindMuteRingtone) {
+            m[@"saved"] = @(gSlots[i].savedRingtone);
+            m[@"engine"] = @(gSlots[i].muteEngine);
+            m[@"silent"] = @(gSlots[i].savedSilent);
+        }
         d[QPTimerKey((QPVolumeTimerKind)i)] = m;
     }
     mkdir(QP_DIR, 0755);
@@ -95,6 +112,14 @@ static BOOL QPTimerLoadSlot(QPVolumeTimerKind k, QPTimerSlot *out) {
     out->deadline = [m[@"deadline"] doubleValue];
     out->setMinutes = [m[@"minutes"] doubleValue];
     out->savedRingtone = (k == QPVolumeTimerKindMuteRingtone) ? [m[@"saved"] floatValue] : -1.0f;
+    out->savedSilent = (k == QPVolumeTimerKindMuteRingtone) ? [m[@"silent"] intValue] : -1;
+    // 🔴 老版本（0.0.92 及以前）只压铃声音量，盘上没有 engine 这个键 ⇒ 缺键一律按
+    //    「压音量」接回，而不是 None。当成 None 会让那次静音**永远不会被恢复** ——
+    //    用户升级后铃声就永久停在 6%，而且盘上记录看起来是好的。
+    out->muteEngine = (k == QPVolumeTimerKindMuteRingtone) ? [m[@"engine"] intValue] : 0;
+    if (k == QPVolumeTimerKindMuteRingtone && out->muteEngine == QPMuteEngineNone && out->savedRingtone >= 0.0f) {
+        out->muteEngine = QPMuteEngineVolumeFloor;
+    }
     out->active = NO;
     return (out->deadline > 0 && out->setMinutes > 0);
 }
@@ -158,6 +183,34 @@ typedef NS_ENUM(NSInteger, QPRestoreResult) {
 ///    解释那段 UTF-8 字节，真机日志里就是 `铃音到期` 打成 `ÈùôÈü≥Âà∞Êúü`
 ///    （0.0.90 真机日志实证）—— 证据当场变成乱码，等于没留。
 static QPRestoreResult QPTimerRestoreRingtone(QPVolumeTimerKind k, NSString *why) {
+    // ① 这一轮是「静音模式」做的 ⇒ 去关那个开关。
+    //    ⛔ 绝不能顺手去抬铃声音量：音量压根没被我们改过，抬它等于**覆盖用户原来的设置**。
+    if (gSlots[k].muteEngine == QPMuteEngineSilentMode) {
+        int savedSilent = gSlots[k].savedSilent;
+        if (savedSilent < 0) {
+            QPLog(@"[timer] %@：没记下静音模式原来的状态 ⇒ 不动它（你现在可能仍是静音）", why);
+            return QPRestoreSettled;
+        }
+        if (savedSilent == 1) {
+            QPLog(@"[timer] %@：设定前本来就是静音模式 ⇒ 到点也不替你解除", why);
+            return QPRestoreSettled;
+        }
+        int now = QPSilentModeGet();
+        if (now == 0) {
+            QPLog(@"[timer] %@：静音模式现在是关的（中途自己关过）⇒ 不用动", why);
+            return QPRestoreSettled;
+        }
+        if (now < 0) {
+            QPLog(@"[timer] %@：静音模式读不回来 ⇒ 这次先不关，等重试", why);
+            return QPRestoreRetry;
+        }
+        int r = QPSilentModeApply(NO);
+        if (r == 1) return QPRestoreSettled;
+        // 🔴 r == 0（发出去了但读不回来）也**不能**当成功：卡在静音模式里 =
+        //    通知永远不响，比"多试几次"糟得多。留记录重试（写的是同一个值，幂等）。
+        return QPRestoreRetry;
+    }
+
     float saved = gSlots[k].savedRingtone;
     if (saved < 0.0f) {
         QPLog(@"[timer] %@：没有铃声原值 ⇒ 无从恢复（记录清掉）", why);
@@ -216,6 +269,8 @@ static void QPTimerFire(QPVolumeTimerKind k) {
         gSlots[k].active = NO;
         gSlots[k].setMinutes = 0;
         gSlots[k].savedRingtone = -1.0f;
+        gSlots[k].muteEngine = QPMuteEngineNone;
+        gSlots[k].savedSilent = -1;
     } else {
         // 🔴 到点前先问「是不是已经锁着」：自动锁定通常比定时器早得多，
         //    那时屏已经黑了 —— 再模拟一次电源键的结果是**把屏幕点亮**，
@@ -283,22 +338,53 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
     minutes = MIN(minutes, QPVolumeTimerMaxMinutes);
 
     if (k == QPVolumeTimerKindMuteRingtone) {
-        if (!QPVolumeAvailable()) {
-            QPLog(@"[timer] 静音铃声：本进程没有音量层 ⇒ 拒绝设定");
+        // 压铃声音量那条路要音量层；静音模式不要 ⇒ 两个都不能用才拒绝。
+        if (!QPVolumeAvailable() && !QPSilentModeAvailable()) {
+            QPLog(@"[timer] 静音铃声：既没有音量层、也没有静音模式 ⇒ 拒绝设定");
             return NO;
         }
         float cur = QPVolumeGet(QPVolumeChannelRingtone);
-        if (cur < 0.0f) {
-            // 🔴 没有原值就不许设：到点无法恢复 ⇒ 用户的铃声会永久静音，
-            //    而界面上只会看到"定时结束"，没有任何东西提示"你的铃声回不来了"。
-            QPLog(@"[timer] 静音铃声：读不到当前铃声 ⇒ 拒绝设定（没有原值就没法恢复）");
-            return NO;
-        }
+        if (cur < 0.0f) cur = -1.0f;          // 读不到就记 -1：走静音模式时不需要这个原值
         gSlots[k].savedRingtone = cur;
-        if (!QPTimerForceMute(@"静音铃声设定")) {
-            gSlots[k].savedRingtone = -1.0f;   // 没压下去 ⇒ 这条记录不成立
-            QPLog(@"[timer] 静音铃声：没能把铃声压下去 ⇒ 拒绝设定（否则到点无从恢复）");
-            return NO;
+        gSlots[k].muteEngine = QPMuteEngineNone;
+        gSlots[k].savedSilent = -1;
+
+        // ① 首选：静音模式。这才是「静音」——铃声音量最低只到 1/16（6%），
+        //    那不是静音，是"很轻"，开会照样听得见。
+        int before = QPSilentModeGet();
+        if (QPSilentModeAvailable() && before >= 0) {
+            if (before == 1) {
+                QPLog(@"[timer] 静音铃声：现在本来就是静音模式 ⇒ 到点也不会替你解除");
+                gSlots[k].muteEngine = QPMuteEngineSilentMode;
+                gSlots[k].savedSilent = 1;
+            } else {
+                int r = QPSilentModeApply(YES);
+                if (r >= 0) {
+                    gSlots[k].muteEngine = QPMuteEngineSilentMode;
+                    gSlots[k].savedSilent = before;   // 0 = 到点要关回去
+                } else {
+                    QPLog(@"[timer] 静音铃声：静音模式没能打开 ⇒ 退到「把铃声音量压到最低」");
+                }
+            }
+        } else {
+            QPLog(@"[timer] 静音铃声：静音模式读不到或没刀 ⇒ 退到「把铃声音量压到最低」"
+                  @"（那一档只有 6%，不是真静音）");
+        }
+
+        // ② 兜底：压铃声音量。至少比什么都不做强，但它不是静音。
+        if (gSlots[k].muteEngine == QPMuteEngineNone) {
+            if (cur < 0.0f) {
+                QPLog(@"[timer] 静音铃声：读不到当前铃声且静音模式不可用 ⇒ 拒绝设定（没有原值就没法恢复）");
+                gSlots[k].savedRingtone = -1.0f;
+                return NO;
+            }
+            gSlots[k].muteEngine = QPMuteEngineVolumeFloor;
+            if (!QPTimerForceMute(@"静音铃声设定")) {
+                gSlots[k].savedRingtone = -1.0f;   // 没压下去 ⇒ 这条记录不成立
+                gSlots[k].muteEngine = QPMuteEngineNone;
+                QPLog(@"[timer] 静音铃声：没能把铃声压下去 ⇒ 拒绝设定（否则到点无从恢复）");
+                return NO;
+            }
         }
     }
 
@@ -307,8 +393,11 @@ BOOL QPVolumeTimerSet(QPVolumeTimerKind k, double minutes) {
     gSlots[k].setMinutes = minutes;
     if (k == QPVolumeTimerKindMuteRingtone) {
         // 只有静音这条有"原值"可言；锁屏那条打「铃声原值」会把人带偏。
-        QPLog(@"[timer] %@ 设定 %.0f 分钟（铃声原值 %.2f）",
-              QPVolumeTimerTitle(k), minutes, gSlots[k].savedRingtone);
+        // 打了哪条路必须写在同一行：调「到点不恢复」时第一个要问的就是「当初动的哪个开关」。
+        NSString *how = (gSlots[k].muteEngine == QPMuteEngineSilentMode)
+            ? [NSString stringWithFormat:@"走静音模式（原状态 %@）", gSlots[k].savedSilent == 1 ? @"开" : @"关"]
+            : [NSString stringWithFormat:@"走铃声音量下限（原值 %.2f）", gSlots[k].savedRingtone];
+        QPLog(@"[timer] %@ 设定 %.0f 分钟（%@）", QPVolumeTimerTitle(k), minutes, how);
     } else {
         QPLog(@"[timer] %@ 设定 %.0f 分钟", QPVolumeTimerTitle(k), minutes);
     }
@@ -334,6 +423,8 @@ void QPVolumeTimerCancel(QPVolumeTimerKind k) {
             return;
         }
         gSlots[k].savedRingtone = -1.0f;
+        gSlots[k].muteEngine = QPMuteEngineNone;
+        gSlots[k].savedSilent = -1;
     }
     gSlots[k].active = NO;
     gSlots[k].setMinutes = 0;
@@ -369,14 +460,23 @@ void QPVolumeTimerRestoreAll(void) {
 
     QPTimerSlot slot = {0};
     slot.savedRingtone = -1.0f;
+    slot.savedSilent = -1;
     if (QPTimerLoadSlot(QPVolumeTimerKindMuteRingtone, &slot)) {
         if (slot.deadline > now) {
             // 还没到点 ⇒ 接回来。respring 不影响 mediaserverd 里的音量，
-            // 但保险起见再压一次（写一个已经是 0 的值是无害的，写一个不是 0 的才是真需要）。
+            // 也不影响静音模式；但保险起见按**当初那条路**再压一次
+            // （写一个已经是静音的值是无害的，写一个不是的才是真需要）。
             gSlots[QPVolumeTimerKindMuteRingtone] = slot;
             gSlots[QPVolumeTimerKindMuteRingtone].active = YES;
-            // 未到点就接回来 ⇒ 铃声得继续压着（也回读确认，免得"接回来了但其实没静音"）。
-            QPTimerForceMute(@"接回未到点的静音");
+            if (slot.muteEngine == QPMuteEngineSilentMode) {
+                // 🔴 这里以前无脑 `QPTimerForceMute`：静音模式那轮会被"改成压音量"，
+                //    于是到点恢复去抬铃声音量，而静音模式一直没关 —— 用户那边就是
+                //    「到期了还是静音」，查日志却看到"已恢复"。
+                int r = (QPSilentModeGet() == 1) ? 1 : QPSilentModeApply(YES);
+                QPLog(@"[timer] 接回未到点的静音（静音模式）：%@", r >= 0 ? @"仍静音" : @"**没能重新静音**");
+            } else {
+                QPTimerForceMute(@"接回未到点的静音");
+            }
             resumed++;
             QPLog(@"[timer] 接回「静音铃声」：还剩 %.0f 分钟", (slot.deadline - now) / 60.0);
         } else {
@@ -391,6 +491,8 @@ void QPVolumeTimerRestoreAll(void) {
                 resumed++;
             } else {
                 gSlots[QPVolumeTimerKindMuteRingtone].savedRingtone = -1.0f;
+                gSlots[QPVolumeTimerKindMuteRingtone].muteEngine = QPMuteEngineNone;
+                gSlots[QPVolumeTimerKindMuteRingtone].savedSilent = -1;
             }
         }
     }

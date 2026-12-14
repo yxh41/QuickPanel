@@ -318,6 +318,219 @@ void QPVolumeLogOnce(void) {
           a, (int)lroundf(a * QPVolumeSteps));
 }
 
+#pragma mark - 静音模式（SilentMode）
+
+/// `AVSystemController` 的静音模式属性键。
+/// 🔴 这是**契约**，不是随手写的字符串：写成别的值不报错，只是永远 set 不上，
+///    表现跟"没这把刀"一模一样 ⇒ 必须靠回读分辨。
+static NSString *const kQPSilentAttrKey = @"SilentMode";
+
+/// 写刀的形状。私有 API 的签名逐版本变过，硬按一个形状调就是 SIGSEGV，
+/// 所以先读类型编码压成骨架，再按骨架决定怎么发这条消息。
+typedef NS_ENUM(NSInteger, QPSilentSetShape) {
+    QPSilentSetNone = 0,
+    QPSilentSetBoolError,     // -setSilentMode:error:          (BOOL, NSError **)
+    QPSilentSetBool,          // -setSilentMode:                (BOOL)
+    QPSilentSetAttribute,     // -setAttribute:forKey:error:    (id, id, NSError **)
+};
+
+typedef NS_ENUM(NSInteger, QPSilentGetShape) {
+    QPSilentGetNone = 0,
+    QPSilentGetAttribute,     // -getAttribute:forKey:error:    ⇒ id
+    QPSilentGetAttrSimple,    // -attributeForKey:              ⇒ id
+    QPSilentGetOutChar,       // -getSilentMode:error:          ⇒ char 出参
+    QPSilentGetChar,          // -silentMode / -silentModeAndReturnError:  ⇒ char
+};
+
+typedef struct {
+    SEL               setSel;
+    IMP               setImp;
+    QPSilentSetShape  setShape;
+    SEL               getSel;
+    IMP               getImp;
+    QPSilentGetShape  getShape;
+    BOOL              probed;
+    BOOL              available;
+} QPSilentAPI;
+
+static QPSilentAPI gQPSilent;
+
+static BOOL QPSilentSigBoolError(NSString *s) {
+    return [s hasSuffix:@"c^@"] || [s hasSuffix:@"B^@"];
+}
+static BOOL QPSilentSigBoolOnly(NSString *s) {
+    return [s hasSuffix:@"c"] || [s hasSuffix:@"B"];
+}
+static BOOL QPSilentSigAttrSet(NSString *s) {
+    return [s isEqualToString:@"B@:@@^@"] || [s isEqualToString:@"c@:@@^@"] || [s isEqualToString:@"v@:@@^@"];
+}
+static BOOL QPSilentSigAttrGet(NSString *s) {
+    return [s isEqualToString:@"@@:@@^@"] || [s isEqualToString:@"v@:@@^@"] || [s isEqualToString:@"@@:@"];
+}
+
+static int QPSilentShapeForSetter(NSString *name, NSString *sig) {
+    if ([name hasPrefix:@"setAttribute"]) return QPSilentSigAttrSet(sig) ? QPSilentSetAttribute : QPSilentSetNone;
+    if (QPSilentSigBoolError(sig)) return QPSilentSetBoolError;
+    if (QPSilentSigBoolOnly(sig))  return QPSilentSetBool;
+    return QPSilentSetNone;
+}
+static int QPSilentShapeForGetter(NSString *name, NSString *sig) {
+    if ([name hasPrefix:@"getAttribute"]) return QPSilentSigAttrGet(sig) ? QPSilentGetAttribute : QPSilentGetNone;
+    if ([name isEqualToString:@"attributeForKey:"]) return QPSilentSigAttrGet(sig) ? QPSilentGetAttrSimple : QPSilentGetNone;
+    if ([sig hasSuffix:@"^c^@"] || [sig hasSuffix:@"^B^@"]) return QPSilentGetOutChar;
+    if ([sig isEqualToString:@"c@:"] || [sig isEqualToString:@"B@:"] ||
+        [sig isEqualToString:@"c@:^@"] || [sig isEqualToString:@"B@:^@"]) return QPSilentGetChar;
+    return QPSilentGetNone;
+}
+
+static void QPSilentProbe(void) {
+    if (gQPSilent.probed) return;
+    gQPSilent.probed = YES;
+
+    id sc = QPVolSystemController();
+    if (!sc) {
+        QPLog(@"[silent] 取不到 AVSystemController ⇒ 静音模式不可用（会退到压铃声音量）");
+        return;
+    }
+    Class cls = object_getClass(sc);
+
+    // 🔴 先把带 Silent 的方法**全部**连同类型骨架打一次（每进程一次）。
+    //    私有 API 的签名按版本变过，猜形状去硬调 = SIGSEGV；挑不到刀时，
+    //    这份清单就是唯一能回答"这个系统上它长什么样"的东西。
+    NSMutableArray<NSString *> *seen = [NSMutableArray array];
+    for (Class c = cls; c && c != [NSObject class]; c = class_getSuperclass(c)) {
+        unsigned int n = 0;
+        Method *list = class_copyMethodList(c, &n);
+        for (unsigned int i = 0; list && i < n; i++) {
+            NSString *nm = NSStringFromSelector(method_getName(list[i]));
+            if ([nm rangeOfString:@"silent" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            [seen addObject:[NSString stringWithFormat:@"%@[%@]", nm,
+                             QPSigSkeleton(method_getTypeEncoding(list[i]))]];
+        }
+        if (list) free(list);
+    }
+    QPLog(@"[silent] AVSystemController 带 Silent 的方法 %lu 个：%@",
+          (unsigned long)seen.count, [seen componentsJoinedByString:@" "]);
+
+    NSArray<NSString *> *setNames = @[ @"setSilentMode:error:", @"setSilentMode:",
+                                       @"setAttribute:forKey:error:" ];
+    NSArray<NSString *> *getNames = @[ @"getAttribute:forKey:error:", @"attributeForKey:",
+                                       @"getSilentMode:error:", @"silentMode", @"silentModeAndReturnError:" ];
+
+    NSString *setWhy = @"(无)", *getWhy = @"(无)";
+    for (NSString *name in setNames) {
+        Method m = class_getInstanceMethod(cls, NSSelectorFromString(name));
+        if (!m) continue;
+        NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
+        int shape = QPSilentShapeForSetter(name, sig);
+        if (shape == QPSilentSetNone) { setWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", name, sig]; continue; }
+        gQPSilent.setSel = method_getName(m);
+        gQPSilent.setImp = method_getImplementation(m);
+        gQPSilent.setShape = (QPSilentSetShape)shape;
+        setWhy = [NSString stringWithFormat:@"按名字命中 %@（%@）", name, sig];
+        break;
+    }
+    for (NSString *name in getNames) {
+        Method m = class_getInstanceMethod(cls, NSSelectorFromString(name));
+        if (!m) continue;
+        NSString *sig = QPSigSkeleton(method_getTypeEncoding(m));
+        int shape = QPSilentShapeForGetter(name, sig);
+        if (shape == QPSilentGetNone) { getWhy = [NSString stringWithFormat:@"%@ 形状不符（%@）", name, sig]; continue; }
+        gQPSilent.getSel = method_getName(m);
+        gQPSilent.getImp = method_getImplementation(m);
+        gQPSilent.getShape = (QPSilentGetShape)shape;
+        getWhy = [NSString stringWithFormat:@"按名字命中 %@（%@）", name, sig];
+        break;
+    }
+
+    // 🔴 没读到就不算可用：静音是"要么真静音、要么别假装"。
+    //    没有读回就不能确认关得掉 —— 卡在静音模式里 = 通知永远不响，比不做更糟。
+    gQPSilent.available = (gQPSilent.setSel != NULL && gQPSilent.getSel != NULL);
+    QPLog(@"[silent] 选刀 set=%@ [%@] | get=%@ [%@] ⇒ %@",
+          gQPSilent.setSel ? NSStringFromSelector(gQPSilent.setSel) : @"(没挑到)", setWhy,
+          gQPSilent.getSel ? NSStringFromSelector(gQPSilent.getSel) : @"(没挑到)", getWhy,
+          gQPSilent.available ? @"可用" : @"不可用");
+}
+
+BOOL QPSilentModeAvailable(void) {
+    QPSilentProbe();
+    return gQPSilent.available;
+}
+
+int QPSilentModeGet(void) {
+    QPSilentProbe();
+    if (!gQPSilent.getSel || !gQPSilent.getImp) return -1;
+    id sc = QPVolSystemController();
+    if (!sc) return -1;
+
+    switch (gQPSilent.getShape) {
+        case QPSilentGetAttribute: {
+            id v = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(sc, gQPSilent.getSel, kQPSilentAttrKey, NULL);
+            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v boolValue] ? 1 : 0;
+            return -1;
+        }
+        case QPSilentGetAttrSimple: {
+            id v = ((id (*)(id, SEL, id))objc_msgSend)(sc, gQPSilent.getSel, kQPSilentAttrKey);
+            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v boolValue] ? 1 : 0;
+            return -1;
+        }
+        case QPSilentGetOutChar: {
+            char out = (char)-1;
+            ((BOOL (*)(id, SEL, char *, NSError **))objc_msgSend)(sc, gQPSilent.getSel, &out, NULL);
+            return (out == 0 || out == 1) ? (int)out : -1;
+        }
+        case QPSilentGetChar: {
+            char r;
+            if ([NSStringFromSelector(gQPSilent.getSel) hasSuffix:@"Error:"]) {
+                r = ((char (*)(id, SEL, NSError **))objc_msgSend)(sc, gQPSilent.getSel, NULL);
+            } else {
+                r = ((char (*)(id, SEL))objc_msgSend)(sc, gQPSilent.getSel);
+            }
+            return (r == 0 || r == 1) ? (int)r : -1;
+        }
+        default:
+            return -1;
+    }
+}
+
+int QPSilentModeApply(BOOL on) {
+    QPSilentProbe();
+    if (!gQPSilent.setSel || !gQPSilent.setImp) return -1;
+    id sc = QPVolSystemController();
+    if (!sc) return -1;
+
+    int before = QPSilentModeGet();
+    BOOL sent = NO;
+    switch (gQPSilent.setShape) {
+        case QPSilentSetBoolError:
+            sent = ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)(sc, gQPSilent.setSel, on, NULL);
+            break;
+        case QPSilentSetBool:
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(sc, gQPSilent.setSel, on);
+            sent = YES;   // 没有返回值可看：真结果只能靠下面回读
+            break;
+        default:
+            sent = ((BOOL (*)(id, SEL, id, id, NSError **))objc_msgSend)(
+                sc, gQPSilent.setSel, @(on), kQPSilentAttrKey, NULL);
+            break;
+    }
+
+    // 写出去 ≠ 系统照做（0.0.89 那条教训）：立刻回读。
+    int after = QPSilentModeGet();
+    int want = on ? 1 : 0;
+    BOOL verified = (after == want);
+    QPLog(@"[silent] %@静音模式 | 之前 %@ | 发出%@ | 回读 %@ ⇒ %@",
+          on ? @"开" : @"关",
+          before < 0 ? @"读不到" : (before ? @"开" : @"关"),
+          sent ? @"了" : @"失败",
+          after < 0 ? @"读不到" : (after ? @"开" : @"关"),
+          verified ? @"已生效" : (after < 0 ? @"没验到（按可能生效处理）" : @"**没生效**"));
+
+    if (verified) return 1;
+    if (sent && after < 0) return 0;
+    return -1;
+}
+
 #pragma mark - 外部变化
 
 static NSString *const kQPSysVolumeChanged = @"AVSystemController_SystemVolumeDidChangeNotification";

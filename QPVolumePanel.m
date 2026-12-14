@@ -424,11 +424,10 @@ static BOOL QPVolDragging(UIControl *c) {
     if (QPVolDragging(_bar)) return;
 
     if (_kind == QPVolumeTimerKindMuteRingtone) {
-        // 静音铃声要写系统铃声音量，没有音量层就拖不了；
-        // 定时锁屏不依赖音量层（它调的是锁屏），所以照常可用。
-        // 这里读的是**已缓存**的探测结论（`QPVolumeObserve`/`reloadFromSystem` 已探过），
-        // 不是每次都去 dlopen —— 这个函数每半秒跑一次。
-        BOOL ok = QPVolumeAvailable();
+        // 静音铃声：静音模式能开就够了，不必要求音量层（真静音走的是静音开关，
+        // 根本不碰铃声音量）。只有两条路都不通时才置灰。
+        // 这里读的是**已缓存**的探测结论，不是每半秒去 dlopen。
+        BOOL ok = QPVolumeAvailable() || QPSilentModeAvailable();
         _bar.readOnly = !ok;
         self.alpha = ok ? 1.0 : 0.55;
     }
