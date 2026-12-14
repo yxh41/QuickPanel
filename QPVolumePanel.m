@@ -479,6 +479,11 @@ static BOOL QPVolDragging(UIControl *c) {
     NSTimer *_uiTimer;              // 只在面板显示期间跑：倒计时和"该不该还能拖"都靠它
     BOOL _available;
     CFTimeInterval _lastWrite[QPVolumeChannelCount];  // 每条上次写系统的时刻（拖动节流用）
+    /// 🔴 0.1.07：每条**上一次看到的系统真值**。轮询只在它变化时才动条 ——
+    ///    铃声系统有 1/16 硬下限，用户拖到 3% 时系统存的是 0.0625：
+    ///    若每 0.5 秒按真值重画，条会被刷回 6%，而对照对象 Ring 不重读、条停在手指位置。
+    ///    -2 = 还没量过（-1 是"读不到"、0 是合法值，不能复用）。
+    float _lastRaw[QPVolumeChannelCount];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -520,6 +525,7 @@ static BOOL QPVolDragging(UIControl *c) {
         //    探测挪到 `reloadFromSystem`（= 用户真的进音量面板那一刻），一次之后全局缓存。
         _available = NO;
         for (NSInteger i = 0; i < QPVolumeChannelCount; i++) _bars[i].readOnly = YES;
+        for (NSInteger i = 0; i < QPVolumeChannelCount; i++) _lastRaw[i] = -2.0f;
 
         [self startObserving];
     }
@@ -548,7 +554,9 @@ static BOOL QPVolDragging(UIControl *c) {
             if (g.state == UIGestureRecognizerStateBegan ||
                 g.state == UIGestureRecognizerStateChanged) return;
         }
-        // 外部（控制中心/音量键）报的是系统原始值；铃声要换成 CC 的显示口径。
+        // 外部（控制中心/音量键）报的是系统原始值；显示层 0.1.07 起是恒等。
+        // 🔴 同步记进 `_lastRaw`：否则轮询会认为"真值变了"，把条再设一遍（白刷一次）。
+        s->_lastRaw[c] = v;
         bar.value = QPVolumeDisplayValue(c, v);
     });
 }
@@ -606,9 +614,11 @@ static BOOL QPVolDragging(UIControl *c) {
         // 🔴 只读标记跟着**这一次读数**走，不做成一次性的：
         //    写成"读不到就永久只读"，一次偶发失败会让这条滑块在本次进程里再也拖不动。
         _bars[i].readOnly = (v < 0.0f);
-        // 读数走同一个映射出口：铃声把系统 1/16 画成条底（跟控制中心同口径）。
-        // 少了这一映射，开面板是 6%、一拖到低处就跳，两个口径迟早对不齐。
+        // 读数走同一个出口（0.1.07 起是恒等：显示值就是原始值）。
+        // 打开面板读一次是必须的 —— Ring 也是在这个时机读一次 `getVolume:forCategory:`；
+        // 之后两边都只由用户拖动 / 系统广播驱动，谁也不反复重读。
         if (v >= 0.0f) {
+            _lastRaw[i] = v;
             _bars[i].value = QPVolumeDisplayValue((QPVolumeChannel)i,
                                                    QPVolumeSnap((QPVolumeChannel)i, v));
         }
@@ -641,6 +651,13 @@ static BOOL QPVolDragging(UIControl *c) {
             if (bar == nil || QPVolDragging(bar)) continue;
             float v = QPVolumeGet((QPVolumeChannel)i);
             if (v < 0.0f) continue;      // 读不到就保留现状，别把条打成 0
+            // 🔴 0.1.07：**只有系统真值真的变了才动条**，不是每次重画。
+            //    病因：铃声有 1/16 硬下限，用户把条拖到 3% 时系统存的是 0.0625；
+            //    旧代码每 0.5 秒按真值重画 ⇒ 条被刷回 6%，而对照对象 Ring 不重读、
+            //    条就停在手指位置。用户看到的"还是会有不一致"正是这一下。
+            //    判据用"真值变了"（可实测），不是"松手后第几秒"那种要自己维护的状态。
+            if (fabsf(v - _lastRaw[i]) < 1e-4f) continue;
+            _lastRaw[i] = v;
             bar.value = QPVolumeDisplayValue((QPVolumeChannel)i, v);
         }
     }
@@ -685,10 +702,22 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
 
     float real = QPVolumeGet(c);
     if (real < 0.0f) return;                 // 读不到就不动，别把用户的拖动抹掉
+    _lastRaw[c] = real;                      // 记下系统真值 ⇒ 轮询别再来"纠正"一次
     float realDisplay = QPVolumeDisplayValue(c, real);
-    if (fabsf(realDisplay - bar.value) > 0.01f) {
-        // 写出去但系统没照做 ⇒ 滑块要按 CC 口径回到真实位置，不能替系统说谎。
-        QPLog(@"[volume] %@ 显示 %.2f 写入原始 %.3f 回读原始 %.3f ⇒ 滑块按 CC 口径回读",
+    // 🔴 0.1.07：**底带例外**。铃声 0~1/16 被系统一律压到 1/16，这时让条停在用户按的位置
+    //    （对照对象 Ring 就是这么做的：拖完不重读）；带外仍然按真值纠正，不替系统说谎。
+    float floorV = QPVolumeRingtoneFloorValue();
+    BOOL inFloorBand = (c == QPVolumeChannelRingtone)
+                    && (real <= floorV + 1e-4f)
+                    && (bar.value <= floorV + 1e-4f);
+    if (inFloorBand) {
+        if (fabsf(realDisplay - bar.value) > 0.01f) {
+            QPLog(@"[volume] %@ 在底带：条停在 %.2f，系统存 %.3f ⇒ 不拽回（跟 Ring 一致）",
+                  QPVolumeChannelTitle(c), bar.value, real);
+        }
+    } else if (fabsf(realDisplay - bar.value) > 0.01f) {
+        // 带外写出去但系统没照做 ⇒ 滑块按真值回读，不能替系统说谎。
+        QPLog(@"[volume] %@ 显示 %.2f 写入原始 %.3f 回读原始 %.3f ⇒ 滑块按真值回读",
               QPVolumeChannelTitle(c), bar.value, rawTarget, real);
         bar.value = realDisplay;
     }
