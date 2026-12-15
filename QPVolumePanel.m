@@ -145,6 +145,15 @@ static UIColor *QPVolInk(BOOL covered) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
+    // 🔴 0.1.14：左右侧面板卡片只有 182pt，三条竖条各 42pt —— 固定的 `QPVolCorner=26`
+    //    比半宽(21pt)还大，`kCACornerCurveContinuous` 的超椭圆在 42×190 的长窄矩形上
+    //    会把下沿拉成水滴尖角（用户截图「变尖了」），宽卡片(100pt)却正常。
+    //    ⇒ 半径按实测宽度夹住；窄条再换回标准圆弧（超椭圆在长窄矩形上仍会显尖）。
+    CGFloat radius = MIN(QPVolCorner, floor(b.size.width / 2.0) - 1.0);
+    self.layer.cornerRadius = MAX(4.0, radius);
+    self.layer.cornerCurve = (b.size.width < 70.0)
+                           ? kCACornerCurveCircular : kCACornerCurveContinuous;
+
     CGFloat fillH = round(b.size.height * _value);
     // 只有真的 > 0 才画，否则会留下一条 0.5pt 的亮边（0 高度的视图仍可能渲染边框）
     _fill.hidden = (fillH < 1.0);
