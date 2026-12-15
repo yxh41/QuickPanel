@@ -353,6 +353,14 @@ static BOOL sQPVolWriteInFlight = NO;
 ///   `FromMuteSwitch`（真静音开关那条）照旧不拦。
 static CFTimeInterval sQPRingtoneWriteAt = 0.0;
 
+/// 🔴 0.1.13：0.1.12 的「0.5s 窗口一律不弹」把**合法**提示也吃了 —— 用户「调到 0 开启静音
+///   也没提示了」。差别在于：1~100 之间只写音量；到 0 / 从 0 往上还**真的写了**
+///   `setRingerMuted:`（真静音开关），那一次的「静音模式 开/关」必须留着。
+///   ⇒ 在 `QPSilentModeApply` **真正发出那一刀之前**记时刻 + 置一次性待用标记；
+///     `ForVolumeChange` 钩子里见「刚刚写过静音开关」就放行这一次提示，其余仍按窗口拦。
+static CFTimeInterval sQPSilentWriteAt = 0.0;
+static BOOL sQPSilentPromptPending = NO;
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
     if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
@@ -666,6 +674,12 @@ static void QPDiagHookRingerHUD(void) {
             IMP orig = method_getImplementation(m);
             void (^blk)(id, int) = ^(id obj, int x) {
                 static int n = 0;
+                // 🔴 0.1.13：真静音开关的提示如果走这条入口，就把那张"待放行"票用掉，
+                //    免得紧接着的音量 HUD 也跟着被当成开关提示放出去。此路从不拦。
+                if (sQPSilentPromptPending) {
+                    sQPSilentPromptPending = NO;
+                    sQPSilentWriteAt = 0.0;
+                }
                 if (n < 30) { n++; QPLog(@"[hud] ★ HUD-FromMuteSwitch(%d) 栈=%@", x, QPDiagStackBrief()); }
                 ((void (*)(id, SEL, int))orig)(obj, sel, x);
             };
@@ -683,7 +697,19 @@ static void QPDiagHookRingerHUD(void) {
                 //    但它是**写完之后**系统在稍后回合调的（日志顺序 + 栈只有钩子 block）。
                 //    ⇒ 判定「写的那一刻」或「写完后 0.5s 内」都算我们引起的，不弹；
                 //    别的来源（音量键等，窗口外）照旧弹，`FromMuteSwitch` 那条不动。
-                CFTimeInterval age = [[NSProcessInfo processInfo] systemUptime] - sQPRingtoneWriteAt;
+                CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+                CFTimeInterval age = now - sQPRingtoneWriteAt;
+                // 🔴 0.1.13：真写了静音开关（0 / 离 0）的那一次提示是**合法**的，放行。
+                //    一次性：只放一条，否则接着来的音量 HUD 会混过去。
+                BOOL mutePrompt = (sQPSilentPromptPending && sQPSilentWriteAt > 0.0
+                                   && now >= sQPSilentWriteAt && now - sQPSilentWriteAt < 0.5);
+                if (mutePrompt) {
+                    sQPSilentPromptPending = NO;
+                    sQPSilentWriteAt = 0.0;
+                    if (n < 30) { n++; QPLog(@"[hud] 静音开关提示 ⇒ 放行（0 / 离 0）"); }
+                    ((void (*)(id, SEL, float))orig)(obj, sel, v);
+                    return;
+                }
                 if (sQPVolWriteInFlight || (sQPRingtoneWriteAt > 0.0 && age >= 0.0 && age < 0.5)) {
                     if (n < 30) { n++; QPLog(@"[hud] 我们写铃声音量触发（窗口 %.2fs）⇒ 不弹 ringer HUD（对齐 Ring）", age); }
                     return;
@@ -847,10 +873,15 @@ int QPSilentModeApply(BOOL on) {
         // toggle 只能翻状态：先读现在是什么，跟目标不一样才翻一次。
         if (before < 0) return -1;      // 读不到就不许盲翻 —— 翻错了就是永久静音
         if ((before ? 1 : 0) != (on ? 1 : 0)) {
+            // 🔴 0.1.13：标记只跟着**真发出去的那一刀**（"状态没变就不写"那条路不设）。
+            sQPSilentWriteAt = [[NSProcessInfo processInfo] systemUptime];
+            sQPSilentPromptPending = YES;
             ((void (*)(id, SEL))objc_msgSend)(gQPRinger.ringer, gQPRinger.setSel);
         }
         sent = YES;
     } else {
+        sQPSilentWriteAt = [[NSProcessInfo processInfo] systemUptime];
+        sQPSilentPromptPending = YES;
         ((void (*)(id, SEL, BOOL))objc_msgSend)(gQPRinger.ringer, gQPRinger.setSel, on);
         sent = YES;
     }

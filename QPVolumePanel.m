@@ -21,6 +21,9 @@ static const CGFloat QPVolCorner  = 26.0;
 static const CGFloat QPVolIconPt  = 22.0;
 static const CGFloat QPVolMiniH   = 44.0;   // 一个定时行：图标 + 标题 + 细长横条 + 倒计时，**单行**
 static const CGFloat QPVolMiniGap = 6.0;
+/// 🔴 0.1.13：用户「铃声倒计时下移一点，锁屏倒计时上移一点」——两行**对向靠拢**：
+///    第一行 +3pt、第二行 −3pt（缝隙 6pt 收掉一半多），竖条和整块内容的高度都不变。
+static const CGFloat QPVolMiniRowOffsets[QPVolumeTimerKindCount] = { 3.0, -3.0 };
 /// 步进（分钟）。松手时吸附到它的整数倍。
 /// 上限 60 分钟铺在一条 ~150pt 的细条上（≈2.5pt/分钟），1 分钟一档还拖得准；
 /// 若上限改回 120，这里再保持 1 就等于 1.2pt 一档 —— 一根手指根本分不出来，那时才该放大步进。
@@ -178,6 +181,17 @@ static UIColor *QPVolInk(BOOL covered) {
     return MAX(0.0f, MIN(1.0f, v));
 }
 
+/// 🔴 0.1.13：不让 UIControl 自己发 TouchUpInside/TouchUpOutside。
+///    0.1.12 撤了 tap 手势后，**纯点按不改值**了，但 UIControl 仍在 touchesEnded 里
+///    自己发 TouchUpInside ⇒ `barSettled:` 无条件补写一次 ⇒ 系统音量条照样弹出来
+///    （用户「点击不会调节到了，不过音量点击的时候那个系统音量条会弹出来」）。
+///    返回 NO 只是关掉 UIControl 的跟踪事件；pan 手势照常收到触摸，
+///    写入仍只由 `handlePan:` 显式发的 ValueChanged / TouchUpInside 驱动。
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    (void)touch; (void)event;
+    return NO;
+}
+
 - (void)handlePan:(UIPanGestureRecognizer *)g {
     if (self.readOnly) return;
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
@@ -293,6 +307,17 @@ static BOOL QPVolDragging(UIControl *c) {
     CGFloat w = self.bounds.size.width;
     if (w < 1.0) return 0.0f;
     return MAX(0.0f, MIN(1.0f, p.x / w));
+}
+
+/// 🔴 0.1.13：不让 UIControl 自己发 TouchUpInside/TouchUpOutside。
+///    0.1.12 撤了 tap 手势后，**纯点按不改值**了，但 UIControl 仍在 touchesEnded 里
+///    自己发 TouchUpInside ⇒ `barSettled:` 无条件补写一次 ⇒ 系统音量条照样弹出来
+///    （用户「点击不会调节到了，不过音量点击的时候那个系统音量条会弹出来」）。
+///    返回 NO 只是关掉 UIControl 的跟踪事件；pan 手势照常收到触摸，
+///    写入仍只由 `handlePan:` 显式发的 ValueChanged / TouchUpInside 驱动。
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    (void)touch; (void)event;
+    return NO;
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)g {
@@ -438,17 +463,21 @@ static BOOL QPVolDragging(UIControl *c) {
     // 🔴 倒计时那一段是**固定宽**：`mm:ss` 虽然长度恒定，但位宽定死才能和三条竖条一样
     //    在拖动/倒计时之间一动不动；靠内容自适应的话，将来文案一改条右端就跟着挪。
     // `00:00` 五个等宽字符 ≈36pt，48pt 留出余量（再靠 minimumScaleFactor 兜底）。
-    const CGFloat iconPt  = 15.0;
-    const CGFloat gap     = 7.0;
-    const CGFloat titleW  = 52.0;    // 「静音铃声」/「定时锁屏」都是 4 字
-    const CGFloat detailW = 48.0;
+    // 🔴 0.1.13：左/右侧面板的卡片只有 ~182pt，内区 ~150pt，下面这套固定宽度相加会超过
+    //    可用宽度 —— `MAX(56, ...)` 把横条顶到倒计时数字上面，看着就是「滑条变形/叠字」。
+    //    ⇒ 窄卡片整套收紧（图标/标题/读数/缝都缩），横条下限也跟着降，保证互不重叠。
+    BOOL narrow = (b.size.width < 230.0);
+    const CGFloat iconPt  = narrow ? 13.0 : 15.0;
+    const CGFloat gap     = narrow ? 5.0  : 7.0;
+    const CGFloat titleW  = narrow ? 42.0 : 52.0;    // 4 字标题缩到 10.5pt/字仍够
+    const CGFloat detailW = narrow ? 38.0 : 48.0;    // 00:00 等宽 12pt ≈36pt
     const CGFloat barH    = 34.0;    // 横条的**触摸区**；20pt 轨道居中画在里面
 
     _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
     _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);
 
     CGFloat bx = CGRectGetMaxX(_title.frame) + gap;
-    CGFloat bw = MAX(56.0, b.size.width - bx - gap - detailW);
+    CGFloat bw = MAX(narrow ? 24.0 : 56.0, b.size.width - bx - gap - detailW);
     _bar.frame = CGRectMake(bx, (b.size.height - barH) / 2.0, bw, barH);
     _detail.frame = CGRectMake(b.size.width - detailW, 0, detailW, b.size.height);
 }
@@ -735,9 +764,10 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
     y += QPVolMiniTopGap;      // 0.1.12：两个倒计时行整体下移
     CGFloat miniW = MAX(0.0, b.size.width - QPVolInset * 2);
     for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) {
-        if (i > 0) y += QPVolMiniGap;
-        _minis[i].frame = CGRectMake(QPVolInset, y, miniW, QPVolMiniH);
-        y += QPVolMiniH;
+        // 0.1.13：两行各自相对 0.1.12 的位置对向挪（铃声↓3pt、锁屏↑3pt）。
+        CGFloat rowY = y + (CGFloat)i * (QPVolMiniH + QPVolMiniGap)
+                         + QPVolMiniRowOffsets[i];
+        _minis[i].frame = CGRectMake(QPVolInset, rowY, miniW, QPVolMiniH);
     }
 }
 

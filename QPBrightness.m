@@ -120,6 +120,10 @@ BOOL QPBrightnessSet(float v) {
     if (!isfinite(v)) return NO;
     v = MAX(0.0f, MIN(1.0f, v));
 
+    // 🔴 0.1.13：亮度**只走一条写口**。0.1.12 及以前是「SBBrightnessController 写完再让 BKS
+    //    写一遍」——用户「调亮度老是有轻微闪烁，控制中心就很好」。控制中心不会同时喂两条
+    //    display transaction；我们双写等于每次 80ms 节流都把亮度过渡打断一次 ⇒ 轻微闪。
+    //    ⇒ 挑到 SBBrightnessController 就不再写 BKS；只有没挑到时才退到 BKS / UIScreen。
     BOOL sent = NO;
     if (gBright.setSel && gBright.setImp && gBright.ctl) {
         if (gBright.viaShowHUD) {
@@ -128,15 +132,12 @@ BOOL QPBrightnessSet(float v) {
             ((void (*)(id, SEL, float))objc_msgSend)(gBright.ctl, gBright.setSel, v);
         }
         sent = YES;
-    }
-    // BKS 也写一遍：SBBrightnessController 没挑到时的退路，挑到时是双保险（同一个值，无害）。
-    if (gBKSSet) {
+    } else if (gBKSSet) {
         void *txn = gBKSTxn ? gBKSTxn(kCFAllocatorDefault) : NULL;
         gBKSSet(v, 1);
         if (txn) CFRelease((CFTypeRef)txn);
         sent = YES;
-    }
-    if (!sent) {
+    } else {
         [UIScreen mainScreen].brightness = v;
         sent = YES;   // 这条在 SpringBoard 里多半无效，但至少不是"什么都没做"
     }
