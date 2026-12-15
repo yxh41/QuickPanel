@@ -362,7 +362,10 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     static int setLogCount = 0;
     if (c == QPVolumeChannelRingtone && setLogCount < 12) {
         setLogCount++;
-        QPLog(@"[volume] 铃声写入 目标=%.3f 实写=%.3f 回读=%.3f", v, vv, real);
+        // 🔴 0.1.10：顺带记「写完之后静音状态有没有被系统带翻」——用户说任何一档都会弹
+        //    「静音模式 关」，这一位是"写音量本身有没有动静音态"的直接读数（-1=读不到）。
+        QPLog(@"[volume] 铃声写入 目标=%.3f 实写=%.3f 回读=%.3f 静音@写后=%d",
+              v, vv, real, QPSilentModeGet());
     }
 
     float shown = (real >= 0.0f) ? real : vv;
@@ -569,6 +572,116 @@ static id QPRingerControl(void) {
     return r;
 }
 
+#pragma mark - 0.1.10 只读诊断：谁的「静音模式」提示
+
+/// 现场（用户原话 09:50）：「ring 铃声调节除了刚那两种情况开启会有正常静音模式提示外，
+///   其他情况的调节铃声都不会触发到静音模式的开关提示啊，这提示就是你触发的，
+///   1-100 之间调节铃声音量你都会触发「静音模式关」这个提示」。
+/// 但 09:34 的真机日志里，拖完整个 1-100 区间我们只写了**两次**静音
+///   （`开静音模式` 到底 / `关静音模式` 离底），中间 15 次 `铃声写入` 一次都没有 `[silent]` 行。
+/// ⇒ 这句提示不是我们的 `setRingerMuted:` 写出来的（我们的写每次都会打 `[silent]`）。
+/// Ring 的 selector 池里有 `activateRingerHUDFromMuteSwitch:` + `setRingerMuted:` —— 它是**显式**
+/// 调 HUD 方法控制提示时机；从没见描述过 `setRingerMuted:` 自己会弹。
+/// ⇒ 只能把「谁调了 HUD 方法」这一步抓出来：把 `SBRingerControl` 上那几个 HUD/静音写口
+///   全包一层只读日志（只打不拦，仍原样调用原实现）。
+/// 与 `QPRingerProbe` 的先后很要紧：诊断**装完之后** imp 已被换掉，所以 Probe 仍缓存原 imp，
+/// 我们自己写 `setRingerMuted:` 时打的是 `[silent]`（不经过这里的 `[hud]`），
+/// 而**别人**调 `setRingerMuted:` 会走 `[hud] ★` —— 这正好分开两边。
+
+static NSString *QPDiagStackBrief(void) {
+    NSArray<NSString *> *st = [NSThread callStackSymbols];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSUInteger i = 1; i < st.count && out.count < 4; i++) {
+        NSArray<NSString *> *tok = [st[i] componentsSeparatedByCharactersInSet:
+                                             [NSCharacterSet whitespaceCharacterSet]];
+        NSMutableArray<NSString *> *keep = [NSMutableArray array];
+        for (NSString *t in tok) {
+            if (t.length && ![t hasPrefix:@"0x"]) [keep addObject:t];
+        }
+        if (keep.count) [out addObject:[keep componentsJoinedByString:@" "]];
+    }
+    NSString *s = [out componentsJoinedByString:@" ← "];
+    if (s.length > 260) s = [[s substringToIndex:260] stringByAppendingString:@"…"];
+    return s;
+}
+
+static void QPDiagHookRingerHUD(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+
+    Class cls = objc_getClass("SBRingerControl");
+    if (!cls) return;
+
+    // ① 静音写口：抓"不是我们"的写（我们的走缓存 imp，不经这里）。
+    [
+     ^{
+        SEL sel = NSSelectorFromString(@"setRingerMuted:");
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP orig = method_getImplementation(m);
+        void (^blk)(id, BOOL) = ^(id obj, BOOL muted) {
+            static int n = 0;
+            if (n < 30) {
+                n++;
+                QPLog(@"[hud] ★ 别人调 setRingerMuted:%d 栈=%@", (int)muted, QPDiagStackBrief());
+            }
+            ((void (*)(id, SEL, BOOL))orig)(obj, sel, muted);
+        };
+        method_setImplementation(m, imp_implementationWithBlock(blk));
+     }() ];
+
+    // ② 两个 HUD 入口：提示到底是"开关切换"那条（FromMuteSwitch）还是"改音量"那条（ForVolumeChange）。
+    [
+     ^{
+        SEL sel = NSSelectorFromString(@"activateRingerHUDFromMuteSwitch:");
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP orig = method_getImplementation(m);
+        void (^blk)(id, int) = ^(id obj, int x) {
+            static int n = 0;
+            if (n < 30) { n++; QPLog(@"[hud] ★ HUD-FromMuteSwitch(%d) 栈=%@", x, QPDiagStackBrief()); }
+            ((void (*)(id, SEL, int))orig)(obj, sel, x);
+        };
+        method_setImplementation(m, imp_implementationWithBlock(blk));
+     }() ];
+    [
+     ^{
+        SEL sel = NSSelectorFromString(@"activateRingerHUDForVolumeChangeWithInitialVolume:");
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP orig = method_getImplementation(m);
+        void (^blk)(id, float) = ^(id obj, float v) {
+            static int n = 0;
+            if (n < 30) { n++; QPLog(@"[hud] ★ HUD-ForVolumeChange(%.3f) 栈=%@", v, QPDiagStackBrief()); }
+            ((void (*)(id, SEL, float))orig)(obj, sel, v);
+        };
+        method_setImplementation(m, imp_implementationWithBlock(blk));
+     }() ];
+
+    // ③ 统一的 HUD 入口（带 source 的那个）也看一眼，能看到 source 是"音量键/开关/CC"里的哪一类。
+    [
+     ^{
+        SEL sel = NSSelectorFromString(@"activateRingerHUD:withInitialVolume:fromSource:");
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP orig = method_getImplementation(m);
+        void (^blk)(id, id, float, unsigned long long) =
+            ^(id obj, id a, float v, unsigned long long src) {
+            static int n = 0;
+            if (n < 30) {
+                n++;
+                QPLog(@"[hud] ★ HUD-activate(%@, %.3f, source=%llu) 栈=%@",
+                      a, v, src, QPDiagStackBrief());
+            }
+            ((void (*)(id, SEL, id, float, unsigned long long))orig)(obj, sel, a, v, src);
+        };
+        method_setImplementation(m, imp_implementationWithBlock(blk));
+     }() ];
+
+    QPLog(@"[hud] 诊断已装好（SBRingerControl 的 4 个入口，只读不改行为）");
+}
+
 static void QPRingerProbe(void) {
     if (gQPRinger.probed) return;
     gQPRinger.probed = YES;
@@ -644,6 +757,9 @@ static void QPRingerProbe(void) {
     }
 
     gQPRinger.available = (gQPRinger.setSel != NULL);
+    // 🔴 选完刀（imp 已缓存原实现）再装诊断：我们的写走缓存 imp 打 `[silent]`，
+    //    别人的写走被换掉的 imp 打 `[hud] ★` —— 两边分得开（0.1.10 只读）。
+    QPDiagHookRingerHUD();
     QPLog(@"[silent] 选刀 set=%@ [%@] | get=%@ [%@] ⇒ %@",
           gQPRinger.setSel ? NSStringFromSelector(gQPRinger.setSel) : @"(没挑到)", setWhy,
           gQPRinger.getSel ? NSStringFromSelector(gQPRinger.getSel) : @"(没挑到)", getWhy,
