@@ -31,11 +31,50 @@ static const double  QPVolMiniStep = 1.0;
 
 #pragma mark - 一条竖滑块
 
-/// 压在白色液面上就必须是深色，否则白底白字看不见。
-/// 图标和百分比数字共用这一个出口 —— 两处各写一套，迟早一处改了另一处没改。
+/// 0.1.16：深浅两态**唯一**的墨色出口。
+/// 🔴 用动态颜色而不是在初始化时取一次 `traitCollection`：
+///    ① 自动档下系统深浅模式切换会自己重画；
+///    ② 固定深色档只要把外层 view 的 `overrideUserInterfaceStyle` 设成 Dark，
+///       同一个出口自动解析到「深色那一支」，不需要再传一遍模式布尔进来。
+/// 🔴 `covered` 指这一块被液面盖住：深色档液面是白的⇒盖住用深墨；
+///    自动档浅色界面液面是黑的⇒盖住反而要用白墨。两者各自判自己。
 static UIColor *QPVolInk(BOOL covered) {
-    return covered ? [UIColor colorWithWhite:0.12 alpha:0.92]
-                   : [UIColor colorWithWhite:1.0 alpha:0.95];
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        BOOL dark = (tc.userInterfaceStyle == UIUserInterfaceStyleDark);
+        if (covered) {
+            return dark ? [UIColor colorWithWhite:0.12 alpha:0.92]
+                        : [UIColor colorWithWhite:1.0 alpha:0.95];
+        }
+        return dark ? [UIColor colorWithWhite:1.0 alpha:0.95]
+                    : [UIColor colorWithWhite:0.12 alpha:0.92];
+    }];
+}
+
+/// 槽底与液面也走同一个两态出口。写死白色就是这次「白底白字」的病根：
+/// 薄磨砂在白色 App 页面上接近纯白，白 13% 的槽和白 88% 的液面都看不见。
+static UIColor *QPVolTrackColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+             ? [UIColor colorWithWhite:1.0 alpha:0.14]
+             : [UIColor colorWithWhite:0.0 alpha:0.12];
+    }];
+}
+
+static UIColor *QPVolFillColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+             ? [UIColor colorWithWhite:1.0 alpha:0.90]
+             : [UIColor colorWithWhite:0.12 alpha:0.88];
+    }];
+}
+
+/// 定时行文字（图标/标题/读数）共用的两态淡墨。
+static UIColor *QPVolTextColor(double darkAlpha, double lightAlpha) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+             ? [UIColor colorWithWhite:1.0 alpha:(CGFloat)darkAlpha]
+             : [UIColor colorWithWhite:0.0 alpha:(CGFloat)lightAlpha];
+    }];
 }
 
 /// 竖着的「液面」滑块：圆角槽 + 从底部往上填的白面 + 底部一个图标（其上方是百分比）。
@@ -60,7 +99,7 @@ static UIColor *QPVolInk(BOOL covered) {
 
 - (instancetype)initWithSymbol:(NSString *)symbol {
     if ((self = [super initWithFrame:CGRectZero])) {
-        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+        self.backgroundColor = QPVolTrackColor();
         self.layer.cornerRadius = QPVolCorner;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.clipsToBounds = YES;
@@ -68,7 +107,7 @@ static UIColor *QPVolInk(BOOL covered) {
         // 🔴 填充层铺满整个槽、靠 **高度** 表达液面，而不是靠改 frame 的 y。
         //    改 y 会让圆角跟着动（液面顶部出现两个圆角），看起来像两条独立的条叠在一起。
         _fill = [[UIView alloc] initWithFrame:CGRectZero];
-        _fill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        _fill.backgroundColor = QPVolFillColor();
         _fill.userInteractionEnabled = NO;
         [self addSubview:_fill];
 
@@ -170,7 +209,7 @@ static UIColor *QPVolInk(BOOL covered) {
     [self updateInkTint];
 }
 
-/// 图标和百分比数字：压在白色液面上时必须是深色，否则白底白字看不见。
+/// 图标和百分比数字：压在液面上时要用与液面相反方向的墨色，否则看不见。
 /// 🔴 判据用"液面是不是盖过这一块的底边"，不是"value 大于某个魔数" ——
 ///    魔数一改语序就错，而这条几何判据跟着布局走，不会漂。
 ///    两者**各自判自己**：液面正好夹在图标和数字之间时，本来就该一个深一个浅。
@@ -245,7 +284,7 @@ static BOOL QPVolDragging(UIControl *c) {
     return NO;
 }
 
-/// 横向的「液面」条：跟上面三条竖条**同一套视觉**（半透明圆角槽 + 纯白填充，没有圆点），
+/// 横向的「液面」条：跟上面三条竖条**同一套视觉**（圆角槽 + 液面填充，没有圆点），
 /// 只是横过来、做细。定时条和音量条一共四种形状，只有一套画法才不会各长一个样。
 ///
 /// 🔴 不用 `UISlider`：它的可见形状是「细轨道 + 一个圆点」，圆点在这里没人要；
@@ -266,7 +305,7 @@ static BOOL QPVolDragging(UIControl *c) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _track = [[UIView alloc] initWithFrame:CGRectZero];
-        _track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+        _track.backgroundColor = QPVolTrackColor();
         _track.layer.cornerRadius = QPVolFillTrackH / 2.0;
         _track.layer.cornerCurve = kCACornerCurveContinuous;
         // 填充贴到两端时靠它裁出圆角，否则会露出两个直角、看着像条从槽里溢出来。
@@ -277,7 +316,7 @@ static BOOL QPVolDragging(UIControl *c) {
         // 填充：**宽度**表达液面、x 固定 0。改 x 的话左端那两个圆角会跟着走，
         // 看起来像一条独立的小条在槽里滑动，而不是「已经过去的那一截」。
         _fill = [[UIView alloc] initWithFrame:CGRectZero];
-        _fill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        _fill.backgroundColor = QPVolFillColor();
         _fill.userInteractionEnabled = NO;
         [_track addSubview:_fill];
 
@@ -366,13 +405,13 @@ static BOOL QPVolDragging(UIControl *c) {
                                                             weight:UIImageSymbolWeightSemibold];
         _icon = [[UIImageView alloc] initWithFrame:CGRectZero];
         _icon.image = [UIImage systemImageNamed:QPVolumeTimerSymbol(kind) withConfiguration:cfg];
-        _icon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        _icon.tintColor = QPVolTextColor(0.85, 0.75);
         _icon.contentMode = UIViewContentModeScaleAspectFit;
         [self addSubview:_icon];
 
         _title = [[UILabel alloc] initWithFrame:CGRectZero];
         _title.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
-        _title.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _title.textColor = QPVolTextColor(0.92, 0.88);
         _title.text = QPVolumeTimerTitle(kind);
         _title.adjustsFontSizeToFitWidth = YES;     // 窄卡片（侧边竖排）上不让它被裁掉
         _title.minimumScaleFactor = 0.8;
@@ -383,7 +422,7 @@ static BOOL QPVolDragging(UIControl *c) {
         _detail = [[UILabel alloc] initWithFrame:CGRectZero];
         // 12pt semibold：`mm:ss` 是这一行里唯一的数字读数，太小会看成装饰。
         _detail.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
-        _detail.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+        _detail.textColor = QPVolTextColor(0.62, 0.55);
         _detail.textAlignment = NSTextAlignmentRight;
         _detail.adjustsFontSizeToFitWidth = YES;
         _detail.minimumScaleFactor = 0.72;
@@ -462,7 +501,7 @@ static BOOL QPVolDragging(UIControl *c) {
     BOOL running = QPVolumeTimerRemainingMinutes(_kind) > 0.0;
     _icon.tintColor = (_kind == QPVolumeTimerKindMuteRingtone && running)
         ? QPTintForAction(@"volume")
-        : [UIColor colorWithWhite:1.0 alpha:0.85];
+        : QPVolTextColor(0.85, 0.75);
 }
 
 - (void)layoutSubviews {
@@ -496,6 +535,10 @@ static BOOL QPVolDragging(UIControl *c) {
 #pragma mark - 整张盘
 
 @implementation QPVolumePanelView {
+    /// 0.1.16：整盘背板。固定深色档用 ThickMaterialDark，自动档回到卡片原来的薄磨砂。
+    /// 🔴 必须插在 index 0：音量条/定时行都是 subview，背板压上去会把它们盖住。
+    UIVisualEffectView *_backdrop;
+    BOOL _forceDarkApplied;     // 只是上次应用过的模式缓存（判据一律重读 QPConfig）
     QPVolumeBar *_bars[QPVolumeChannelCount];
     QPVolumeMiniRow *_minis[QPVolumeTimerKindCount];
     UILabel *_hint;
@@ -513,6 +556,20 @@ static BOOL QPVolDragging(UIControl *c) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor clearColor];
+
+        // 🔴 0.1.16：背板先插到最底层（index 0），再挂内容。
+        //    固定深色档同时把整个音量盘 override 成 Dark —— 上面那些动态颜色
+        //    据此自动解析成白槽/白液面/白字，深浅两态共用一份代码。
+        BOOL forceDark = [QPConfig shared].volumePanelForceDark;
+        UIBlurEffectStyle style = forceDark ? UIBlurEffectStyleSystemThickMaterialDark
+                                            : UIBlurEffectStyleSystemThinMaterial;
+        _backdrop = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
+        _backdrop.userInteractionEnabled = NO;   // 触摸穿过背板，归上面的滑块
+        _backdrop.hidden = !forceDark;            // 自动档不叠第二层磨砂，沿用卡片那一层
+        [self insertSubview:_backdrop atIndex:0];
+        self.overrideUserInterfaceStyle = forceDark ? UIUserInterfaceStyleDark
+                                                    : UIUserInterfaceStyleUnspecified;
+        _forceDarkApplied = forceDark;
 
         // 第三条 0.0.98 起是屏幕亮度（sun.max.fill），不再是闹钟音量。
         NSArray<NSString *> *symbols = @[ @"speaker.wave.2.fill", @"bell.fill", @"sun.max.fill" ];
@@ -610,7 +667,26 @@ static BOOL QPVolDragging(UIControl *c) {
     _observer = nil;
 }
 
+/// 深色/自动开关每次进面板重读一次（设置页 commit 已让 QPConfig 重载）。
+/// 🔴 只在模式**真的变了**才改 effect/style：每次开面板都重新赋 effect 会让磨砂层
+///    重绘一次，看起来像卡片闪一下 —— 那会被误认成亮度/频闪问题。
+- (void)applyAppearance {
+    BOOL forceDark = [QPConfig shared].volumePanelForceDark;
+    if (forceDark == _forceDarkApplied) return;
+    UIBlurEffectStyle style = forceDark ? UIBlurEffectStyleSystemThickMaterialDark
+                                        : UIBlurEffectStyleSystemThinMaterial;
+    _backdrop.effect = [UIBlurEffect effectWithStyle:style];
+    _backdrop.hidden = !forceDark;                // 自动档不叠第二层磨砂
+    self.overrideUserInterfaceStyle = forceDark ? UIUserInterfaceStyleDark
+                                                : UIUserInterfaceStyleUnspecified;
+    _forceDarkApplied = forceDark;
+    QPLog(@"[volume] 盘外观 ⇒ %@（深色底=%d）", forceDark ? @"固定深色" : @"自动", (int)forceDark);
+}
+
 - (void)reloadFromSystem {
+    // 外观开关排在读数前面：一次进面板就把背板/墨色切到新档，再画数值。
+    [self applyAppearance];
+
     // 探测 + 读数在这里发生（幂等，结果进程内缓存）。
     _available = QPVolumeAvailable();
     // 百分比开关每次进面板读一次：设置页改完不用 respring，下次打开就是新状态。
@@ -758,6 +834,7 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
+    _backdrop.frame = b;        // 跟随卡片内容矩形；圆角由外层 card 的 clipsToBounds 裁出
     // 下面两个定时小滑块是固定高度（它们不是一个能被压扁的东西：滑块太矮就拖不准），
     // 所以反过来让**竖条**吃掉剩下的空间。竖条变矮只是好看不好看，滑块变矮就没法用了。
     CGFloat minisH = QPVolMiniH * (CGFloat)QPVolumeTimerKindCount

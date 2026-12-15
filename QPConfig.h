@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.1.15"
+#define QP_VERSION "0.1.16"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -83,6 +83,10 @@ UIColor *QPTintForAction(NSString *action);
 //    也就是"面板不会因为点外面被关"，代价是点到的图标会正常响应。
 //    「关掉」必须是"我们的手离开这条路"，否则等于开关没生效（见 QPHandleOutsideTouch）。
 @property (nonatomic, readonly) BOOL dismissOnOutsideTap;
+// 🔴 默认 YES。音量面板固定用深色磨砂背板 + 白墨，保证在白色 App 页面上仍看得清。
+//    关掉 = 自动：背板回到系统薄磨砂，墨色跟随系统深浅模式（深色界面白字、浅色界面黑字）。
+//    注意「系统是深色」不等于「背面是白的」—— 后者正是自动档仍会白底白字的场景。
+@property (nonatomic, readonly) BOOL volumePanelForceDark;
 // 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）
 //   + jelly（果冻·软）/ jellyhard（果冻·硬）/ jellywob（果冻·横向晃）。
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。

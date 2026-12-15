@@ -342,6 +342,13 @@ static NSString *QPDismissOutsideDetail(BOOL on) {
               : @"点面板外面不收起，点击照常落到下面的界面";
 }
 
+/// 「音量盘固定深色」那行。两态必须说清「自动档在白色页面上会看不见」，
+/// 否则用户拨到自动后遇到白底白字，会以为这个开关没生效。
+static NSString *QPVolDarkDetail(BOOL on) {
+    return on ? @"固定深色底 + 白字，白色 App 页面也看得清"
+              : @"自动：跟随系统深浅，白色页面可能看不清";
+}
+
 /// 按钮表的指纹：任何字段变化都会体现在 JSON 字节里。
 ///
 /// 🔴 为什么用 `NSJSONWritingSortedKeys`：字典键序不保证稳定，不排序的话
@@ -1892,7 +1899,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
-        case QPSectionVolume:  return 2;   // 显示百分比 / 点面板外收起
+        case QPSectionVolume:  return 3;   // 显示百分比 / 点面板外收起 / 音量盘固定深色
         case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
@@ -2005,6 +2012,15 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         }
 
         case QPSectionVolume: {
+            if (ip.row == 2) {
+                BOOL dark = QPBool(doc, @"volumePanelForceDark", YES);
+                QPSettingCell *c = QPMakeCell(@[ @"circle.lefthalf.filled", @"moon" ],
+                                              QPTintForAction(@"volume"),
+                                              @"音量盘固定深色",
+                                              QPVolDarkDetail(dark), NO, NO);
+                c.accessoryView = [self switchOn:dark action:@selector(volumePanelDarkChanged:)];
+                return c;
+            }
             if (ip.row == 1) {
                 BOOL outside = QPBool(doc, @"dismissOnOutsideTap", YES);
                 QPSettingCell *c1 = QPMakeCell(@[ @"hand.tap", @"cursorarrow" ],
@@ -2285,6 +2301,15 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionVolume];
     if (!c) { [self reloadSection:QPSectionVolume]; return; }
     c.cellDetail = QPVolPercentDetail(sw.on);
+}
+
+- (void)volumePanelDarkChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"volumePanelForceDark"] = @(sw.on);
+    [[QPStore shared] commit];      // commit 连带 QPConfig 重载，下次开面板即新外观
+    // 就地改副标题，不整节 reload（会重建正在被拨的开关、闪实底）。
+    QPSettingCell *c = [self visibleSettingCellAtRow:2 inSection:QPSectionVolume];
+    if (!c) { [self reloadSection:QPSectionVolume]; return; }
+    c.cellDetail = QPVolDarkDetail(sw.on);
 }
 
 #pragma mark 选择
