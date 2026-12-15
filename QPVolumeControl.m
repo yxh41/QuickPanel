@@ -614,70 +614,70 @@ static void QPDiagHookRingerHUD(void) {
     if (!cls) return;
 
     // ① 静音写口：抓"不是我们"的写（我们的走缓存 imp，不经这里）。
-    [
-     ^{
+    {
         SEL sel = NSSelectorFromString(@"setRingerMuted:");
         Method m = class_getInstanceMethod(cls, sel);
-        if (!m) return;
-        IMP orig = method_getImplementation(m);
-        void (^blk)(id, BOOL) = ^(id obj, BOOL muted) {
-            static int n = 0;
-            if (n < 30) {
-                n++;
-                QPLog(@"[hud] ★ 别人调 setRingerMuted:%d 栈=%@", (int)muted, QPDiagStackBrief());
-            }
-            ((void (*)(id, SEL, BOOL))orig)(obj, sel, muted);
-        };
-        method_setImplementation(m, imp_implementationWithBlock(blk));
-     }() ];
+        if (m) {
+            IMP orig = method_getImplementation(m);
+            void (^blk)(id, BOOL) = ^(id obj, BOOL muted) {
+                static int n = 0;
+                if (n < 30) {
+                    n++;
+                    QPLog(@"[hud] ★ 别人调 setRingerMuted:%d 栈=%@", (int)muted, QPDiagStackBrief());
+                }
+                ((void (*)(id, SEL, BOOL))orig)(obj, sel, muted);
+            };
+            method_setImplementation(m, imp_implementationWithBlock(blk));
+        }
+    }
 
     // ② 两个 HUD 入口：提示到底是"开关切换"那条（FromMuteSwitch）还是"改音量"那条（ForVolumeChange）。
-    [
-     ^{
+    {
         SEL sel = NSSelectorFromString(@"activateRingerHUDFromMuteSwitch:");
         Method m = class_getInstanceMethod(cls, sel);
-        if (!m) return;
-        IMP orig = method_getImplementation(m);
-        void (^blk)(id, int) = ^(id obj, int x) {
-            static int n = 0;
-            if (n < 30) { n++; QPLog(@"[hud] ★ HUD-FromMuteSwitch(%d) 栈=%@", x, QPDiagStackBrief()); }
-            ((void (*)(id, SEL, int))orig)(obj, sel, x);
-        };
-        method_setImplementation(m, imp_implementationWithBlock(blk));
-     }() ];
-    [
-     ^{
+        if (m) {
+            IMP orig = method_getImplementation(m);
+            void (^blk)(id, int) = ^(id obj, int x) {
+                static int n = 0;
+                if (n < 30) { n++; QPLog(@"[hud] ★ HUD-FromMuteSwitch(%d) 栈=%@", x, QPDiagStackBrief()); }
+                ((void (*)(id, SEL, int))orig)(obj, sel, x);
+            };
+            method_setImplementation(m, imp_implementationWithBlock(blk));
+        }
+    }
+    {
         SEL sel = NSSelectorFromString(@"activateRingerHUDForVolumeChangeWithInitialVolume:");
         Method m = class_getInstanceMethod(cls, sel);
-        if (!m) return;
-        IMP orig = method_getImplementation(m);
-        void (^blk)(id, float) = ^(id obj, float v) {
-            static int n = 0;
-            if (n < 30) { n++; QPLog(@"[hud] ★ HUD-ForVolumeChange(%.3f) 栈=%@", v, QPDiagStackBrief()); }
-            ((void (*)(id, SEL, float))orig)(obj, sel, v);
-        };
-        method_setImplementation(m, imp_implementationWithBlock(blk));
-     }() ];
+        if (m) {
+            IMP orig = method_getImplementation(m);
+            void (^blk)(id, float) = ^(id obj, float v) {
+                static int n = 0;
+                if (n < 30) { n++; QPLog(@"[hud] ★ HUD-ForVolumeChange(%.3f) 栈=%@", v, QPDiagStackBrief()); }
+                ((void (*)(id, SEL, float))orig)(obj, sel, v);
+            };
+            method_setImplementation(m, imp_implementationWithBlock(blk));
+        }
+    }
 
     // ③ 统一的 HUD 入口（带 source 的那个）也看一眼，能看到 source 是"音量键/开关/CC"里的哪一类。
-    [
-     ^{
+    {
         SEL sel = NSSelectorFromString(@"activateRingerHUD:withInitialVolume:fromSource:");
         Method m = class_getInstanceMethod(cls, sel);
-        if (!m) return;
-        IMP orig = method_getImplementation(m);
-        void (^blk)(id, id, float, unsigned long long) =
-            ^(id obj, id a, float v, unsigned long long src) {
-            static int n = 0;
-            if (n < 30) {
-                n++;
-                QPLog(@"[hud] ★ HUD-activate(%@, %.3f, source=%llu) 栈=%@",
-                      a, v, src, QPDiagStackBrief());
-            }
-            ((void (*)(id, SEL, id, float, unsigned long long))orig)(obj, sel, a, v, src);
-        };
-        method_setImplementation(m, imp_implementationWithBlock(blk));
-     }() ];
+        if (m) {
+            IMP orig = method_getImplementation(m);
+            void (^blk)(id, id, float, unsigned long long) =
+                ^(id obj, id a, float v, unsigned long long src) {
+                static int n = 0;
+                if (n < 30) {
+                    n++;
+                    QPLog(@"[hud] ★ HUD-activate(%@, %.3f, source=%llu) 栈=%@",
+                          a, v, src, QPDiagStackBrief());
+                }
+                ((void (*)(id, SEL, id, float, unsigned long long))orig)(obj, sel, a, v, src);
+            };
+            method_setImplementation(m, imp_implementationWithBlock(blk));
+        }
+    }
 
     QPLog(@"[hud] 诊断已装好（SBRingerControl 的 4 个入口，只读不改行为）");
 }
