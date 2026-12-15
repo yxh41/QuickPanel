@@ -31,13 +31,12 @@ static const double  QPVolMiniStep = 1.0;
 
 #pragma mark - 一条竖滑块
 
-/// 0.1.16：深浅两态**唯一**的墨色出口。
+/// 0.1.16 引入、0.1.18 收口：深浅两态**唯一**的墨色出口，纯跟随系统 trait。
 /// 🔴 用动态颜色而不是在初始化时取一次 `traitCollection`：
-///    ① 自动档下系统深浅模式切换会自己重画；
-///    ② 固定深色档只要把外层 view 的 `overrideUserInterfaceStyle` 设成 Dark，
-///       同一个出口自动解析到「深色那一支」，不需要再传一遍模式布尔进来。
-/// 🔴 `covered` 指这一块被液面盖住：深色档液面是白的⇒盖住用深墨；
-///    自动档浅色界面液面是黑的⇒盖住反而要用白墨。两者各自判自己。
+///    系统深浅模式切换会自己重画，不需要额外传模式布尔，也不需要 override 外观。
+/// 🔴 `covered` 指这一块被液面盖住：深色界面液面是白的⇒盖住用深墨；
+///    浅色界面液面是黑的⇒盖住反而要用白墨。两者各自判自己。
+/// ⚠️ 判据是系统深浅，不是背面页面的实际颜色：系统深色 + App 白页时仍是深色那一支。
 static UIColor *QPVolInk(BOOL covered) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         BOOL dark = (tc.userInterfaceStyle == UIUserInterfaceStyleDark);
@@ -535,9 +534,6 @@ static BOOL QPVolDragging(UIControl *c) {
 #pragma mark - 整张盘
 
 @implementation QPVolumePanelView {
-    /// 0.1.16：整盘背板。固定深色档用 ThickMaterialDark，自动档回到卡片原来的薄磨砂。
-    /// 🔴 必须插在 index 0：音量条/定时行都是 subview，背板压上去会把它们盖住。
-    UIVisualEffectView *_backdrop;
     QPVolumeBar *_bars[QPVolumeChannelCount];
     QPVolumeMiniRow *_minis[QPVolumeTimerKindCount];
     UILabel *_hint;
@@ -556,14 +552,8 @@ static BOOL QPVolDragging(UIControl *c) {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor clearColor];
 
-        // 🔴 0.1.16 引入、0.1.17 收口：深色背板常驻，设置里的开关撤掉。
-        //    背板先插到最底层（index 0），再把整个音量盘 override 成 Dark ——
-        //    上面那些动态颜色据此解析成白槽/白液面/白字，深浅两态共用一份代码。
-        _backdrop = [[UIVisualEffectView alloc]
-            initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
-        _backdrop.userInteractionEnabled = NO;   // 触摸穿过背板，归上面的滑块
-        [self insertSubview:_backdrop atIndex:0];
-        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        // 🔴 0.1.18：不给自己加背板、也不 override 外观 —— 直接坐在卡片那层系统薄磨砂上，
+        //    上面那些动态颜色按系统深浅自己换墨。固定深色那套已按用户要求撤掉。
 
         // 第三条 0.0.98 起是屏幕亮度（sun.max.fill），不再是闹钟音量。
         NSArray<NSString *> *symbols = @[ @"speaker.wave.2.fill", @"bell.fill", @"sun.max.fill" ];
@@ -809,7 +799,6 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    _backdrop.frame = b;        // 跟随卡片内容矩形；圆角由外层 card 的 clipsToBounds 裁出
     // 下面两个定时小滑块是固定高度（它们不是一个能被压扁的东西：滑块太矮就拖不准），
     // 所以反过来让**竖条**吃掉剩下的空间。竖条变矮只是好看不好看，滑块变矮就没法用了。
     CGFloat minisH = QPVolMiniH * (CGFloat)QPVolumeTimerKindCount
