@@ -703,6 +703,15 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
     //    `handlePan:` 的 Changed 一秒几十次 ⇒ 跨到底部那条线时每次都试着写 `setRingerMuted:`，
     //    系统每写一次就弹一次「静音模式」提示。现在只在 `barSettled:`（松手）判一次：
     //    拖动过程中条正常跟手，松手才真的静音/复原 —— 跟 Ring 一样只在"0 的两端"各响一次。
+    // 🔴 0.1.15：亮度**不节流**。ReachDeck 源码 `rbBrightnessChanged:` 每次 touch move
+    //    都直接 `rbq_brightnessSet`（每秒几十次），所以持续滑动跟 CC 一样顺。
+    //    我们 0.1.04 起给三条通道统一套了 80ms 节流（每秒最多 12 次）⇒ 亮度按 12 级台阶跳，
+    //    用户看到的就是「轻微频闪/一顿一顿」。音量/铃声保留节流（那是 mediaserverd IPC，
+    //    一秒几十次会拖慢整个 SpringBoard），只有亮度这条走 BKS 本地调用，可以每次都写。
+    if (c == QPVolumeChannelBrightness) {
+        QPVolumeSet(c, rawTarget);
+        return;
+    }
     CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
     if (now - _lastWrite[c] < QPVolWriteInterval) return;   // 节流：只让 UI 跟手，不写系统
     _lastWrite[c] = now;

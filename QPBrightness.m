@@ -25,22 +25,17 @@ static NSString *QPBrightSkeleton(const char *enc) {
 typedef float (*QPBKSGetFn)(void);
 typedef void  (*QPBKSSetFn)(float, int);
 typedef void *(*QPBKSTxnCreateFn)(CFAllocatorRef);
-/// 🔴 0.1.14：CC/ReachDeck 那种「持续滑动不闪」靠的是带 duration 的 transaction，
-///    不是 `BKSDisplayBrightnessSet(v, 1)` 那种瞬间写（每 80ms 打断一次过渡 ⇒ 轻微闪）。
-typedef void (*QPBKSTxnSetFn)(void *, float, double);
 
 static QPBKSGetFn       gBKSGet = NULL;
 static QPBKSSetFn       gBKSSet = NULL;
 static QPBKSTxnCreateFn gBKSTxn = NULL;
-static QPBKSTxnSetFn    gBKSTxnSet = NULL;
 static BOOL             gBKSProbed = NO;
 
 static void QPBKSDlsym(void *h) {
     if (!h) return;
-    if (!gBKSGet)    gBKSGet    = (QPBKSGetFn)dlsym(h, "BKSDisplayBrightnessGetCurrent");
-    if (!gBKSSet)    gBKSSet    = (QPBKSSetFn)dlsym(h, "BKSDisplayBrightnessSet");
-    if (!gBKSTxn)    gBKSTxn    = (QPBKSTxnCreateFn)dlsym(h, "BKSDisplayBrightnessTransactionCreate");
-    if (!gBKSTxnSet) gBKSTxnSet = (QPBKSTxnSetFn)dlsym(h, "BKSDisplayBrightnessTransactionSet");
+    if (!gBKSGet) gBKSGet = (QPBKSGetFn)dlsym(h, "BKSDisplayBrightnessGetCurrent");
+    if (!gBKSSet) gBKSSet = (QPBKSSetFn)dlsym(h, "BKSDisplayBrightnessSet");
+    if (!gBKSTxn) gBKSTxn = (QPBKSTxnCreateFn)dlsym(h, "BKSDisplayBrightnessTransactionCreate");
 }
 
 static void QPBKSProbe(void) {
@@ -48,7 +43,7 @@ static void QPBKSProbe(void) {
     gBKSProbed = YES;
     // 先试全局（roothide 下库可能已加载），没有的符号再 dlopen 补一次。
     QPBKSDlsym(RTLD_DEFAULT);
-    if (!gBKSGet || !gBKSSet || !gBKSTxn || !gBKSTxnSet) {
+    if (!gBKSGet || !gBKSSet || !gBKSTxn) {
         QPBKSDlsym(dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
                           RTLD_LAZY));
     }
@@ -99,11 +94,10 @@ static void QPBrightProbe(void) {
         }
     }
     gBright.available = (gBright.setSel != NULL) || (gBKSSet != NULL);
-    QPLog(@"[bright] 选刀 set=%@%@ | BKS get=%@ set=%@ txn=%@/%@ ⇒ %@",
+    QPLog(@"[bright] 选刀 set=%@%@ | BKS get=%@ set=%@ txn=%@ ⇒ %@",
           gBright.setSel ? NSStringFromSelector(gBright.setSel) : @"(没挑到)",
           gBright.viaShowHUD ? @"(showHUD:NO)" : @"",
-          gBKSGet ? @"有" : @"无", gBKSSet ? @"有" : @"无",
-          gBKSTxn ? @"有" : @"无", gBKSTxnSet ? @"有" : @"无",
+          gBKSGet ? @"有" : @"无", gBKSSet ? @"有" : @"无", gBKSTxn ? @"有" : @"无",
           gBright.available ? @"可用" : @"不可用");
 }
 
@@ -126,10 +120,13 @@ BOOL QPBrightnessSet(float v) {
     if (!isfinite(v)) return NO;
     v = MAX(0.0f, MIN(1.0f, v));
 
-    // 🔴 0.1.13：亮度**只走一条写口**。0.1.12 及以前是「SBBrightnessController 写完再让 BKS
-    //    写一遍」——用户「调亮度老是有轻微闪烁，控制中心就很好」。控制中心不会同时喂两条
-    //    display transaction；我们双写等于每次 80ms 节流都把亮度过渡打断一次 ⇒ 轻微闪。
-    //    ⇒ 挑到 SBBrightnessController 就不再写 BKS；只有没挑到时才退到 BKS / UIScreen。
+    // 🔴 0.1.15：照 ReachDeck 源码（用户自己的插件，yxh41/ReachDeck RBQuickControlsCard.m
+    //    `rbq_brightnessSet`）**逐字对齐**：SBBrightnessController 挑到就用它，
+    //    然后 **BKS 照样写一遍**（`BKSDisplayBrightnessSet(v,1)` 包在 transaction 里），
+    //    最后 UIScreen 兜底。0.1.13 改成「controller 挑到就不写 BKS」是错的：
+    //    0.1.14 的 `BKSDisplayBrightnessTransactionSet` 更是我自己猜的，ReachDeck 根本没有。
+    //    真正手感差别在**写频**：ReachDeck 每次 ValueChanged 都写（见 QPVolumePanel.m），
+    //    我们的 80ms 节流才是「一顿一顿」的根因（见下面的 0.1.15 注释）。
     BOOL sent = NO;
     if (gBright.setSel && gBright.setImp && gBright.ctl) {
         if (gBright.viaShowHUD) {
@@ -138,25 +135,14 @@ BOOL QPBrightnessSet(float v) {
             ((void (*)(id, SEL, float))objc_msgSend)(gBright.ctl, gBright.setSel, v);
         }
         sent = YES;
-    } else if (gBKSSet) {
-        // 🔴 0.1.14：qp(4).log 实证这台机器**没有** SBBrightnessController，0.1.13 的
-        //    "挑到 controller 就不写 BKS"在这台机器上等于没改（仍走 BKS）。
-        //    真正手感差别在写法：`BKSDisplayBrightnessSet(v,1)` 是瞬间写，CC 每一帧都把
-        //    之前的过渡打断 ⇒ 缓慢滑动一顿一顿。改用 CC 同类的 transaction + duration，
-        //    让亮度在 0.15s 内平滑跟上手指；符号不在时退回瞬间写，绝不崩。
-        if (gBKSTxn && gBKSTxnSet) {
-            void *txn = gBKSTxn(kCFAllocatorDefault);
-            if (txn) {
-                gBKSTxnSet(txn, v, 0.15);
-                CFRelease((CFTypeRef)txn);
-            } else {
-                gBKSSet(v, 1);
-            }
-        } else {
-            gBKSSet(v, 1);
-        }
+    }
+    if (gBKSSet) {
+        void *txn = gBKSTxn ? gBKSTxn(kCFAllocatorDefault) : NULL;
+        gBKSSet(v, 1);
+        if (txn) CFRelease((CFTypeRef)txn);
         sent = YES;
-    } else {
+    }
+    if (!sent) {
         [UIScreen mainScreen].brightness = v;
         sent = YES;   // 这条在 SpringBoard 里多半无效，但至少不是"什么都没做"
     }
