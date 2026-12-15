@@ -51,11 +51,11 @@ static UIColor *QPVolInk(BOOL covered) {
 }
 
 /// 槽底与液面也走同一个两态出口。写死白色就是这次「白底白字」的病根：
-/// 薄磨砂在白色 App 页面上接近纯白，白 13% 的槽和白 88% 的液面都看不见。
+/// 薄磨砂在白色 App 页面上接近纯白，白 12% 的槽和白 88% 的液面都看不见。
 static UIColor *QPVolTrackColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
-             ? [UIColor colorWithWhite:1.0 alpha:0.14]
+             ? [UIColor colorWithWhite:1.0 alpha:0.12]
              : [UIColor colorWithWhite:0.0 alpha:0.12];
     }];
 }
