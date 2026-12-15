@@ -211,9 +211,12 @@ static NSString *QPClockText(double minutes) {
     return [NSString stringWithFormat:@"%02ld:%02ld", total / 60, total % 60];
 }
 
-/// 横向定时条的轨道粗细。「细长」= 轨道 14pt，圆角半径取半高（正好是胶囊）。
+/// 横向定时条的轨道粗细。「细长」= 轨道 20pt，圆角半径取半高（正好是胶囊）。
+/// 🔴 0.1.09：用户「下面两个倒计时可以再粗些，还有空间的」—— 粗是**轨道高度**这一条，
+///    行高（`QPVolMiniH` 44）和触摸区（`barH` 34）都不动，只把槽画胖一点，
+///    所以三条竖条的高度一分不让。圆角半径跟着走（取半高才是胶囊）。
 /// 🔴 这一条是**长相**；手指点不点得中是控件高度（`barH` 34pt）那一条的事，两者分开。
-static const CGFloat QPVolFillTrackH = 14.0;
+static const CGFloat QPVolFillTrackH = 20.0;
 
 /// 控件此刻是不是正被拖着。判据用手势的**实时状态**（可实测），
 /// 不用自己维护的布尔 —— 那个一旦漏复位，这条滑块就永久不刷新了。
@@ -231,7 +234,7 @@ static BOOL QPVolDragging(UIControl *c) {
 /// 🔴 不用 `UISlider`：它的可见形状是「细轨道 + 一个圆点」，圆点在这里没人要；
 ///    而且上面三条竖条那种「整条被填满的液体」UISlider 根本表达不了，两套画法必然长得不一样。
 ///
-/// 🔴 控件自身**比轨道高**：轨道只有 10pt，若把 bounds 也做成 10pt，手指几乎点不中、
+/// 🔴 控件自身**比轨道高**：轨道 20pt（0.1.09 加粗），若把 bounds 也做成 20pt，手指几乎点不中、
 ///    拖两下就滑出手指。触摸区 34pt、轨道居中画在里面，手感按控件算、长相按轨道算。
 @interface QPVolFillBar : UIControl
 @property (nonatomic) float value;      // 0..1
@@ -456,7 +459,7 @@ static BOOL QPVolDragging(UIControl *c) {
     const CGFloat gap     = 7.0;
     const CGFloat titleW  = 52.0;    // 「静音铃声」/「定时锁屏」都是 4 字
     const CGFloat detailW = 48.0;
-    const CGFloat barH    = 34.0;    // 横条的**触摸区**；14pt 轨道居中画在里面
+    const CGFloat barH    = 34.0;    // 横条的**触摸区**；20pt 轨道居中画在里面
 
     _icon.frame = CGRectMake(0, (b.size.height - iconPt) / 2.0, iconPt, iconPt);
     _title.frame = CGRectMake(iconPt + gap, 0, titleW, b.size.height);

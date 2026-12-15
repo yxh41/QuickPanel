@@ -665,11 +665,28 @@ int QPSilentModeGet(void) {
     return r ? 1 : 0;
 }
 
+static BOOL QPRingerGetSharesSetter(void);   // 定义在下面「滑块到底 = 真静音」那段
+
 int QPSilentModeApply(BOOL on) {
     QPRingerProbe();
     if (!gQPRinger.setSel || !gQPRinger.setImp || !gQPRinger.ringer) return -1;
 
     int before = QPSilentModeGet();
+
+    // 🔴 0.1.09：跟 Ring 的 `cmp` + `b.eq` 完全一样 —— 读回**状态已经等于目标**就不写。
+    //    现场（用户原话）：「快捷面板的还是只要一调动铃声音量就会有提示，跟ring一样就好，
+    //    就调到0，跟从0往上调，这两种情况有静音模式的开关提示就正常」。
+    //    系统那把我们每写一次 `setRingerMuted:` 就弹一次提示，而"状态没变"的那次写
+    //    唯一的效果就是弹一个提示 —— 所以总闸放这里：**所有 caller**（拖动、定时复原、
+    //    定时重试、别的按钮）都不会再写出一次无变化的静音。
+    // 🔴 只有「读刀和写刀同一个对象」才敢用这个读数：兜底读是 SpringBoard 的
+    //    `_accessibilityIsRingerMuted`，跟写刀不同域，读成相同不代表真的相同。
+    if (QPRingerGetSharesSetter() && before >= 0 && ((before ? 1 : 0) == (on ? 1 : 0))) {
+        QPLog(@"[silent] 已经是%@ ⇒ 不写（状态没变，省一次「静音模式」提示）",
+              on ? @"静音" : @"响铃");
+        return 1;
+    }
+
     BOOL sent = NO;
     if (gQPRinger.viaToggle) {
         // toggle 只能翻状态：先读现在是什么，跟目标不一样才翻一次。
