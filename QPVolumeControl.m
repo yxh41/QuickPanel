@@ -331,6 +331,19 @@ float QPVolumeTargetValue(QPVolumeChannel c, float display) {
     return MAX(0.0f, MIN(1.0f, display));
 }
 
+/// 我们正在调 `setVolumeTo:forCategory:` 的那一刻为 YES（只包住那一次同步 IPC）。
+///
+/// 🔴 0.1.11 真机实证（0.1.10 的 `[hud]` 诊断，10:12 日志）：
+///    `铃声写入 目标=0.385 实写=0.385 回读=0.385 静音@写后=0`
+///    `[hud] ★ HUD-ForVolumeChange(0.385) 栈=1 QuickPanel.dylib … ← 2 SpringBoard …`
+///    ⇒ 每次写铃声音量，SpringBoard 都会同步调 `SBRingerControl
+///      -activateRingerHUDForVolumeChangeWithInitialVolume:` 弹 ringer HUD；
+///      它**不是** `setRingerMuted:` 的副作用（写后静音态没变）。
+///    Ring 的条在控制中心里，同一写不会有这个 HUD ⇒ 它那边只有 0 / 从 0 的开关提示。
+///    ⇒ 我们只在自己写的那一下（`sQPVolWriteInFlight`）把这个 HUD 拦掉，对齐 Ring；
+///      `activateRingerHUDFromMuteSwitch:`（真静音开关那下）**不拦**。
+static BOOL sQPVolWriteInFlight = NO;
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
     if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
@@ -347,7 +360,11 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     float vv = QPVolumeSnap(c, v);
     NSString *cat = QPCategoryFor(c);
     QPSetFn fn = (QPSetFn)gQPVol.setImp;
+    // 只对铃声通道置位：`ForVolumeChange` 那个 ringer HUD 只跟铃声走，
+    // 媒体写入别一起被卷进来（面板自己会显示媒体条）。
+    sQPVolWriteInFlight = (c == QPVolumeChannelRingtone);
     fn(sc, gQPVol.setter, vv, cat);
+    sQPVolWriteInFlight = NO;
 
     // 🔴 0.1.01：程序写音量时系统**不发** SystemVolumeDidChange 广播（0.0.91 就发现，
     //    当时靠 0.5s 轮询兜住面板）。控制中心监听这条广播 ⇒ 我们在面板改铃声后，
@@ -652,6 +669,13 @@ static void QPDiagHookRingerHUD(void) {
             IMP orig = method_getImplementation(m);
             void (^blk)(id, float) = ^(id obj, float v) {
                 static int n = 0;
+                // 🔴 0.1.11：这个 HUD 是"我们写铃声音量"触发的（0.1.10 日志栈实证）。
+                //    只在自己写的那一下拦掉（`sQPVolWriteInFlight`），对齐 Ring：
+                //    别的来源（音量键等）照旧弹，`FromMuteSwitch` 那条也不动。
+                if (sQPVolWriteInFlight) {
+                    if (n < 30) { n++; QPLog(@"[hud] 我们写铃声音量触发 ⇒ 不弹 ringer HUD（对齐 Ring）"); }
+                    return;
+                }
                 if (n < 30) { n++; QPLog(@"[hud] ★ HUD-ForVolumeChange(%.3f) 栈=%@", v, QPDiagStackBrief()); }
                 ((void (*)(id, SEL, float))orig)(obj, sel, v);
             };
@@ -665,15 +689,18 @@ static void QPDiagHookRingerHUD(void) {
         Method m = class_getInstanceMethod(cls, sel);
         if (m) {
             IMP orig = method_getImplementation(m);
-            void (^blk)(id, id, float, unsigned long long) =
-                ^(id obj, id a, float v, unsigned long long src) {
+            // 🔴 签名按类型骨架 `v@:ifQ`：第一个参数是 **int**，不是对象。
+            //    0.1.10 写成 id 又用 %@ 打 ⇒ 把 int 当对象发 description，SpringBoard 当场
+            //    崩进安全模式（用户 10:12「一调铃声音量就安全模式」）。
+            void (^blk)(id, int, float, unsigned long long) =
+                ^(id obj, int a, float v, unsigned long long src) {
                 static int n = 0;
                 if (n < 30) {
                     n++;
-                    QPLog(@"[hud] ★ HUD-activate(%@, %.3f, source=%llu) 栈=%@",
+                    QPLog(@"[hud] ★ HUD-activate(%d, %.3f, source=%llu) 栈=%@",
                           a, v, src, QPDiagStackBrief());
                 }
-                ((void (*)(id, SEL, id, float, unsigned long long))orig)(obj, sel, a, v, src);
+                ((void (*)(id, SEL, int, float, unsigned long long))orig)(obj, sel, a, v, src);
             };
             method_setImplementation(m, imp_implementationWithBlock(blk));
         }
