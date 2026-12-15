@@ -11,7 +11,11 @@ const CGFloat QPVolumePanelHeight = 292.0;
 
 static const CGFloat QPVolInset   = 16.0;   // 与网格同一套左右边距
 static const CGFloat QPVolTopPad  = 14.0;
-static const CGFloat QPVolBotPad  = 16.0;
+/// 🔴 0.1.12：两个倒计时行整体**下移 8pt**（用户「倒计时铃声的位置可以下移动一些」）。
+///    做法是把底部留白 16→8 让出来，再在「竖条/提示」与第一个倒计时行之间插同样 8pt 的间隔
+///    ⇒ `barH` 公式里两项一增一减正好抵消，**三条竖条高度不变**。
+static const CGFloat QPVolBotPad  = 8.0;
+static const CGFloat QPVolMiniTopGap = 8.0;
 static const CGFloat QPVolGap     = 12.0;   // 三条之间的缝
 static const CGFloat QPVolCorner  = 26.0;
 static const CGFloat QPVolIconPt  = 22.0;
@@ -85,10 +89,8 @@ static UIColor *QPVolInk(BOOL covered) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
                                         initWithTarget:self action:@selector(handlePan:)];
         [self addGestureRecognizer:pan];
-        // 点一下也要能设：只有 pan 的话"点在中段"什么都不发生，用户会以为条坏了。
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
-                                        initWithTarget:self action:@selector(handleTap:)];
-        [self addGestureRecognizer:tap];
+        // 🔴 0.1.12：**只留拖动，不要点按改值** —— 用户「不然不小心点到就调整了」。
+        //    点一下（没拖）什么都不发生是故意的：值只跟拖动走。
     }
     return self;
 }
@@ -187,14 +189,6 @@ static UIColor *QPVolInk(BOOL covered) {
     }
 }
 
-- (void)handleTap:(UITapGestureRecognizer *)g {
-    if (self.readOnly) return;
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    self.value = [self valueAtPoint:[g locationInView:self]];
-    [self sendActionsForControlEvents:UIControlEventValueChanged];
-    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
-}
-
 @end
 
 #pragma mark - 一个定时小滑块
@@ -267,10 +261,7 @@ static BOOL QPVolDragging(UIControl *c) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
                                         initWithTarget:self action:@selector(handlePan:)];
         [self addGestureRecognizer:pan];
-        // 只有 pan 的话「点在中段」什么都不发生，用户会以为条是坏的。
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
-                                        initWithTarget:self action:@selector(handleTap:)];
-        [self addGestureRecognizer:tap];
+        // 🔴 0.1.12：倒计时横条同样**只留拖动**，点一下不改值（防误触）。
     }
     return self;
 }
@@ -313,14 +304,6 @@ static BOOL QPVolDragging(UIControl *c) {
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
         [self sendActionsForControlEvents:UIControlEventTouchUpInside];   // 松手 ⇒ 由外面真正设定时器
     }
-}
-
-- (void)handleTap:(UITapGestureRecognizer *)g {
-    if (self.readOnly) return;
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    self.value = [self valueAtPoint:[g locationInView:self]];
-    [self sendActionsForControlEvents:UIControlEventValueChanged];
-    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 
 @end
@@ -733,7 +716,10 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
     CGFloat minisH = QPVolMiniH * (CGFloat)QPVolumeTimerKindCount
                    + QPVolMiniGap * (CGFloat)(QPVolumeTimerKindCount - 1);
     CGFloat hintH = _hint.hidden ? 0.0 : 22.0;
-    CGFloat barH = MAX(40.0, b.size.height - QPVolTopPad - QPVolBotPad - minisH - hintH);
+    // 🔴 0.1.12：`-QPVolMiniTopGap` 减掉的是「倒计时两行下移那 8pt」，跟 `QPVolBotPad` 的 16→8 抵消
+    //    ⇒ 竖条高度和原来一模一样，只有倒计时两行真的往下走。
+    CGFloat barH = MAX(40.0, b.size.height - QPVolTopPad - QPVolBotPad - minisH - hintH
+                              - QPVolMiniTopGap);
 
     CGFloat totalW = b.size.width - QPVolInset * 2 - QPVolGap * (QPVolumeChannelCount - 1);
     CGFloat barW = MAX(24.0, totalW / (CGFloat)QPVolumeChannelCount);
@@ -746,6 +732,7 @@ static const CFTimeInterval QPVolWriteInterval = 0.08;
         _hint.frame = CGRectMake(QPVolInset, y + 1.0, b.size.width - QPVolInset * 2, 20.0);
         y += hintH;
     }
+    y += QPVolMiniTopGap;      // 0.1.12：两个倒计时行整体下移
     CGFloat miniW = MAX(0.0, b.size.width - QPVolInset * 2);
     for (NSInteger i = 0; i < QPVolumeTimerKindCount; i++) {
         if (i > 0) y += QPVolMiniGap;

@@ -344,6 +344,15 @@ float QPVolumeTargetValue(QPVolumeChannel c, float display) {
 ///      `activateRingerHUDFromMuteSwitch:`（真静音开关那下）**不拦**。
 static BOOL sQPVolWriteInFlight = NO;
 
+/// 🔴 0.1.12：**HUD 不是同步弹的**。0.1.11 只在 `sQPVolWriteInFlight` 那一下拦 ⇒ 没拦住
+///   （用户「还是有提示啊」）。证据就在 0.1.10 日志的**先后顺序**（QPLog 每行 fopen/fclose，
+///   顺序真实）：`铃声写入 目标=0.385 …` 那行之后**才**出现 `[hud] ★ HUD-ForVolumeChange(0.385)`，
+///   而栈顶只有我们钩子的 block、下面全是 SpringBoard ⇒ 系统是在我们写完之后（稍后的
+///   runloop 回合）才调 HUD 的，那时 in-flight 早清成 NO 了。
+///   ⇒ 改成**时间窗口**：写铃声时记下时刻，0.5s 内来的 `ForVolumeChange` 一律不弹。
+///   `FromMuteSwitch`（真静音开关那条）照旧不拦。
+static CFTimeInterval sQPRingtoneWriteAt = 0.0;
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
     if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
@@ -363,6 +372,7 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 只对铃声通道置位：`ForVolumeChange` 那个 ringer HUD 只跟铃声走，
     // 媒体写入别一起被卷进来（面板自己会显示媒体条）。
     sQPVolWriteInFlight = (c == QPVolumeChannelRingtone);
+    if (c == QPVolumeChannelRingtone) sQPRingtoneWriteAt = [[NSProcessInfo processInfo] systemUptime];
     fn(sc, gQPVol.setter, vv, cat);
     sQPVolWriteInFlight = NO;
 
@@ -669,11 +679,13 @@ static void QPDiagHookRingerHUD(void) {
             IMP orig = method_getImplementation(m);
             void (^blk)(id, float) = ^(id obj, float v) {
                 static int n = 0;
-                // 🔴 0.1.11：这个 HUD 是"我们写铃声音量"触发的（0.1.10 日志栈实证）。
-                //    只在自己写的那一下拦掉（`sQPVolWriteInFlight`），对齐 Ring：
-                //    别的来源（音量键等）照旧弹，`FromMuteSwitch` 那条也不动。
-                if (sQPVolWriteInFlight) {
-                    if (n < 30) { n++; QPLog(@"[hud] 我们写铃声音量触发 ⇒ 不弹 ringer HUD（对齐 Ring）"); }
+                // 🔴 0.1.12：这个 HUD 是"我们写铃声音量"触发的（0.1.10 日志栈实证），
+                //    但它是**写完之后**系统在稍后回合调的（日志顺序 + 栈只有钩子 block）。
+                //    ⇒ 判定「写的那一刻」或「写完后 0.5s 内」都算我们引起的，不弹；
+                //    别的来源（音量键等，窗口外）照旧弹，`FromMuteSwitch` 那条不动。
+                CFTimeInterval age = [[NSProcessInfo processInfo] systemUptime] - sQPRingtoneWriteAt;
+                if (sQPVolWriteInFlight || (sQPRingtoneWriteAt > 0.0 && age >= 0.0 && age < 0.5)) {
+                    if (n < 30) { n++; QPLog(@"[hud] 我们写铃声音量触发（窗口 %.2fs）⇒ 不弹 ringer HUD（对齐 Ring）", age); }
                     return;
                 }
                 if (n < 30) { n++; QPLog(@"[hud] ★ HUD-ForVolumeChange(%.3f) 栈=%@", v, QPDiagStackBrief()); }
