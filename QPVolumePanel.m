@@ -538,7 +538,6 @@ static BOOL QPVolDragging(UIControl *c) {
     /// 0.1.16：整盘背板。固定深色档用 ThickMaterialDark，自动档回到卡片原来的薄磨砂。
     /// 🔴 必须插在 index 0：音量条/定时行都是 subview，背板压上去会把它们盖住。
     UIVisualEffectView *_backdrop;
-    BOOL _forceDarkApplied;     // 只是上次应用过的模式缓存（判据一律重读 QPConfig）
     QPVolumeBar *_bars[QPVolumeChannelCount];
     QPVolumeMiniRow *_minis[QPVolumeTimerKindCount];
     UILabel *_hint;
@@ -557,19 +556,14 @@ static BOOL QPVolDragging(UIControl *c) {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor clearColor];
 
-        // 🔴 0.1.16：背板先插到最底层（index 0），再挂内容。
-        //    固定深色档同时把整个音量盘 override 成 Dark —— 上面那些动态颜色
-        //    据此自动解析成白槽/白液面/白字，深浅两态共用一份代码。
-        BOOL forceDark = [QPConfig shared].volumePanelForceDark;
-        UIBlurEffectStyle style = forceDark ? UIBlurEffectStyleSystemThickMaterialDark
-                                            : UIBlurEffectStyleSystemThinMaterial;
-        _backdrop = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
+        // 🔴 0.1.16 引入、0.1.17 收口：深色背板常驻，设置里的开关撤掉。
+        //    背板先插到最底层（index 0），再把整个音量盘 override 成 Dark ——
+        //    上面那些动态颜色据此解析成白槽/白液面/白字，深浅两态共用一份代码。
+        _backdrop = [[UIVisualEffectView alloc]
+            initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
         _backdrop.userInteractionEnabled = NO;   // 触摸穿过背板，归上面的滑块
-        _backdrop.hidden = !forceDark;            // 自动档不叠第二层磨砂，沿用卡片那一层
         [self insertSubview:_backdrop atIndex:0];
-        self.overrideUserInterfaceStyle = forceDark ? UIUserInterfaceStyleDark
-                                                    : UIUserInterfaceStyleUnspecified;
-        _forceDarkApplied = forceDark;
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
         // 第三条 0.0.98 起是屏幕亮度（sun.max.fill），不再是闹钟音量。
         NSArray<NSString *> *symbols = @[ @"speaker.wave.2.fill", @"bell.fill", @"sun.max.fill" ];
@@ -667,26 +661,7 @@ static BOOL QPVolDragging(UIControl *c) {
     _observer = nil;
 }
 
-/// 深色/自动开关每次进面板重读一次（设置页 commit 已让 QPConfig 重载）。
-/// 🔴 只在模式**真的变了**才改 effect/style：每次开面板都重新赋 effect 会让磨砂层
-///    重绘一次，看起来像卡片闪一下 —— 那会被误认成亮度/频闪问题。
-- (void)applyAppearance {
-    BOOL forceDark = [QPConfig shared].volumePanelForceDark;
-    if (forceDark == _forceDarkApplied) return;
-    UIBlurEffectStyle style = forceDark ? UIBlurEffectStyleSystemThickMaterialDark
-                                        : UIBlurEffectStyleSystemThinMaterial;
-    _backdrop.effect = [UIBlurEffect effectWithStyle:style];
-    _backdrop.hidden = !forceDark;                // 自动档不叠第二层磨砂
-    self.overrideUserInterfaceStyle = forceDark ? UIUserInterfaceStyleDark
-                                                : UIUserInterfaceStyleUnspecified;
-    _forceDarkApplied = forceDark;
-    QPLog(@"[volume] 盘外观 ⇒ %@（深色底=%d）", forceDark ? @"固定深色" : @"自动", (int)forceDark);
-}
-
 - (void)reloadFromSystem {
-    // 外观开关排在读数前面：一次进面板就把背板/墨色切到新档，再画数值。
-    [self applyAppearance];
-
     // 探测 + 读数在这里发生（幂等，结果进程内缓存）。
     _available = QPVolumeAvailable();
     // 百分比开关每次进面板读一次：设置页改完不用 respring，下次打开就是新状态。
