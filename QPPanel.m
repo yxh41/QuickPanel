@@ -324,6 +324,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 - (void)enterVolumeModeAnimated:(BOOL)animated;   // 进音量面板（卡片内换内容，不弹窗）
 - (void)exitVolumeMode;                      // 退出音量面板，回到网格
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion;
+/// 0.1.24：打断上一轮退场。只作废它的 completion（不再改卡片、不再调 finishHiding），
+/// 动画本身交给随后那次 `presentAnimatedWithCompletion:` 用 BeginFromCurrentState 接管。
+- (void)cancelDismissAnimation;
 @end
 
 @implementation QPPanelController {
@@ -344,6 +347,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     BOOL _volumeMode;
     BOOL _presenting;
     QPAnchor _anchor;
+    /// 退场动画的代次。新展开时 +1 ⇒ 旧退场 completion 知道自己已被打断，直接返回。
+    NSUInteger _dismissToken;
 }
 
 - (void)loadView {
@@ -1079,8 +1084,15 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     }];
 }
 
+/// 作废上一轮退场的 completion。不在这里动 `_card`：随后的入场动画会按当前值接着播。
+- (void)cancelDismissAnimation {
+    _dismissToken++;
+    QPLog(@"[panel] 退场动画被打断 ⇒ 作废旧 completion token=%lu", (unsigned long)_dismissToken);
+}
+
 - (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion {
     _presenting = NO;
+    NSUInteger token = ++_dismissToken;
     // 🔴 这里不能先把 transform 归零：滑动收起时卡片已经被手指拖出去一截，
     //    从当前 transform 接着往回收方向走才连贯（BeginFromCurrentState）。
     //    而且目标位移要把「已经拖出去的这段」加上，否则拖过 90pt 的面板会先往回跳一下。
@@ -1095,6 +1107,14 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         self->_card.alpha = 0;
         self->_card.transform = CGAffineTransformMakeTranslation(cur.x + out.x, cur.y + out.y);
     } completion:^(BOOL finished) {
+        // 🔴 0.1.24：收起到一半又触发展开时，这一轮已经被 `cancelDismissAnimation` 作废。
+        //    旧 completion 若还把 alpha/transform 归位、再调 finishHiding，就会在**新入场动画
+        //    进行中**把卡片闪回原位、甚至把窗口提前藏掉 —— 用户看到的就是「面板一闪没了」。
+        if (token != self->_dismissToken) {
+            QPLog(@"[panel] 旧退场 completion 作废（%lu≠%lu）",
+                  (unsigned long)token, (unsigned long)self->_dismissToken);
+            return;
+        }
         self->_card.alpha = 1;
         self->_card.transform = CGAffineTransformIdentity;
         if (completion) completion();
@@ -1283,6 +1303,9 @@ static UIWindow *gQPPanelWindow = nil;
     __weak UIWindow *_previousKeyWindow;
     /// 正在收起的标记。**只防重入，不当状态用** —— `finishHiding` 和超时兜底都会清它。
     BOOL _hiding;
+    /// 收起轮次。打断/再次 hide 都会 +1 ⇒ 上一轮的两条 `finishHiding` 路都自动失效，
+    /// 不会在下一轮动画中途把窗口提前收掉。
+    NSUInteger _hideSeq;
 }
 
 + (instancetype)shared {
@@ -1384,6 +1407,14 @@ static UIWindow *gQPPanelWindow = nil;
     if (!_window || _window.hidden) gQPPanelOpen = NO;
     if (gQPPanelOpen) return YES;
     if (![self ensureWindow]) return NO;
+    // 🔴 0.1.24：上一轮退场动画还在播（窗口仍可见，但 `gQPPanelOpen` 已在 hide 开头翻 NO）。
+    //    以前这里直接把 `_hiding` 清 NO 就重新入场，而旧 dismiss 的 completion 0.22s 后照样
+    //    把卡片 alpha/transform 归位并调 finishHiding ⇒ 两套动画抢同一张卡，最坏是面板
+    //    新入场到一半被旧 completion 藏掉。⇒ 先作废旧 completion，再播新的入场。
+    if (_hiding) {
+        [_panel cancelDismissAnimation];
+        _hideSeq++;             // 上一轮 hide 的超时兜底也一并作废
+    }
     // 上一轮若还在"收集中"（兜底还没跑到），这一轮展开要把标记复位，否则下一次 hide 会被幂等挡住。
     _hiding = NO;
     // 上一轮「面板外触摸」若因为某个异常路径没走到复位（触摸序列被系统取消、
@@ -1398,7 +1429,12 @@ static UIWindow *gQPPanelWindow = nil;
     QPAnchor resolved = QPResolveAnchor(anchor, [QPConfig shared]);
 
     UIWindowScene *scene = QPActiveWindowScene();
-    _previousKeyWindow = scene.keyWindow;   // 收起时要还回去，否则桌面 App 收不到后续事件
+    // 收起时要还回去，否则桌面 App 收不到后续事件。
+    // 🔴 0.1.24：打断上一轮退场时，此刻 keyWindow 还是**我们自己的面板窗口**；
+    //    拿它当"上一个"存下来，下一次收起就会把 key 还给一个正在隐藏的窗口。
+    //    自己的窗口不算前任，保留上一轮记下的那个真前任。
+    UIWindow *keyNow = scene.keyWindow;
+    if (!QPIsPanelWindow(keyNow)) _previousKeyWindow = keyNow;
 
     // 🔴 顺序不能换：铺满 → 可见 → 量安全区 → 布局 → 播动画 → 收成卡片大小。
     //    安全区只有「铺满且可见」的窗口才报真值；而动画期间窗口必须铺满，
@@ -1466,6 +1502,7 @@ static UIWindow *gQPPanelWindow = nil;
     }
     if (_hiding) return;                 // 已在收：幂等
     _hiding = YES;
+    NSUInteger seq = ++_hideSeq;         // 本轮收起的代次：完成回调/兜底都要认这个代次
     gQPPanelOpen = NO;
 
     // ① 收键盘。两条一起走，缺一条治不全（见 `QPDismissKeyboard` 的注释）：
@@ -1494,7 +1531,7 @@ static UIWindow *gQPPanelWindow = nil;
     __weak typeof(self) weakSelf = self;
     [_panel dismissAnimatedWithCompletion:^{
         QPQuickPanel *s = weakSelf;
-        if (s) [s finishHiding];
+        if (s && seq == s->_hideSeq) [s finishHiding];
     }];
     // 🔴 ④ 兜底：`UIView` 的动画完成回调在「视图已移出 window / 动画被接管 / 系统关了动画」
     //    这几种情况下**不一定跑**。一次不跑就等于面板永久收不起来 ——
@@ -1503,7 +1540,7 @@ static UIWindow *gQPPanelWindow = nil;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QPQuickPanel *s = weakSelf;
-        if (s) [s finishHiding];
+        if (s && seq == s->_hideSeq) [s finishHiding];
     });
 }
 
