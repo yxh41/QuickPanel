@@ -453,31 +453,26 @@ void QPVolumeTimerCancel(QPVolumeTimerKind k) {
 static NSInteger gRestoreTries;
 
 void QPVolumeTimerRestoreAll(void) {
-    // 音量层可能比我们晚就绪（MediaExperience 要 dlopen）⇒ 有限次重试，别无限循环。
-    if (!QPVolumeAvailable()) {
-        if (gRestoreTries < 3) {
-            gRestoreTries++;
-            QPLog(@"[timer] 音量层还没就绪，第 %ld 次重试恢复", (long)gRestoreTries);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ QPVolumeTimerRestoreAll(); });
-            return;
-        }
-        // 🔴 三次都没就绪：**不动盘上的任何东西**。
-        //    清掉「未恢复的静音」记录 = 把用户铃声永久压死，而且下次启动再也没机会补救。
-        //    宁可让这条记录一直挂着，等下一次启动或用户打开面板时再试。
-        QPLog(@"[timer] 音量层始终不可用 ⇒ 本次不恢复，盘上记录原样保留");
-        return;
-    }
-    gRestored = YES;
-
+    // 🔴 0.1.23：这里原来是一句全局闸 `if (!QPVolumeAvailable()) return`，把**根本不依赖
+    //    音量层**的两件事也一起挡住了：
+    //      - `muteEngine == SilentMode` 的静音定时（只动 `setRingerMuted:`，压根不碰音量）；
+    //      - 定时锁屏（只调 `QPLockScreen()`）。
+    //    而 `QPVolumeTimerSet` 本来就允许「只有静音模式、没有音量层」设静音定时 ——
+    //    设定时收、恢复时拒，respring 之后就是「该解除的静音不解除」。
+    //    ⇒ 只有 `VolumeFloor` 那条才等音量层；其余按各自的路立刻接回。
+    BOOL volumeReady = QPVolumeAvailable();
     double now = QPTimerNow();
     NSInteger resumed = 0;
+    BOOL pendingVolumeMute = NO;
 
     QPTimerSlot slot = {0};
     slot.savedRingtone = -1.0f;
     slot.savedSilent = -1;
     if (QPTimerLoadSlot(QPVolumeTimerKindMuteRingtone, &slot)) {
-        if (slot.deadline > now) {
+        if (slot.muteEngine != QPMuteEngineSilentMode && !volumeReady) {
+            pendingVolumeMute = YES;
+            QPLog(@"[timer] 接回「静音铃声」：走音量下限但音量层没就绪 ⇒ 本次跳过（盘上记录保留）");
+        } else if (slot.deadline > now) {
             // 还没到点 ⇒ 接回来。respring 不影响 mediaserverd 里的音量，
             // 也不影响静音模式；但保险起见按**当初那条路**再压一次
             // （写一个已经是静音的值是无害的，写一个不是的才是真需要）。
@@ -515,6 +510,7 @@ void QPVolumeTimerRestoreAll(void) {
     QPTimerSlot lock = {0};
     lock.savedRingtone = -1.0f;
     if (QPTimerLoadSlot(QPVolumeTimerKindLockScreen, &lock)) {
+        // 定时锁屏与音量层无关：哪怕音量层彻底不可用，也必须照常接回。
         if (lock.deadline > now) {
             gSlots[QPVolumeTimerKindLockScreen] = lock;
             gSlots[QPVolumeTimerKindLockScreen].active = YES;
@@ -528,9 +524,31 @@ void QPVolumeTimerRestoreAll(void) {
         }
     }
 
-    QPTimerSave();          // 顺手清掉盘上已过期的项
+    // 🔴 还有待接回的静音时**绝对不能写盘**：`QPTimerSave` 只写 gSlots 里 active 的项，
+    //    这一写会把盘上那条还没接回的原值抹掉 ⇒ 用户铃声真的永久压在低档。
+    //    宁可让过期的锁屏记录多留一轮（下一次成功恢复时会清），也不能丢静音原值。
+    if (!pendingVolumeMute) QPTimerSave();
     if (resumed > 0) QPTimerEnsureTick();
-    QPLog(@"[timer] 恢复完毕：接回 %ld 个", (long)resumed);
+
+    // 还有没接回的 ⇒ 不让 UI 认为"恢复跑完了"，下次进面板还会再催一次。
+    gRestored = !pendingVolumeMute;
+    if (pendingVolumeMute) {
+        // 音量层可能比我们晚就绪（MediaExperience 要 dlopen）⇒ 有限次重试，别无限循环。
+        if (gRestoreTries < 3) {
+            gRestoreTries++;
+            QPLog(@"[timer] 音量层还没就绪，第 %ld 次重试恢复（静音模式/锁屏已先接回）",
+                  (long)gRestoreTries);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ QPVolumeTimerRestoreAll(); });
+        } else {
+            QPLog(@"[timer] 音量层始终不可用 ⇒ 静音这条保留盘上记录，下次启动/开面板再试");
+        }
+    } else {
+        gRestoreTries = 0;
+    }
+    QPLog(@"[timer] 恢复完毕：接回 %ld 个（音量层%@，静音这条%@）",
+          (long)resumed, volumeReady ? @"就绪" : @"没就绪",
+          pendingVolumeMute ? @"待音量层" : @"已处理");
 }
 
 /// 仅供面板刷新判断用：恢复有没有跑过（没跑过时盘上的值还没接回来，UI 不该显示 0）。
