@@ -34,15 +34,15 @@ static const double  QPVolMiniStep = 1.0;
 /// 0.1.16 引入、0.1.18 收口：深浅两态**唯一**的墨色出口，纯跟随系统 trait。
 /// 🔴 用动态颜色而不是在初始化时取一次 `traitCollection`：
 ///    系统深浅模式切换会自己重画，不需要额外传模式布尔，也不需要 override 外观。
-/// 🔴 `covered` 指这一块被液面盖住：深色界面液面是白的⇒盖住用深墨；
-///    浅色界面液面是黑的⇒盖住反而要用白墨。两者各自判自己。
+/// 🔴 `covered` 指这一块被液面盖住：深色界面液面是白的⇒深墨；
+///    0.1.19 浅色液面改成烟灰（黑 50%，白底上约 #808080）⇒白字只有约 4:1，
+///    也改深墨（约 5.3:1）。所以「被盖住」两态都用深墨，只有**没被盖住**的地方才随界面反相。
 /// ⚠️ 判据是系统深浅，不是背面页面的实际颜色：系统深色 + App 白页时仍是深色那一支。
 static UIColor *QPVolInk(BOOL covered) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         BOOL dark = (tc.userInterfaceStyle == UIUserInterfaceStyleDark);
         if (covered) {
-            return dark ? [UIColor colorWithWhite:0.12 alpha:0.92]
-                        : [UIColor colorWithWhite:1.0 alpha:0.95];
+            return [UIColor colorWithWhite:0.12 alpha:0.92];
         }
         return dark ? [UIColor colorWithWhite:1.0 alpha:0.95]
                     : [UIColor colorWithWhite:0.12 alpha:0.92];
@@ -50,7 +50,7 @@ static UIColor *QPVolInk(BOOL covered) {
 }
 
 /// 槽底与液面也走同一个两态出口。写死白色就是这次「白底白字」的病根：
-/// 薄磨砂在白色 App 页面上接近纯白，白 12% 的槽和白 88% 的液面都看不见。
+/// 薄磨砂在白色 App 页面上接近纯白，白 12% 的槽和近黑的液面都看不见。
 static UIColor *QPVolTrackColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
@@ -59,11 +59,13 @@ static UIColor *QPVolTrackColor(void) {
     }];
 }
 
+/// 0.1.19：用户挑的「② 烟灰」——浅色下 `黑 50%`，白底上约 #808080，
+/// 比原来的黑 88%（≈#1F1F1F）明显浅一档，但仍是一块能读出「已填充」的实心条。
 static UIColor *QPVolFillColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
              ? [UIColor colorWithWhite:1.0 alpha:0.90]
-             : [UIColor colorWithWhite:0.12 alpha:0.88];
+             : [UIColor colorWithWhite:0.0 alpha:0.50];
     }];
 }
 
@@ -76,7 +78,7 @@ static UIColor *QPVolTextColor(double darkAlpha, double lightAlpha) {
     }];
 }
 
-/// 竖着的「液面」滑块：圆角槽 + 从底部往上填的白面 + 底部一个图标（其上方是百分比）。
+/// 竖着的「液面」滑块：圆角槽 + 从底部往上填的液面 + 底部一个图标（其上方是百分比）。
 ///
 /// 🔴 为什么不用转 90° 的 `UISlider`：它的可见形状是「细轨道 + 一个圆钮」，
 ///    跟参考图那种整条被填满的液体条完全不是一个东西；而且旋转之后
