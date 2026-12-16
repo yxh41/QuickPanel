@@ -35,8 +35,8 @@ static const double  QPVolMiniStep = 1.0;
 /// 🔴 用动态颜色而不是在初始化时取一次 `traitCollection`：
 ///    系统深浅模式切换会自己重画，不需要额外传模式布尔，也不需要 override 外观。
 /// 🔴 `covered` 指这一块被液面盖住：深色界面液面是白的⇒深墨；
-///    0.1.19 起浅色液面是中性灰（0.1.20 为黑 35%，白底上约 #A6A6A6）⇒白字对比不够，
-///    也改深墨。所以「被盖住」两态都用深墨，只有**没被盖住**的地方才随界面反相。
+///    0.1.21 起浅色液面也改回白色 ⇒ 白字看不清，所以「被盖住」两态都用深墨；
+///    只有**没被盖住**的地方才随界面反相。
 /// ⚠️ 判据是系统深浅，不是背面页面的实际颜色：系统深色 + App 白页时仍是深色那一支。
 static UIColor *QPVolInk(BOOL covered) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
@@ -59,14 +59,15 @@ static UIColor *QPVolTrackColor(void) {
     }];
 }
 
-/// 0.1.19 黑 50%（≈#808080）⇒ 0.1.20 用户「再继续浅一些」改黑 35%（≈#A6A6A6）。
-/// 槽底是黑 12%（≈#E0E0E0），两者还差约 0.22 灰阶，层次仍读得出来。
-/// 深色分支不动（白 90%）；覆盖文字早在 0.1.19 就配了深墨，浅液面下依旧看得清。
+/// 0.1.21：用户「填充的还是用白色吧」——浅色分支改回白 90%，跟深色分支一致。
+/// 依据是槽底黑 12%（白底上 ≈#E0E0E0）现在本身就能在白界面看出轮廓，白填充在槽里可读；
+/// 覆盖文字沿用 0.1.19 起的深墨，白底上照样看得清。
+/// ⚠️ 满格时整槽被白填充盖住，白条与白卡片会贴近 ⇒ 靠两端圆角和槽的残边辨认，不另加描边。
 static UIColor *QPVolFillColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
              ? [UIColor colorWithWhite:1.0 alpha:0.90]
-             : [UIColor colorWithWhite:0.0 alpha:0.35];
+             : [UIColor colorWithWhite:1.0 alpha:0.90];
     }];
 }
 
