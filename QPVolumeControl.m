@@ -361,6 +361,27 @@ static CFTimeInterval sQPRingtoneWriteAt = 0.0;
 static CFTimeInterval sQPSilentWriteAt = 0.0;
 static BOOL sQPSilentPromptPending = NO;
 
+/// 🔴 0.1.25：HUD 写后窗口**只有一个真源**。音量写入与静音开关租约共用它 ——
+///    两边各写一个 0.5 时，改了一边另一边就悄悄不同步了。
+static const CFTimeInterval QPHudLeaseWindow = 0.5;
+
+/// 作废这张静音提示放行票。一次性：被消费、过期、或被**之后的铃声音量写入**推翻，都走这里。
+static void QPSilentPromptDrop(void) {
+    sQPSilentPromptPending = NO;
+    sQPSilentWriteAt = 0.0;
+}
+
+/// 票还在窗口内吗。过期**就地清掉** —— 以前只靠各入口自己算时间，布尔值会一直挂成僵尸；
+/// 现在任何一次检查都把过期票收干净，迟到的事件只会看到「没票」。
+static BOOL QPSilentPromptIsFresh(CFTimeInterval now) {
+    if (!sQPSilentPromptPending || sQPSilentWriteAt <= 0.0) return NO;
+    if (now < sQPSilentWriteAt || now - sQPSilentWriteAt >= QPHudLeaseWindow) {
+        QPSilentPromptDrop();
+        return NO;
+    }
+    return YES;
+}
+
 BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 🔴 第三条是屏幕亮度，走独立路径（下限 0、无音量档位）。
     if (c == QPVolumeChannelBrightness) return QPBrightnessSet(v);
@@ -380,7 +401,14 @@ BOOL QPVolumeSet(QPVolumeChannel c, float v) {
     // 只对铃声通道置位：`ForVolumeChange` 那个 ringer HUD 只跟铃声走，
     // 媒体写入别一起被卷进来（面板自己会显示媒体条）。
     sQPVolWriteInFlight = (c == QPVolumeChannelRingtone);
-    if (c == QPVolumeChannelRingtone) sQPRingtoneWriteAt = [[NSProcessInfo processInfo] systemUptime];
+    if (c == QPVolumeChannelRingtone) {
+        // 🔴 0.1.25：新的**音量**写入会引出自己的 HUD ⇒ 上一刀静音开关的放行票到此作废。
+        //    不退票的话，1~100 拖动紧接着引出那一次 HUD 会被当成「静音开关提示」放出去
+        //    （拖到 0 再拖回 1~100 的 0.5s 内必现）。拖到 0 的次序是先写音量、再 `SilentModeApply`，
+        //    所以那张新票是在这里之后才置的，不受影响。
+        QPSilentPromptDrop();
+        sQPRingtoneWriteAt = [[NSProcessInfo processInfo] systemUptime];
+    }
     fn(sc, gQPVol.setter, vv, cat);
     sQPVolWriteInFlight = NO;
 
@@ -676,9 +704,12 @@ static void QPDiagHookRingerHUD(void) {
                 static int n = 0;
                 // 🔴 0.1.13：真静音开关的提示如果走这条入口，就把那张"待放行"票用掉，
                 //    免得紧接着的音量 HUD 也跟着被当成开关提示放出去。此路从不拦。
-                if (sQPSilentPromptPending) {
-                    sQPSilentPromptPending = NO;
-                    sQPSilentWriteAt = 0.0;
+                // 🔴 0.1.25：只认**窗口内**的票。以前无条件清，一次迟到的（外部开关/别的插件）
+                //    FromMuteSwitch HUD 会把我们刚写的票吃掉，我们自己的 HUD 又被音量窗口拦住。
+                CFTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+                if (QPSilentPromptIsFresh(now)) {
+                    QPSilentPromptDrop();
+                    if (n < 30) { n++; QPLog(@"[hud] 真静音开关提示 ⇒ 消费放行票（FromMuteSwitch）"); }
                 }
                 if (n < 30) { n++; QPLog(@"[hud] ★ HUD-FromMuteSwitch(%d) 栈=%@", x, QPDiagStackBrief()); }
                 ((void (*)(id, SEL, int))orig)(obj, sel, x);
@@ -701,16 +732,14 @@ static void QPDiagHookRingerHUD(void) {
                 CFTimeInterval age = now - sQPRingtoneWriteAt;
                 // 🔴 0.1.13：真写了静音开关（0 / 离 0）的那一次提示是**合法**的，放行。
                 //    一次性：只放一条，否则接着来的音量 HUD 会混过去。
-                BOOL mutePrompt = (sQPSilentPromptPending && sQPSilentWriteAt > 0.0
-                                   && now >= sQPSilentWriteAt && now - sQPSilentWriteAt < 0.5);
+                BOOL mutePrompt = QPSilentPromptIsFresh(now);
                 if (mutePrompt) {
-                    sQPSilentPromptPending = NO;
-                    sQPSilentWriteAt = 0.0;
+                    QPSilentPromptDrop();
                     if (n < 30) { n++; QPLog(@"[hud] 静音开关提示 ⇒ 放行（0 / 离 0）"); }
                     ((void (*)(id, SEL, float))orig)(obj, sel, v);
                     return;
                 }
-                if (sQPVolWriteInFlight || (sQPRingtoneWriteAt > 0.0 && age >= 0.0 && age < 0.5)) {
+                if (sQPVolWriteInFlight || (sQPRingtoneWriteAt > 0.0 && age >= 0.0 && age < QPHudLeaseWindow)) {
                     if (n < 30) { n++; QPLog(@"[hud] 我们写铃声音量触发（窗口 %.2fs）⇒ 不弹 ringer HUD（对齐 Ring）", age); }
                     return;
                 }
