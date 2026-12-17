@@ -1826,6 +1826,9 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 @interface QPSettingsViewController ()
 /// 上次见到的按钮表指纹（v0.0.77）。从子页回来只有它变了才刷按钮那一节。
 @property (nonatomic, copy) NSString *buttonsSignature;
+/// 0.1.33：按钮节就地拖拽排序。仿清稿「面板模式」：进排序态表才 editing，
+/// 其它节编辑样式一律 None —— 不让整页冒出红色减号，也不动右上角 Done。
+@property (nonatomic) BOOL sortingButtons;
 @end
 
 @implementation QPSettingsViewController
@@ -1842,6 +1845,12 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self
                                                       action:@selector(handleDone:)];
+    // 0.1.33：排序入口放左上，不抢右上 Done（那是关整个设置页，用户习惯了）。
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"排序"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(toggleSorting:)];
     // 大标题：本页是根页面，往下滚会收成小标题；推进去的子页面自动是 inline 标题。
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     self.navigationController.navigationBar.prefersLargeTitles = YES;
@@ -1862,6 +1871,24 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     NSString *sig = QPButtonsSignature();
     if ([sig isEqualToString:self.buttonsSignature]) return;
     self.buttonsSignature = sig;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionButtons]
+                  withRowAnimation:UITableViewRowAnimationNone];
+}
+
+/// 0.1.33：左上「排序 / 完成」。清稿是把右上角改成编辑/完成，
+/// 我们右上角已有 Done（关整个设置页）⇒ 入口挪到左上，行为一致：
+/// 只有排序态表才 editing；松手就已经写盘，「完成」只负责退出这个态。
+- (void)toggleSorting:(id)sender {
+    BOOL on = !self.sortingButtons;
+    self.sortingButtons = on;
+    [self.tableView setEditing:on animated:YES];
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:(on ? @"完成" : @"排序")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(toggleSorting:)];
+    if (!on) self.buttonsSignature = QPButtonsSignature();
+    // 只重建按钮节：让 cell.showsReorderControl 跟着 editing 变，别的节不碰。
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionButtons]
                   withRowAnimation:UITableViewRowAnimationNone];
 }
@@ -1913,6 +1940,43 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     }
 }
 
+/// 0.1.33：只有按钮节里**已经存在的按钮**能拖。末尾「添加按钮」不是配置里的按钮，
+/// 让它参与移动会把模板行塞进真正写盘的数组。
+- (BOOL)tableView:(UITableView *)tv canMoveRowAtIndexPath:(NSIndexPath *)ip {
+    return self.sortingButtons && ip.section == QPSectionButtons
+        && ip.row < (NSInteger)[QPStore shared].buttons.count;
+}
+
+/// 排序态不要红色减号：删除仍留在编辑页（那里有确认弹窗），这里只改顺序。
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv
+           editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
+    return UITableViewCellEditingStyleNone;
+}
+
+/// 编辑态默认整行右移，会把三横挤到屏幕外；这一页所有节都不缩进。
+- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip {
+    return NO;
+}
+
+/// 松手即写盘，不等点「完成」。
+/// 🔴 remove+insert 而不是 exchangeObjectAtIndex：拖到第 N 行的语义是「插到 N」，
+///    跨多行拖动时 exchange 只换两端、中间全乱。to.row 是移动后的位置，
+///    remove 之后要夹到新的 count，否则末行往前拖会越界。
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from
+                                           toIndexPath:(NSIndexPath *)to {
+    if (from.section != QPSectionButtons || to.section != QPSectionButtons) return;
+    NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
+    NSUInteger src = (NSUInteger)from.row;
+    if (src >= btns.count) return;
+    id moved = btns[src];
+    [btns removeObjectAtIndex:src];
+    NSUInteger dst = (NSUInteger)to.row;
+    if (dst > btns.count) dst = btns.count;
+    [btns insertObject:moved atIndex:dst];
+    [[QPStore shared] commit];
+    self.buttonsSignature = QPButtonsSignature();
+}
+
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return @"外观";
@@ -1951,7 +2015,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return @"这里只调横屏列数和面板位置；没写的键沿用竖屏值，改完旋转屏幕即生效。"
                    @"横屏按钮表需手写 config.plist 的 landscape.buttons（格式同主按钮表），此页不提供编辑。";
         case QPSectionButtons:
-            return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效，关掉本页面板内容即更新。";
+            return @"点一行编辑；点左上「排序」后，按住行尾三横上下拖即可改顺序，松手就保存。"
+                   @"编辑页里的上移/下移仍保留，可用来微调。关掉本页面板内容即更新。";
         default:
             return nil;
     }
@@ -2175,6 +2240,10 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                     UIImage *icon = [QPAppIcon iconForBundleIdentifier:value];
                     if (icon) [cell applyImage:icon];     // 取不到就保持 app.fill，不留空
                 }
+                // 0.1.33：行尾三横是系统 reorder control，默认关，必须显式打开。
+                // 排序态把 disclosure 箭头让位给三横（退出时重建 cell 会恢复箭头）。
+                cell.showsReorderControl = self.sortingButtons;
+                if (self.sortingButtons) cell.accessoryType = UITableViewCellAccessoryNone;
                 return cell;
             }
             return QPMakeCell(@[ @"plus.circle.fill" ], QPTintAdd(), @"添加按钮",
@@ -2426,6 +2495,8 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     }
 
     if (ip.section != QPSectionButtons) return;
+    // 0.1.33：排序态点按钮行不进编辑页 —— 拖三横时手指落在行上是常事，别误跳。
+    if (self.sortingButtons) return;
 
     NSMutableArray<NSMutableDictionary *> *btns = [QPStore shared].buttons;
     if (ip.row < (NSInteger)btns.count) {

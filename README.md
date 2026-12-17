@@ -734,9 +734,13 @@ WFWorkflowRunnerClient           -initWithDescriptor:runRequest:
 
 几个实现上的取舍：
 
-- **不做表格拖拽排序**，改成编辑页里的上移/下移。拖拽排序要自己换算
-  `moveRowAtIndexPath:` 的行号，"添加"行还混在同一段里，行列数一变就错位 ——
-  这类 bug 的表现是"顺序乱了但看不出哪一步错的"。上移/下移只有一次 `exchange`，改错了立刻能看出来。
+- **按钮就地拖拽排序**（v0.1.33，仿清稿「面板模式」）：设置页左上「排序」进入排序态，
+  按住按钮行右侧三横上下拖，松手立即写盘。三个防错点：`canMoveRowAtIndexPath:` 把末尾
+  「添加按钮」排除（它不是配置里的按钮）；`moveRowAtIndexPath:` 用 remove+insert 而不是
+  `exchangeObjectAtIndex:`（跨多行拖时 exchange 只换两端、中间全乱）；`to.row` 在 remove
+  之后夹到新的 count（末行往前拖不越界）。其它节编辑样式一律 None，不冒红色删除图标；
+  右上仍是原来的 Done（关设置页），排序入口没抢它。编辑页里的上移/下移保留，可继续微调；
+  子项（menu 的 items）这一版仍用上移/下移。
 - **改动立刻写盘**（不是退出时才存）。写的是**字段级合并**：先读现有 plist 成可写文档，
   只改设置页管的键，其余键原样保留 —— 整份覆盖会把用户手写的键静默吃掉，而且没有任何报错。
 - 原子写（临时文件 + rename）会换掉 inode，**mode 由 umask 决定**，所以写完显式 `chmod 0644`。
