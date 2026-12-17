@@ -1925,7 +1925,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     switch (section) {
         case QPSectionLook:
             return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。"
-                   @"最大高度只限制按钮网格；音量面板按自己的高度显示，不受此项限制。";
+                   @"最大高度只限制按钮网格；音量面板按自己的高度显示，不受此项限制。"
+                   @"屏宽放不下所设列数时会自动减少列数，不会出现只露半截的按钮。";
         case QPSectionVolume:
             return @"百分比显示在滑块底部。关掉就只剩液面高度 —— 液面本身就是读数，"
                    @"百分比只是让它更精确。改完下次打开面板生效。"
@@ -1988,7 +1989,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 NSInteger cols = (NSInteger)QPDbl(doc, @"columns", 4);
                 c = QPMakeCell(@[ @"square.grid.2x2" ], QPTintLook(),
                                QPTitleColumns(cols),
-                               @"2 ~ 8", NO, NO);
+                               @"2 ~ 8（屏宽放不下时自动减少）", NO, NO);
                 c.accessoryView = [self stepperMin:2 max:8 step:1 value:cols action:@selector(columnsChanged:)];
             } else if (ip.row == 1) {
                 double pct = QPDbl(doc, @"maxHeightPercent", 0.45) * 100.0;

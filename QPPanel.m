@@ -11,6 +11,9 @@
 static const CGFloat QPTileHeight = 78.0;
 static const CGFloat QPGap        = 10.0;
 static const CGFloat QPInset      = 14.0;
+/// 0.1.29：一格最少要有这么宽。列数可容纳量按它反推，`QPTileSizeForWidth` 也用它兜底 ——
+/// 两处各写一个 44，很容易「算列数时按 44、画格子时按别的数」，最后一格又会被裁。
+static const CGFloat QPTileMinWidth = 44.0;
 /// 子菜单返回条的高度。只在「进了子菜单」时占位 —— 根层不占，卡片不多出一块空白。
 /// 44 而不是 38：返回键是个 30pt 的圆，上下各留 7pt 呼吸位，挤在 38 里会贴到卡片边。
 static const CGFloat QPMenuHeaderHeight = 44.0;
@@ -353,6 +356,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 - (void)clampPageOffset;
 /// 屏级矩形（带兜底）。卡片矩形、每页行数、布局都必须读这一个，各算一份就会不一致。
 - (CGRect)screenRectSafe;
+/// 0.1.29：横排卡片的宽度（屏宽 − 左右各 16）。列数容纳量和 `cardScreenRect` 都读它，
+/// 免得「按屏宽算列数、按另一个宽度画卡片」又把最后一格顶出卡片。
+- (CGFloat)horizontalCardWidth;
 @end
 
 #pragma mark - 分页网格布局（0.1.26）
@@ -361,7 +367,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
     CGFloat usable = w - QPInset * 2 - QPGap * (cols - 1);
     CGFloat itemW = floor(usable / cols);
-    return CGSizeMake(MAX(44, itemW), QPTileHeight);
+    return CGSizeMake(MAX(QPTileMinWidth, itemW), QPTileHeight);
 }
 
 /// 横向分页的网格布局。
@@ -857,9 +863,31 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
 /// 当前锚点下实际用几列：横排用 `columns`，竖排用 `sideColumns`（窄卡片塞不下 4 列）。
 /// 🔴 布局（`QPPageGridLayout`）、每页容量、高度都必须走**同一个**函数 ——
 ///    两处各算一次迟早不一致，表现是格子比卡片宽 / 右边溢出 / 行数算错（高度就跟着错）。
+/// 0.1.29：横排还要按**真实卡片宽度**再夹一次。配置允许 2~8 列，但 390pt 屏的卡片只有
+/// 358pt：7 列按 44pt 下限算需要 396pt，最后一格会被卡片裁成半截（用户现场）。
+/// 这里只夹「实际用的列数」，不改配置值 —— 下次换宽屏同一个配置还能用回 7 列。
 - (NSInteger)effectiveColumns {
     if (QPAnchorIsSide(_anchor)) return MAX(2, MIN(4, _config.effectiveSideColumns));
-    return MAX(2, _config.effectiveColumns);
+    NSInteger cfg = MAX(2, _config.effectiveColumns);
+    CGFloat cardW = [self horizontalCardWidth];
+    // cardW − 2*QPInset − QPGap*(cols−1) >= QPTileMinWidth*cols
+    // ⇒ cols <= (cardW − 2*QPInset + QPGap) / (QPTileMinWidth + QPGap)
+    NSInteger fit = (NSInteger)floor((cardW - QPInset * 2 + QPGap) / (QPTileMinWidth + QPGap));
+    NSInteger cols = MIN(cfg, MAX(2, fit));
+    // 🔴 一帧里 effectiveColumns 会被布局/页数/高度各调一次 ⇒ 无条件 QPLog 会把
+    //    日志窗（约 50 行）刷满，挤掉一次性诊断。只在「夹取这件事变了」时打一行。
+    static NSInteger sClampCfg = -1, sClampFit = -1;
+    static CGFloat sClampWidth = -1.0;
+    if (cols != cfg) {
+        if (cfg != sClampCfg || fit != sClampFit || fabs(cardW - sClampWidth) > 0.5) {
+            sClampCfg = cfg; sClampFit = fit; sClampWidth = cardW;
+            QPLog(@"[panel] 配置 %ld 列，屏宽最多放得下 %ld 列 ⇒ 实际用 %ld 列",
+                  (long)cfg, (long)fit, (long)cols);
+        }
+    } else {
+        sClampCfg = -1; sClampFit = -1; sClampWidth = -1.0;
+    }
+    return cols;
 }
 
 /// 当前这一级实际显示的按钮：根层是配置里的按钮，子菜单是那一项自己的 `items`。
@@ -883,6 +911,11 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
         sb = [UIScreen mainScreen].bounds;      // 兜底：还没量过屏级尺寸
     }
     return sb;
+}
+
+/// 横排卡片宽度。唯一出口：列数容纳量和卡片矩形都必须读它。
+- (CGFloat)horizontalCardWidth {
+    return MAX(0.0, [self screenRectSafe].size.width - 32.0);   // 左右各 16
 }
 
 /// 每页最多几行。🔴 按**卡片能长到多大**算，不是按屏高 ——
@@ -965,7 +998,7 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
         cardX = (_anchor == QPAnchorLeft) ? 12.0 : (sb.size.width - cardW - 12.0);
         cardY = safe.top + 12.0;      // 音量键在左上，贴顶部更贴近手感
     } else {
-        cardW = sb.size.width - 32.0;
+        cardW = [self horizontalCardWidth];
         cardX = 16.0;
         if (_anchor == QPAnchorTop) {
             cardY = safe.top + 12.0;
