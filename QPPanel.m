@@ -196,12 +196,10 @@ static UIWindowScene *QPActiveWindowScene(void) {
 /// 「改了图标大小、圆角半径没跟着变」。
 static const CGFloat QPCellIconSide = 30.0;
 
-/// 0.1.32 状态角标几何。B=右上角实心/空心圆点，D=开时整格描边。
-/// 🔴 实心/空心是**形状判据**，颜色只是加强 —— 色弱、深浅色、灰度下都能读出来。
-///    用户明确不要「开/关」文字，文字只走 VoiceOver（accessibilityLabel）。
-static const CGFloat QPStateDotSide = 9.0;
-static const CGFloat QPStateDotInset = 7.0;
-static const CGFloat QPStateDotBorder = 1.5;
+/// 0.1.35：状态型开关（手电筒 / 定位）只留「开时整格描边」。
+/// 🔴 0.1.32 加的右上角圆点已按用户要求撤掉（描边已经够醒目）。
+///    判据是**有没有描边**（形状/有无），颜色只是加强 —— 不靠颜色单独表意；
+///    「开/关」文字只走 VoiceOver（accessibilityLabel），视觉上不出现。
 static const CGFloat QPStateOnBorder = 1.5;
 
 /// 「动作色淡底」只有这一个出口：常态 12%，按下 24%。
@@ -215,10 +213,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 @interface QPCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
-/// 0.1.32：状态型开关（手电筒 / 定位）的角标圆点：开=实心、关=空心。
-/// 🔴 形状差异是判据，颜色只是加强 —— 色弱/深色浅色都读得出来。
-/// 「开/关」文字只留给 VoiceOver（accessibilityLabel），视觉上不再出现。
-@property (nonatomic, strong) UIView *stateDot;
+/// 0.1.35：状态型开关（手电筒 / 定位）只靠「开时整格描边」表现，不另放角标视图。
+/// 「开/关」文字只留给 VoiceOver（accessibilityLabel），视觉上不出现。
 @property (nonatomic, strong) UIColor *actionTint;
 - (void)configureWithButton:(QPButton *)b;
 @end
@@ -243,14 +239,6 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         _titleLabel.adjustsFontSizeToFitWidth = YES;
         _titleLabel.minimumScaleFactor = 0.7;
         [self.contentView addSubview:_titleLabel];
-
-        // 状态角标：右上角小圆点，开=实心 / 关=空心。
-        // 🔴 不写字、不靠颜色单独表意：形状本身就能读出状态；「开/关」只给旁白。
-        //    没有状态的动作整颗 hidden，不占位。圆点不吃触摸，点格中心仍然触发动作。
-        _stateDot = [[UIView alloc] init];
-        _stateDot.hidden = YES;
-        _stateDot.userInteractionEnabled = NO;
-        [self.contentView addSubview:_stateDot];
     }
     return self;
 }
@@ -261,9 +249,6 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     CGFloat h = self.contentView.bounds.size.height;
     _iconView.frame = CGRectMake((w - QPCellIconSide) / 2.0, 13, QPCellIconSide, QPCellIconSide);
     _titleLabel.frame = CGRectMake(6, h - 27, w - 12, 16);
-    _stateDot.frame = CGRectMake(MAX(2, w - QPStateDotInset - QPStateDotSide),
-                                 QPStateDotInset, QPStateDotSide, QPStateDotSide);
-    _stateDot.layer.cornerRadius = QPStateDotSide / 2.0;
 }
 
 - (void)configureWithButton:(QPButton *)b {
@@ -291,19 +276,15 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     self.actionTint = tint;
     _iconView.tintColor = isAppIcon ? [UIColor labelColor] : tint;
     self.contentView.backgroundColor = QPTintBackground(tint, NO);
-    // 0.1.32：状态型开关显示**真值回读**，不是「我上一次写进去的值」。
-    //    B=右上角圆点：开实心 / 关空心 —— 形状是判据，颜色只加强（色弱、深浅色都读得出）。
-    //    D=开时整格描边：和按下态（transform + 淡底）走不同图层属性，不互相覆盖。
-    //    🔴 「开/关」文字不再画在格子上，只走 VoiceOver；只读文案，不碰 traits（眼睛≠耳朵）。
-    //    🔴 格子是复用的：无状态格必须把圆点、描边、旁白文案全部复位，
-    //       否则状态格 → 普通格滑过去时会留一颗绿点/一圈绿边（复用泄漏）。
+    // 0.1.35：状态型开关显示**真值回读**，不是「我上一次写进去的值」。
+    //    表现只剩「开时整格描边」：右上角圆点按用户要求撤掉（描边已经够醒目）。
+    //    和按下态（transform + 淡底）走不同图层属性，不互相覆盖。
+    //    关态/无状态 = 没有描边，不是换一种颜色 ⇒ 判据是「有没有描边」，不靠颜色。
+    //    🔴 「开/关」文字不画在格子上，只走 VoiceOver；只读文案，不碰 traits（眼睛≠耳朵）。
+    //    🔴 格子是复用的：关态/普通格必须把描边、旁白文案全部复位，
+    //       否则状态格 → 普通格滑过去时会留一圈绿边/旧旁白（复用泄漏）。
     BOOL hasState = QPActionHasState(b.action);
     BOOL on = QPActionStateOn(b.action);
-    UIColor *dotTint = on ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
-    _stateDot.hidden = !hasState;
-    _stateDot.backgroundColor = on ? dotTint : [UIColor clearColor];
-    _stateDot.layer.borderWidth = on ? 0.0 : QPStateDotBorder;
-    _stateDot.layer.borderColor = dotTint.CGColor;
     self.contentView.layer.borderWidth = on ? QPStateOnBorder : 0.0;
     self.contentView.layer.borderColor = on ? tint.CGColor : [UIColor clearColor].CGColor;
     // 🔴 UICollectionViewCell 默认不是 a11y element：不置 YES，上面那句旁白文案根本不会被念。
