@@ -66,6 +66,52 @@ typedef NS_ENUM(NSInteger, QPTorchMode) {
 - (void)lockUIFromSource:(NSUInteger)source withOptions:(NSDictionary *)options;
 @end
 
+#pragma mark - 状态型开关的私有 API helper（从 ReachDeck 源码移植，全部 fail-safe）
+
+// 🔴 这一套helper的规矩来自你自己 ReachDeck 的 RBQuickControlsCard.m（vcamx 真机验证过多轮）：
+//    · 类不在先 dlopen 宿主 framework 再问一次；
+//    · 发送任何私有选择器前先 respondsToSelector / class_respondsToSelector；
+//    · 类方法和实例方法分开问（元类上问类方法）；
+//    · 绝不扫描全类、绝不猜 types、绝不把消息发给 nil。
+static BOOL QPStreq(const char *a, const char *b) {
+    if (!a || !b) return NO;
+    while (*a && *b) { if (*a != *b) return NO; a++; b++; }
+    return *a == *b;
+}
+
+// dlopen 小缓存。只在 SpringBoard 主线程调用 => 不需要锁。
+static void *QPPrivateDl(const char *path) {
+    static const char *s_path[8];
+    static void *s_handle[8];
+    static int s_count = 0;
+    if (!path) return NULL;
+    for (int i = 0; i < s_count; i++) if (QPStreq(s_path[i], path)) return s_handle[i];
+    void *h = dlopen(path, RTLD_NOW);
+    if (s_count < 8) { s_path[s_count] = path; s_handle[s_count] = h; s_count++; }
+    return h;
+}
+
+static Class QPPrivateClass(const char *name, const char *frameworkPath) {
+    Class c = objc_getClass(name);
+    if (!c && frameworkPath) { QPPrivateDl(frameworkPath); c = objc_getClass(name); }
+    return c;
+}
+
+static BOOL QPCan(id o, SEL s) { return o != nil && [o respondsToSelector:s]; }
+
+/// 类方法要问元类；直接 [Class respondsToSelector:] 问不到 +xxx。
+static BOOL QPCanClass(Class c, SEL s) {
+    if (!c) return NO;
+    Class meta = object_getClass(c);
+    return meta && class_respondsToSelector(meta, s);
+}
+
+static id QPSharedInstance(Class c) {
+    SEL s = NSSelectorFromString(@"sharedInstance");
+    if (!QPCanClass(c, s)) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -627,6 +673,140 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
     });
 }
 
+#pragma mark - 状态型开关（0.1.31：手电筒 / 定位）
+
+// 🔴 手电筒的开关归属：SpringBoard 的 SBUIFlashlightController，不是 AVCaptureDevice。
+//    AVCaptureDevice.torchActive 在 SpringBoard 里恒读 0（ReachDeck 0.6.0 现场），
+//    用它当读回源就是「永远显示关、再点一下反而关掉真开着的灯」。
+//    主路读 `level`（0=关），写走 turnFlashlightOnForReason:/OffForReason:；
+//    这两个选择器只在控制器上问，不扫全类、不猜签名。
+static id QPFlashlightController(void) {
+    Class c = objc_getClass("SBUIFlashlightController");
+    if (!c) c = QPPrivateClass("SBUIFlashlightController",
+                               "/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI");
+    return QPSharedInstance(c);
+}
+
+static BOOL QPFlashlightRead(void) {
+    id ctl = QPFlashlightController();
+    SEL sLevel = NSSelectorFromString(@"level");
+    if (QPCan(ctl, sLevel)) {
+        // level 是 unsigned long long（用 Q 读，别用 BOOL/i，读数会错位)
+        unsigned long long lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(ctl, sLevel);
+        return lv != 0;
+    }
+    // 最后兜底：公开 AVCaptureDevice 在 SpringBoard 里读回不可靠，但总比不读强。
+    Class c = QPPrivateClass("AVCaptureDevice",
+                             "/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+    SEL sDev = NSSelectorFromString(@"defaultDeviceWithMediaType:");
+    if (!QPCanClass(c, sDev)) return NO;
+    QPAVCaptureDevice *dev = ((id (*)(id, SEL, NSString *))objc_msgSend)((id)c, sDev, @"vide");
+    SEL sActive = NSSelectorFromString(@"torchActive");
+    if (!QPCan(dev, sActive)) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(dev, sActive);
+}
+
+static BOOL QPFlashlightSet(BOOL on) {
+    id ctl = QPFlashlightController();
+    SEL sOn  = NSSelectorFromString(@"turnFlashlightOnForReason:");
+    SEL sOff = NSSelectorFromString(@"turnFlashlightOffForReason:");
+    if (QPCan(ctl, sOn) && QPCan(ctl, sOff)) {
+        SEL sAvail = NSSelectorFromString(@"isAvailable");
+        if (QPCan(ctl, sAvail) &&
+            !((BOOL (*)(id, SEL))objc_msgSend)(ctl, sAvail)) {
+            QPLog(@"[action] 手电筒 ⇒ 控制器报 isAvailable=NO");
+            return NO;
+        }
+        if (on) {
+            // 跟系统行为一致：先把 level 落到上次用的档位（0 就用 4），再按 reason 开。
+            SEL sLoad = NSSelectorFromString(@"_loadFlashlightLevel");
+            SEL sSet  = NSSelectorFromString(@"setLevel:");
+            unsigned long long lv = 4;
+            if (QPCan(ctl, sLoad)) lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(ctl, sLoad);
+            if (lv == 0) lv = 4;
+            if (QPCan(ctl, sSet)) {
+                ((void (*)(id, SEL, unsigned long long))objc_msgSend)(ctl, sSet, lv);
+            }
+            ((void (*)(id, SEL, id))objc_msgSend)(ctl, sOn, @"QuickPanel");
+        } else {
+            ((void (*)(id, SEL, id))objc_msgSend)(ctl, sOff, @"QuickPanel");
+        }
+        QPLog(@"[action] 手电筒 ⇒ 写%@（SBUIFlashlightController）", on ? @"开" : @"关");
+        return YES;
+    }
+    // 控制器不在：退回公开 AVCaptureDevice 路径（写得动，但读回不保证）。
+    Class c = QPPrivateClass("AVCaptureDevice",
+                             "/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+    SEL sDev = NSSelectorFromString(@"defaultDeviceWithMediaType:");
+    if (!QPCanClass(c, sDev)) return NO;
+    QPAVCaptureDevice *dev = ((id (*)(id, SEL, NSString *))objc_msgSend)((id)c, sDev, @"vide");
+    if (!dev) return NO;
+    NSError *err = nil;
+    SEL sLock = NSSelectorFromString(@"lockForConfiguration:");
+    if (!QPCan(dev, sLock) ||
+        !((BOOL (*)(id, SEL, id *))objc_msgSend)(dev, sLock, &err)) return NO;
+    SEL sMode = NSSelectorFromString(@"setTorchMode:");
+    if (QPCan(dev, sMode)) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(dev, sMode, on ? QPTorchModeOn : QPTorchModeOff);
+    }
+    [dev unlockForConfiguration];
+    QPLog(@"[action] 手电筒 ⇒ 写%@（AVCaptureDevice 回落，读回可能不准）", on ? @"开" : @"关");
+    return YES;
+}
+
+// 🔴 定位：从你 ReachDeck 源码里那条 `vcamx sys:location 720` 原样搬过来。
+//    类方法优先、实例方法兜底；在不少 iOS 16 版本上**写可能是空操作**，
+//    所以写完 0.6s 后必须回读一次留痕 —— 格子显示的就是回读的真值，不是「我以为写进去了」。
+static Class QPLocationClass(void) {
+    return QPPrivateClass("CLLocationManager",
+                          "/System/Library/Frameworks/CoreLocation.framework/CoreLocation");
+}
+
+static BOOL QPLocationRead(void) {
+    Class c = QPLocationClass();
+    SEL sGet = NSSelectorFromString(@"locationServicesEnabled");
+    if (QPCanClass(c, sGet)) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)((id)c, sGet);
+    }
+    return NO;
+}
+
+static BOOL QPLocationSet(BOOL on) {
+    Class c = QPLocationClass();
+    SEL sSet = NSSelectorFromString(@"setLocationServicesEnabled:");
+    BOOL sent = NO;
+    if (QPCanClass(c, sSet)) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)((id)c, sSet, on);
+        sent = YES;
+    } else {
+        id inst = c ? [[c alloc] init] : nil;
+        if (QPCan(inst, sSet)) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, sSet, on);
+            sent = YES;
+        }
+    }
+    QPLog(@"[action] 定位 ⇒ 写%@（%@）", on ? @"开" : @"关", sent ? @"已发出" : @"没有可用 setter");
+    // 0.6s 回读：写可能没生效，这才是判据。只打这一行，不刷屏。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[action] 定位 0.6s 回读 ⇒ %@（想写 %@）",
+              QPLocationRead() ? @"开" : @"关", on ? @"开" : @"关");
+    });
+    return sent;
+}
+
+BOOL QPActionHasState(NSString *action) {
+    if (!action) return NO;
+    return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"];
+}
+
+BOOL QPActionStateOn(NSString *action) {
+    if (!action) return NO;
+    if ([action isEqualToString:@"flashlight"]) return QPFlashlightRead();
+    if ([action isEqualToString:@"location"])   return QPLocationRead();
+    return NO;
+}
+
 @implementation QPAction
 
 + (BOOL)needsConfirmForButton:(QPButton *)b {
@@ -641,7 +821,7 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
     if ([action isEqualToString:@"url"])      return [NSURL URLWithString:value] != nil;
     // 快捷指令：有 ID 也算能跑（每次执行都拿 ID 反查当前名字，用户改名不用回来改配置）。
     if ([action isEqualToString:@"shortcut"]) return value.length > 0 || b.shortcutID.length > 0;
-    // 其余（lock / flashlight / respring）不依赖值。
+    // 其余（lock / flashlight / location / respring）不依赖值。
     return YES;
 }
 
@@ -769,27 +949,19 @@ static void QPPreheatThenRetry(NSURL *u, NSString *value, CFAbsoluteTime t0) {
     }
 
     if ([action isEqualToString:@"flashlight"]) {
-        // 运行时找类：类不存在 / 没有闪光灯都要留一句日志，不能静默失败。
-        Class devCls = NSClassFromString(@"AVCaptureDevice");
-        if (!devCls) { QPLog(@"[action] flashlight 失败：AVCaptureDevice 不存在"); QPFailFeedback(); return NO; }
-        QPAVCaptureDevice *dev = [devCls defaultDeviceWithMediaType:@"vide"];   // AVMediaTypeVideo
-        if (!dev) { QPLog(@"[action] flashlight 失败：取不到摄像头设备"); QPFailFeedback(); return NO; }
-        if (!dev.hasTorch || !dev.isTorchAvailable) {
-            QPLog(@"[action] flashlight 失败：hasTorch=%d available=%d", (int)dev.hasTorch, (int)dev.isTorchAvailable);
-            QPFailFeedback();
-            return NO;
-        }
-        NSError *err = nil;
-        if (![dev lockForConfiguration:&err]) {
-            QPLog(@"[action] flashlight 失败：lockForConfiguration %@", err.localizedDescription);
-            QPFailFeedback();
-            return NO;
-        }
-        BOOL on = (dev.torchMode != QPTorchModeOn);
-        dev.torchMode = on ? QPTorchModeOn : QPTorchModeOff;
-        [dev unlockForConfiguration];
-        QPLog(@"[action] flashlight ⇒ %@", on ? @"开" : @"关");
-        return YES;
+        // 🔴 开关方向由**读回**决定，不由「我以为现在是什么状态」决定（0.1.31）。
+        //    旧版直接读 AVCaptureDevice.torchMode —— SpringBoard 里恒 Off ⇒ 永远只会开、不会关。
+        BOOL on = !QPFlashlightRead();
+        BOOL ok = QPFlashlightSet(on);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    if ([action isEqualToString:@"location"]) {
+        BOOL on = !QPLocationRead();
+        BOOL ok = QPLocationSet(on);
+        if (!ok) QPFailFeedback();
+        return ok;
     }
 
     if ([action isEqualToString:@"volume"]) {

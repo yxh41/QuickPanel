@@ -81,7 +81,8 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 }
 
 static NSArray<NSString *> *QPActionIDs(void) {
-    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"respring" ];
+    // 0.1.31：定位开关进动作选择列表。放在手电筒后面 —— 两个都是「按一下切换 + 格子显示开/关」。
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -91,7 +92,8 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"menu"])       return @"子菜单（子项在 config.plist 的 items 里写）";
     if ([aid isEqualToString:@"volume"])     return @"音量面板（媒体/铃声/亮度，卡片内展开）";
     if ([aid isEqualToString:@"lock"])       return @"锁屏";
-    if ([aid isEqualToString:@"flashlight"]) return @"手电筒";
+    if ([aid isEqualToString:@"flashlight"]) return @"手电筒（切换，格子显示开/关）";
+    if ([aid isEqualToString:@"location"])   return @"定位服务（切换，格子显示开/关）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
 }
@@ -107,6 +109,7 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
     return @[
         @{ @"title": @"锁屏",     @"symbol": @"lock.fill",         @"action": @"lock",       @"value": @"" },
         @{ @"title": @"手电筒",   @"symbol": @"flashlight.on.fill", @"action": @"flashlight", @"value": @"" },
+        @{ @"title": @"定位",     @"symbol": @"location.fill",      @"action": @"location",   @"value": @"" },
         @{ @"title": @"相机",     @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.camera" },
         @{ @"title": @"计算器",   @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.calculator" },
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
@@ -406,6 +409,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"volume"])     return @[ @"slider.horizontal.3", @"speaker.wave.2.fill" ];
     if ([action isEqualToString:@"lock"])       return @[ @"lock.fill" ];
     if ([action isEqualToString:@"flashlight"]) return @[ @"flashlight.on.fill", @"sun.max.fill" ];
+    if ([action isEqualToString:@"location"])   return @[ @"location.fill", @"location" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
     return @[ @"questionmark.circle" ];
 }

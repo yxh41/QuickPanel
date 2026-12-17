@@ -46,6 +46,13 @@ BOOL QPLockScreen(void);
 /// 定时锁屏到点前要问：自动锁定先到的话屏已经黑了，再按一次电源键是**点亮**。
 BOOL QPScreenIsLocked(void);
 
+/// 状态型开关动作（手电筒 / 定位）的**唯一读回出口**：面板格子用它显示「开/关」，
+/// 也用它决定「这一下该写成开还是关」。全部 fail-safe：类/选择器不在就返回 NO。
+/// 🔴 手电筒不能读 AVCaptureDevice.torchActive —— SpringBoard 里恒 0（ReachDeck 0.6.0 踩过），
+///    必须读 `SBUIFlashlightController level`；定位走 `CLLocationManager locationServicesEnabled`。
+BOOL QPActionHasState(NSString *action);
+BOOL QPActionStateOn(NSString *action);
+
 #ifdef __cplusplus
 }
 #endif

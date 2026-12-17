@@ -16,6 +16,7 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"shortcut"])   return [UIColor systemOrangeColor];
     if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
     if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
+    if ([action isEqualToString:@"location"])   return [UIColor systemGreenColor];
     // 🔴 v0.0.83 漏了这一条：音量面板的格子当时退回灰色，跟「还没设置动作」的 lock 一个长相，
     //    用户在网格里分不出「这是音量面板」还是「这个格子没配好」。设置页那行也读这里。
     if ([action isEqualToString:@"volume"])     return [UIColor systemIndigoColor];

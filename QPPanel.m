@@ -207,6 +207,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 @interface QPCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
+/// 0.1.31：状态型开关（手电筒 / 定位）的「开/关」角标。只在格子上标注，不改 a11y traits。
+@property (nonatomic, strong) UILabel *stateLabel;
 @property (nonatomic, strong) UIColor *actionTint;
 - (void)configureWithButton:(QPButton *)b;
 @end
@@ -231,6 +233,14 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         _titleLabel.adjustsFontSizeToFitWidth = YES;
         _titleLabel.minimumScaleFactor = 0.7;
         [self.contentView addSubview:_titleLabel];
+
+        // 状态角标：贴在右上角。不用图片、不用颜色单独表意 —— 直接写「开/关」，
+        // 深浅两态、色盲用户都能读出来。没有状态的动作整条 hidden，不占位。
+        _stateLabel = [[UILabel alloc] init];
+        _stateLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        _stateLabel.textAlignment = NSTextAlignmentCenter;
+        _stateLabel.hidden = YES;
+        [self.contentView addSubview:_stateLabel];
     }
     return self;
 }
@@ -241,6 +251,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     CGFloat h = self.contentView.bounds.size.height;
     _iconView.frame = CGRectMake((w - QPCellIconSide) / 2.0, 13, QPCellIconSide, QPCellIconSide);
     _titleLabel.frame = CGRectMake(6, h - 27, w - 12, 16);
+    _stateLabel.frame = CGRectMake(MAX(2, w - 27), 4, 24, 15);
 }
 
 - (void)configureWithButton:(QPButton *)b {
@@ -268,6 +279,16 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     self.actionTint = tint;
     _iconView.tintColor = isAppIcon ? [UIColor labelColor] : tint;
     self.contentView.backgroundColor = QPTintBackground(tint, NO);
+    // 0.1.31：状态型开关显示**真值回读**，不是「我上一次写进去的值」。
+    //    读回函数 fail-safe；类不在时显示「关」而不是空着 —— 空着用户会以为没配上。
+    //    🔴 只读 a11y 文案，不碰 traits（眼睛≠耳朵）。
+    BOOL hasState = QPActionHasState(b.action);
+    _stateLabel.hidden = !hasState;
+    if (hasState) {
+        BOOL on = QPActionStateOn(b.action);
+        _stateLabel.text = on ? @"开" : @"关";
+        _stateLabel.textColor = on ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
+    }
     // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
