@@ -1878,19 +1878,31 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 /// 0.1.33：左上「排序 / 完成」。清稿是把右上角改成编辑/完成，
 /// 我们右上角已有 Done（关整个设置页）⇒ 入口挪到左上，行为一致：
 /// 只有排序态表才 editing；松手就已经写盘，「完成」只负责退出这个态。
+/// 🔴 0.1.34：这里**不能** reloadSections —— 按钮节的 cell 是 62% 半透明磨砂，
+///    重建 cell 会重绘一帧、整块闪成实底（v0.0.75 真机已证「不重建就不闪」）。
+///    改成直接改屏上可见 cell 的 showsReorderControl / accessoryType，
+///    再把 setEditing 放最后：三横由系统的编辑动画自己带出来，磨砂一帧都不重画。
 - (void)toggleSorting:(id)sender {
     BOOL on = !self.sortingButtons;
     self.sortingButtons = on;
-    [self.tableView setEditing:on animated:YES];
+    for (NSIndexPath *ip in [self.tableView indexPathsForVisibleRows]) {
+        if (ip.section != QPSectionButtons) continue;
+        UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
+        if (!c) continue;
+        c.showsReorderControl = on;
+        // 排序态箭头让位给三横；退出时恢复箭头（「添加」行始终保留箭头，不动它）。
+        if (ip.row < (NSInteger)[QPStore shared].buttons.count) {
+            c.accessoryType = on ? UITableViewCellAccessoryNone
+                                 : UITableViewCellAccessoryDisclosureIndicator;
+        }
+    }
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:(on ? @"完成" : @"排序")
                                          style:UIBarButtonItemStylePlain
                                         target:self
                                         action:@selector(toggleSorting:)];
     if (!on) self.buttonsSignature = QPButtonsSignature();
-    // 只重建按钮节：让 cell.showsReorderControl 跟着 editing 变，别的节不碰。
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:QPSectionButtons]
-                  withRowAnimation:UITableViewRowAnimationNone];
+    [self.tableView setEditing:on animated:YES];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
