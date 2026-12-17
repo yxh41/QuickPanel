@@ -1904,7 +1904,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
         case QPSectionPaging:  return 1;   // 子菜单返回停在当前页
         case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
-        case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
+        case QPSectionLandscape: return 2;   // 列数 / 面板位置（0.1.30：撤掉只读的「独立按钮表」说明行）
         default:               return (NSInteger)[QPStore shared].buttons.count + 1;   // +1 是「添加」
     }
 }
@@ -1944,7 +1944,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                    @"否则控制中心就没有入口了。音量键默认也不接管 —— 那同样是系统唯一的入口，"
                    @"打开后按音量键不再调音量（可在下面那行改回来）。";
         case QPSectionLandscape:
-            return @"横屏只覆盖这里写了的键，没写的沿用竖屏值。改完旋转屏幕即生效。";
+            return @"这里只调横屏列数和面板位置；没写的键沿用竖屏值，改完旋转屏幕即生效。"
+                   @"横屏按钮表需手写 config.plist 的 landscape.buttons（格式同主按钮表），此页不提供编辑。";
         case QPSectionButtons:
             return @"点一行编辑；排序在编辑页里用上移/下移。改动立刻写盘并生效，关掉本页面板内容即更新。";
         default:
@@ -2138,11 +2139,9 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                 return QPMakeCell(@[ @"rectangle.split.2x1", @"rectangle.grid.1x2" ], QPTintLandscape(),
                                   @"横屏面板位置", QPAnchorTitle(cur), YES, YES);
             }
-            NSArray *lb = ls[@"buttons"];
-            return QPMakeCell(@[ @"list.bullet.rectangle", @"list.bullet" ], QPTintLandscape(),
-                              @"独立按钮表",
-                              (lb.count ? [NSString stringWithFormat:@"已配 %lu 个（plist）", (unsigned long)lb.count]
-                                        : @"未配置 = 沿用竖屏按钮表"), NO, NO);
+            // 0.1.30：原来这里有个「独立按钮表」说明行，只读、点不动，只能手写 plist ⇒ 撤掉。
+            // 横屏按钮表的解析能力保留在 QPConfig（landscape.buttons），只是不再摆一个假入口。
+            return nil;
         }
 
         default: {

@@ -495,7 +495,7 @@ SBVolumeControl
 |---|---|
 | **快捷指令** | 按钮动作选「运行快捷指令」，可以手填指令名，也可以用「从已安装快捷指令中选择」直接挑（v0.0.21） |
 | **子菜单** | 按钮动作选「子菜单」，子项在**设置页的按钮编辑页**里配（也可以直接写 `config.plist` 该按钮的 `items` 数组，每项结构和主按钮相同）；点开**在同一张卡片里换一级**（同样的图标格子 + 顶部返回条），不占根层格子。嵌套封顶 1 层（`items` 里再写 `items` 不解析） |
-| **横屏独立配置** | `config.plist` 顶层加 `landscape` 字典，可覆盖 `columns` / `sideColumns` / `anchorMode` / `maxHeightPercent` / `buttons`；只覆盖写了的键，其余沿用竖屏值。设置页有「横屏（单独配置）」组 |
+| **横屏独立配置** | `config.plist` 顶层加 `landscape` 字典，可覆盖 `columns` / `sideColumns` / `anchorMode` / `maxHeightPercent` / `buttons`；只覆盖写了的键，其余沿用竖屏值。设置页「横屏（单独配置）」组只提供**列数**和**面板位置**两行；`sideColumns` / `maxHeightPercent` / `buttons` 需手写 plist，其中 `buttons` 格式同主按钮表（`action` 必填，`title` / `symbol` / `value` / `shortcutID` / `items` 可选），横屏且该数组非空时整表替换竖屏按钮 |
 | **触发范围可视化** | 设置页外观组点「触发范围」→ 屏幕示意图高亮顶部/底部触发区，拖滑块实时调 `triggerDistance` |
 
 旋转屏幕时面板自动重排（监听方向变化通知，只 reload 数据、不改开关状态）。
