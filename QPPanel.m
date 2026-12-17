@@ -306,6 +306,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     _stateDot.layer.borderColor = dotTint.CGColor;
     self.contentView.layer.borderWidth = on ? QPStateOnBorder : 0.0;
     self.contentView.layer.borderColor = on ? tint.CGColor : [UIColor clearColor].CGColor;
+    // 🔴 UICollectionViewCell 默认不是 a11y element：不置 YES，上面那句旁白文案根本不会被念。
+    //    只对有状态的格子开（普通格保持默认，子视图各自可读）；不碰 traits（眼睛≠耳朵）。
+    self.isAccessibilityElement = hasState;
     self.accessibilityLabel = hasState
         ? [NSString stringWithFormat:@"%@，%@", (b.title.length ? b.title : @""), on ? @"开" : @"关"]
         : nil;
