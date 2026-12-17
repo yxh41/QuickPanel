@@ -940,8 +940,21 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
     // 进子菜单要额外让出返回条的高度，否则格子会被返回条压住；
     // 多页时还要给页码点留一条（只有一页时它是 0，卡片高度不变）。
     CGFloat wanted = [self menuHeaderHeight] + [self gridContentHeight] + [self dotsReservedHeight];
-    CGFloat maxH = sb.size.height * _config.effectiveMaxHeightPercent;
-    CGFloat cardH = MIN(wanted, MAX(160, maxH));
+    CGFloat cardH;
+    if (_volumeMode) {
+        // 0.1.28：音量面板**不吃 `maxHeightPercent`**。它内部排布最少要
+        //    14(上) + 40(竖条下限) + 8 + 44 + 6 + 44 + 8(下) ≈ 164pt；按 20% 上限
+        //    （屏高 852 ⇒ 170，扣返回条 44 只剩 126）最底下「锁屏定时」那行会被卡片裁掉。
+        //    改用「整屏减上下安全区再留 26」当它自己的上限：正常就是设计高度 292（含返回条 336），
+        //    只有屏特别小 / 安全区特别大时才收。
+        // 🔴 仍然只在**这一处**算：`layoutPanel` / 窗口定尺寸 / 换级动画都读 `cardScreenRect`，
+        //    不许在 QPVolumePanel 里再写一份「我需要多高」。
+        CGFloat ownMax = sb.size.height - safe.top - safe.bottom - 26.0;
+        cardH = MIN(wanted, MAX(160.0, ownMax));
+    } else {
+        CGFloat maxH = sb.size.height * _config.effectiveMaxHeightPercent;
+        cardH = MIN(wanted, MAX(160, maxH));
+    }
 
     CGFloat cardW, cardX, cardY;
     if (QPAnchorIsSide(_anchor)) {

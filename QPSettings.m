@@ -1924,7 +1924,8 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:
-            return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。";
+            return @"面板位置 = 从哪一侧长出来，同时决定排布：上下是横排（用列数），左右是竖排（用侧边列数）。"
+                   @"最大高度只限制按钮网格；音量面板按自己的高度显示，不受此项限制。";
         case QPSectionVolume:
             return @"百分比显示在滑块底部。关掉就只剩液面高度 —— 液面本身就是读数，"
                    @"百分比只是让它更精确。改完下次打开面板生效。"
