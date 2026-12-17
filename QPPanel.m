@@ -196,6 +196,14 @@ static UIWindowScene *QPActiveWindowScene(void) {
 /// 「改了图标大小、圆角半径没跟着变」。
 static const CGFloat QPCellIconSide = 30.0;
 
+/// 0.1.32 状态角标几何。B=右上角实心/空心圆点，D=开时整格描边。
+/// 🔴 实心/空心是**形状判据**，颜色只是加强 —— 色弱、深浅色、灰度下都能读出来。
+///    用户明确不要「开/关」文字，文字只走 VoiceOver（accessibilityLabel）。
+static const CGFloat QPStateDotSide = 9.0;
+static const CGFloat QPStateDotInset = 7.0;
+static const CGFloat QPStateDotBorder = 1.5;
+static const CGFloat QPStateOnBorder = 1.5;
+
 /// 「动作色淡底」只有这一个出口：常态 12%，按下 24%。
 /// 🔴 格子和返回键都走它 —— 两处各写一套 alpha，就会「格子 12%、返回键 14%」对不上；
 ///    注释里那个「和格子同一套」也会变成说谎（v0.0.67 就留下过这个谎）。
@@ -207,8 +215,10 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 @interface QPCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
-/// 0.1.31：状态型开关（手电筒 / 定位）的「开/关」角标。只在格子上标注，不改 a11y traits。
-@property (nonatomic, strong) UILabel *stateLabel;
+/// 0.1.32：状态型开关（手电筒 / 定位）的角标圆点：开=实心、关=空心。
+/// 🔴 形状差异是判据，颜色只是加强 —— 色弱/深色浅色都读得出来。
+/// 「开/关」文字只留给 VoiceOver（accessibilityLabel），视觉上不再出现。
+@property (nonatomic, strong) UIView *stateDot;
 @property (nonatomic, strong) UIColor *actionTint;
 - (void)configureWithButton:(QPButton *)b;
 @end
@@ -234,13 +244,13 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         _titleLabel.minimumScaleFactor = 0.7;
         [self.contentView addSubview:_titleLabel];
 
-        // 状态角标：贴在右上角。不用图片、不用颜色单独表意 —— 直接写「开/关」，
-        // 深浅两态、色盲用户都能读出来。没有状态的动作整条 hidden，不占位。
-        _stateLabel = [[UILabel alloc] init];
-        _stateLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
-        _stateLabel.textAlignment = NSTextAlignmentCenter;
-        _stateLabel.hidden = YES;
-        [self.contentView addSubview:_stateLabel];
+        // 状态角标：右上角小圆点，开=实心 / 关=空心。
+        // 🔴 不写字、不靠颜色单独表意：形状本身就能读出状态；「开/关」只给旁白。
+        //    没有状态的动作整颗 hidden，不占位。圆点不吃触摸，点格中心仍然触发动作。
+        _stateDot = [[UIView alloc] init];
+        _stateDot.hidden = YES;
+        _stateDot.userInteractionEnabled = NO;
+        [self.contentView addSubview:_stateDot];
     }
     return self;
 }
@@ -251,7 +261,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     CGFloat h = self.contentView.bounds.size.height;
     _iconView.frame = CGRectMake((w - QPCellIconSide) / 2.0, 13, QPCellIconSide, QPCellIconSide);
     _titleLabel.frame = CGRectMake(6, h - 27, w - 12, 16);
-    _stateLabel.frame = CGRectMake(MAX(2, w - 27), 4, 24, 15);
+    _stateDot.frame = CGRectMake(MAX(2, w - QPStateDotInset - QPStateDotSide),
+                                 QPStateDotInset, QPStateDotSide, QPStateDotSide);
+    _stateDot.layer.cornerRadius = QPStateDotSide / 2.0;
 }
 
 - (void)configureWithButton:(QPButton *)b {
@@ -279,16 +291,24 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     self.actionTint = tint;
     _iconView.tintColor = isAppIcon ? [UIColor labelColor] : tint;
     self.contentView.backgroundColor = QPTintBackground(tint, NO);
-    // 0.1.31：状态型开关显示**真值回读**，不是「我上一次写进去的值」。
-    //    读回函数 fail-safe；类不在时显示「关」而不是空着 —— 空着用户会以为没配上。
-    //    🔴 只读 a11y 文案，不碰 traits（眼睛≠耳朵）。
+    // 0.1.32：状态型开关显示**真值回读**，不是「我上一次写进去的值」。
+    //    B=右上角圆点：开实心 / 关空心 —— 形状是判据，颜色只加强（色弱、深浅色都读得出）。
+    //    D=开时整格描边：和按下态（transform + 淡底）走不同图层属性，不互相覆盖。
+    //    🔴 「开/关」文字不再画在格子上，只走 VoiceOver；只读文案，不碰 traits（眼睛≠耳朵）。
+    //    🔴 格子是复用的：无状态格必须把圆点、描边、旁白文案全部复位，
+    //       否则状态格 → 普通格滑过去时会留一颗绿点/一圈绿边（复用泄漏）。
     BOOL hasState = QPActionHasState(b.action);
-    _stateLabel.hidden = !hasState;
-    if (hasState) {
-        BOOL on = QPActionStateOn(b.action);
-        _stateLabel.text = on ? @"开" : @"关";
-        _stateLabel.textColor = on ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
-    }
+    BOOL on = QPActionStateOn(b.action);
+    UIColor *dotTint = on ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
+    _stateDot.hidden = !hasState;
+    _stateDot.backgroundColor = on ? dotTint : [UIColor clearColor];
+    _stateDot.layer.borderWidth = on ? 0.0 : QPStateDotBorder;
+    _stateDot.layer.borderColor = dotTint.CGColor;
+    self.contentView.layer.borderWidth = on ? QPStateOnBorder : 0.0;
+    self.contentView.layer.borderColor = on ? tint.CGColor : [UIColor clearColor].CGColor;
+    self.accessibilityLabel = hasState
+        ? [NSString stringWithFormat:@"%@，%@", (b.title.length ? b.title : @""), on ? @"开" : @"关"]
+        : nil;
     // 图标取不到时别让格子变成一块空白：退回首字母。
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
