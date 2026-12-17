@@ -117,6 +117,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     BOOL _volumeKeyKeepsVolume;
     BOOL _showVolumePercent;
     BOOL _dismissOnOutsideTap;
+    BOOL _restorePageOnMenuBack;
     NSString *_popStyle;
     double _popDuration;
     NSString *_anchorMode;
@@ -159,6 +160,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     _volumeKeyKeepsVolume = NO; // 接管后默认连音量一起吃掉（不出音量 HUD，更干净）
     _showVolumePercent = YES;   // 音量面板默认显示百分比（用户主动要的读数；关掉只剩液面高度）
     _dismissOnOutsideTap = YES; // 默认「点面板外就收起」：这是面板的主要退出方式，别默认改掉
+    _restorePageOnMenuBack = NO; // 0.1.27：默认「从子菜单返回一律回第 1 页」（用户要的默认值）
     _popStyle = @"bouncy";      // 默认带一点回弹：v0.0.4 的 0.86 阻尼几乎看不出弹
     _popDuration = 0.40;
     _anchorMode = @"auto";      // 跟着触发来源走
@@ -218,6 +220,9 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
         //    变成"用户明确关掉了百分比"，升级上来的老用户突然看不到数字。
         _showVolumePercent = [d[@"showVolumePercent"] boolValue];
     }
+    if ([d[@"restorePageOnMenuBack"] isKindOfClass:[NSNumber class]]) {
+        _restorePageOnMenuBack = [d[@"restorePageOnMenuBack"] boolValue];
+    }
     if ([d[@"popStyle"] isKindOfClass:[NSString class]]) {
         // 只认 `popStyleIDs` 里的那些：写错就退回默认并记一行 —— 一个错字不许让面板弹不出来。
         // 🔴 提示语里的候选名单必须**从同一个源拼出来**：原来这里硬写着
@@ -264,12 +269,12 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
     if ([lsButtons isKindOfClass:[NSArray class]] && lsButtons.count) {
         _landscapeButtons = QPParseButtons(lsButtons, 0);
     }
-    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d inPlace=%d volKeys=%d/%d volPct=%d outside=%d",
+    QPLog(@"[config] 已载入 columns=%ld maxH=%.2f trigger=%.0f homeBar=%d statusBar=%d pop=%@/%.2fs anchor=%@ side=%ld buttons=%lu selfTest=%d inPlace=%d volKeys=%d/%d volPct=%d outside=%d backPage=%d",
           (long)_columns, _maxHeightPercent, _triggerDistance, (int)_triggerHomeBar,
           (int)_triggerStatusBar, _popStyle, _popDuration, _anchorMode, (long)_sideColumns,
           (unsigned long)_buttons.count, (int)_selfTestOnce, (int)_runShortcutInPlace,
           (int)_triggerVolumeKeys, (int)_volumeKeyKeepsVolume, (int)_showVolumePercent,
-          (int)_dismissOnOutsideTap);
+          (int)_dismissOnOutsideTap, (int)_restorePageOnMenuBack);
 }
 
 - (NSInteger)columns { return _columns; }
@@ -283,6 +288,7 @@ static NSArray<QPButton *> *QPParseButtons(NSArray *raw, NSInteger depth) {
 - (BOOL)volumeKeyKeepsVolume { return _volumeKeyKeepsVolume; }
 - (BOOL)showVolumePercent { return _showVolumePercent; }
 - (BOOL)dismissOnOutsideTap { return _dismissOnOutsideTap; }
+- (BOOL)restorePageOnMenuBack { return _restorePageOnMenuBack; }
 - (NSString *)popStyle { return _popStyle; }
 - (double)popDuration { return _popDuration; }
 - (NSString *)anchorMode { return _anchorMode; }

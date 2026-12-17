@@ -342,6 +342,13 @@ static NSString *QPDismissOutsideDetail(BOOL on) {
               : @"点面板外面不收起，点击照常落到下面的界面";
 }
 
+/// 「子菜单返回停在当前页」那行。**唯一真源**：cellForRow 与开关回调都从这里取，
+/// 各写一份必然出现「开关开着、副标题还写着一律回第一页」。
+static NSString *QPPageBackDetail(BOOL on) {
+    return on ? @"从第 2 页进的子菜单，返回还在第 2 页"
+              : @"返回一律回到第 1 页";
+}
+
 /// 按钮表的指纹：任何字段变化都会体现在 JSON 字节里。
 ///
 /// 🔴 为什么用 `NSJSONWritingSortedKeys`：字典键序不保证稳定，不排序的话
@@ -1805,6 +1812,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 typedef NS_ENUM(NSInteger, QPSettingsSection) {
     QPSectionLook = 0,
     QPSectionVolume,        // 音量面板：现在只有「显示百分比」，后面的定时小滑块也归这里
+    QPSectionPaging,        // 0.1.27：分页 —— 只有「子菜单返回停在当前页」这一行
     QPSectionPop,
     QPSectionTrigger,
     QPSectionLandscape,
@@ -1887,12 +1895,13 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [self dismissViewControllerAnimated:NO completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 6; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 7; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case QPSectionLook:    return 6;   // 列数/最大高度/触发范围(可视化)/面板位置/侧边列数/横屏入口
         case QPSectionVolume:  return 2;   // 显示百分比 / 点面板外收起
+        case QPSectionPaging:  return 1;   // 子菜单返回停在当前页
         case QPSectionPop:     return QPPopStyleCount() + 1;   // 各档 + 时长
         case QPSectionTrigger: return 5;   // Home 条 / 状态栏 / 快捷指令就地执行 / 音量键 / 音量键保留音量
         case QPSectionLandscape: return 3;   // 列数 / 面板位置 / 独立按钮表说明
@@ -1904,6 +1913,7 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     switch (section) {
         case QPSectionLook:    return @"外观";
         case QPSectionVolume:  return @"音量面板";
+        case QPSectionPaging:  return @"分页";
         case QPSectionPop:     return @"弹出动画";
         case QPSectionTrigger: return @"触发";
         case QPSectionLandscape: return @"横屏（单独配置）";
@@ -1919,6 +1929,10 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
             return @"百分比显示在滑块底部。关掉就只剩液面高度 —— 液面本身就是读数，"
                    @"百分比只是让它更精确。改完下次打开面板生效。"
                    @"「点面板外收起」关掉后，面板要靠拖回原方向或返回键关。";
+        case QPSectionPaging:
+            return @"按钮多到一页放不下时会分页，左右滑翻页，底部显示页码点（只有一页时不显示）。"
+                   @"这里是「从子菜单 / 音量面板返回网格」停在哪一页：关掉 = 一律回第 1 页；"
+                   @"打开 = 回到点开它之前那一页。子菜单内部自己不分页。改完下次返回生效。";
         case QPSectionPop:
             return @"q 弹来自阻尼过冲：soft 不回弹／bouncy 弹一下／elastic 回弹两下。"
                    @"果冻档靠形变而不是位移：jelly 竖向颤三下／jellyhard 颤两下更狠／jellywob 横向晃。"
@@ -2019,6 +2033,16 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
                                          @"显示音量百分比",
                                          QPVolPercentDetail(on), NO, NO);
             c.accessoryView = [self switchOn:on action:@selector(showVolumePercentChanged:)];
+            return c;
+        }
+
+        case QPSectionPaging: {
+            BOOL on = QPBool(doc, @"restorePageOnMenuBack", NO);
+            QPSettingCell *c = QPMakeCell(@[ @"arrow.uturn.backward", @"arrow.uturn.left" ],
+                                         QPTintLook(),
+                                         @"子菜单返回停在当前页",
+                                         QPPageBackDetail(on), NO, NO);
+            c.accessoryView = [self switchOn:on action:@selector(pageBackChanged:)];
             return c;
         }
 
@@ -2285,6 +2309,15 @@ static NSMutableDictionary *QPLandscapeDoc(void) {
     QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionVolume];
     if (!c) { [self reloadSection:QPSectionVolume]; return; }
     c.cellDetail = QPVolPercentDetail(sw.on);
+}
+
+- (void)pageBackChanged:(UISwitch *)sw {
+    [QPStore shared].doc[@"restorePageOnMenuBack"] = @(sw.on);
+    [[QPStore shared] commit];      // commit 顺带让 QPConfig 重载，下次翻页即按新值
+    // 副标题两态，就地改；不 reloadSections（会重建正在被拨的开关、闪实底）。
+    QPSettingCell *c = [self visibleSettingCellAtRow:0 inSection:QPSectionPaging];
+    if (!c) { [self reloadSection:QPSectionPaging]; return; }
+    c.cellDetail = QPPageBackDetail(sw.on);
 }
 
 #pragma mark 选择

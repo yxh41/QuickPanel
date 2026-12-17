@@ -463,6 +463,8 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
     CGFloat _pagingStartOffset;
     /// 上一次打过日志的页号，避免拖动过程每一帧都打一行。
     NSInteger _lastLoggedPage;
+    /// 0.1.27：从根层进子菜单时根层在第几页（0 基）。返回根层时按开关决定要不要回到它。
+    NSInteger _menuRootPage;
 }
 
 - (void)loadView {
@@ -634,6 +636,7 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
     // 会让人以为「少了几个按钮」（跟子菜单/音量盘复位同一条理由）。
     _collection.contentOffset = CGPointZero;
     _lastLoggedPage = 0;
+    _menuRootPage = 0;
     [_collection reloadData];
     [self layoutPanel];
     [self syncPageDots];
@@ -677,6 +680,16 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
 - (void)pushMenu:(QPButton *)menu {
     if (!menu.items.count) return;      // 没配子项的「menu」当普通按钮处理，不放空炮
     if (!_menuPath) _menuPath = [NSMutableArray array];
+    // 0.1.27：记下「从根层的哪一页点开子菜单」—— 返回时开关开着就回这一页。
+    // 🔴 只在根层（`_menuPath.count == 0`）记：子菜单自己不分页（offset 恒 0），
+    //    嵌套进第二层再记一次就会把根层那页号覆盖成 0，开关等于失效。
+    if (_menuPath.count == 0) {
+        CGFloat w = _collection.bounds.size.width;
+        NSInteger p = (w >= 1) ? (NSInteger)llround(_collection.contentOffset.x / w) : 0;
+        _menuRootPage = MAX(0, p);
+        QPLog(@"[panel] 从根层第 %ld 页进子菜单（返回%@）", (long)(_menuRootPage + 1),
+              _config.restorePageOnMenuBack ? @"停在这一页" : @"一律回第 1 页");
+    }
     // 🔴 别在这里铺满窗口：`applyMenuLevelChange` 要先把「旧矩形」冻住才铺满，
     //    这里提前铺满会先把 `_card.frame` 归一成新一级的矩形，动画起点就没了（见那里的注释）。
     [_menuPath addObject:menu];
@@ -746,10 +759,39 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
     // 标题：音量面板是自己的名字，不进 `_menuPath`（它不是一个按钮层级）。
     _menuTitle.text = _volumeMode ? @"音量" : (top.title ?: @"");
 
-    // 数据先换：布局 / `gridContentHeight` 都要按**新**的一级算。
+    // 数据先换：布局 / `gridContentHeight` / `pageCount` 都要按**新**的一级算。
     [_collection reloadData];
+    // 0.1.27：回到根层且开关开着 ⇒ 回到「进子菜单之前那一页」，否则一律第 1 页。
+    // 子菜单 / 音量盘自己不分页（pageCount == 1）⇒ 目标页恒 0，这条分支自然不会命中。
+    NSInteger targetPage = 0;
+    BOOL backToRoot = (_menuPath.count == 0 && !_volumeMode);
+    NSInteger pages = [self pageCount];
+    if (backToRoot && _config.restorePageOnMenuBack && pages > 1) {
+        targetPage = MAX(0, MIN(pages - 1, _menuRootPage));
+    }
+    // 🔴 先把这一级的内容尺寸落定再设 offset：`reloadData` 之后 contentSize 是**惰性**更新的，
+    //    此刻直接写 offset 会被上一条目的旧 contentSize 夹回 0（表现就是「开关开着却还在第 1 页」）。
+    [_collection layoutIfNeeded];
     _collection.contentOffset = CGPointZero;
     _lastLoggedPage = 0;
+    if (targetPage > 0) {
+        CGFloat w = _collection.bounds.size.width;
+        if (w >= 1) {
+            CGPoint want = CGPointMake(targetPage * w, 0);
+            _collection.contentOffset = want;
+            // 🔴 写后回读：内容尺寸万一还没落定，写进去的 offset 会被**旧 contentSize**
+            //    夹回去（表现是「开关开着却还在第 1 页」）。夹回去了就重排一次再写，
+            //    并留痕 —— 「已写入」不等于「它生效了」。
+            if (fabs(_collection.contentOffset.x - want.x) > 1.0) {
+                [_collection layoutIfNeeded];
+                _collection.contentOffset = want;
+                QPLog(@"[panel] 返回恢复页偏移被夹回，重排后重写：want=%.0f got=%.0f",
+                      (double)want.x, (double)_collection.contentOffset.x);
+            }
+            QPLog(@"[panel] 返回根层 → 停在进子菜单前那一页（第 %ld/%ld 页）",
+                  (long)(targetPage + 1), (long)pages);
+        }
+    }
     _collection.alpha = 0;
     _volumeView.alpha = 0;
     _pageDots.alpha = 0;

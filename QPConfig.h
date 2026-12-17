@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.1.26"
+#define QP_VERSION "0.1.27"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -83,6 +83,10 @@ UIColor *QPTintForAction(NSString *action);
 //    也就是"面板不会因为点外面被关"，代价是点到的图标会正常响应。
 //    「关掉」必须是"我们的手离开这条路"，否则等于开关没生效（见 QPHandleOutsideTouch）。
 @property (nonatomic, readonly) BOOL dismissOnOutsideTap;
+// 🔴 默认 NO（= 从子菜单返回一律回第 1 页，这是 0.1.26 起的行为）。
+//    打开后：返回根层时回到「进子菜单之前那一页」—— 从第 2 页点开的子菜单，返回还在第 2 页。
+//    只管「回到根层」这一次；子菜单内部自己不分页（0.1.26 定的），不存在子页页号。
+@property (nonatomic, readonly) BOOL restorePageOnMenuBack;
 // 弹出动画档位：soft（稳）/ bouncy（回弹，默认）/ elastic（明显 q 弹）/ none（无动画）
 //   + jelly（果冻·软）/ jellyhard（果冻·硬）/ jellywob（果冻·横向晃）。
 // 🔴 这类「表现层」参数只能放这里 —— Actra 只派发动作，不承载面板动效（见 README 分工边界）。
