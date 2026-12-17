@@ -16,6 +16,13 @@ static const CGFloat QPInset      = 14.0;
 static const CGFloat QPMenuHeaderHeight = 44.0;
 /// 返回圆按钮的直径。**布局和圆角都用它**，各写一个数就会「改了大小、圆角没跟着变」。
 static const CGFloat QPMenuBackSize = 30.0;
+/// 0.1.26 分页：页码点占的高度。**只在多于一页时留出来** —— 只有一页时整条隐藏，
+/// 卡片高度、内区高度都跟没分页时一模一样（不留一块空）。
+static const CGFloat QPDotsHeight = 18.0;
+/// 0.1.26 分页：判「这一下归翻页还是归收起」的主轴比。
+/// 🔴 不能让两个轴「谁速度大谁赢」——拇指往左滑天然带一点向下的弧线，
+///    1:1 判会让想翻页的那一下变成拖走卡片。水平要明显占优才算翻页。
+static const CGFloat QPPageAxisRatio = 1.3;
 
 #pragma mark - 弹出动画档位
 
@@ -279,7 +286,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 ///    那片区域就是**死区**（用户原话：「面板外无法滑动跟点击」）。
 ///    唯一的正解是**窗口根本不要盖住那片区域** ⇒ 窗口在稳态下只占卡片矩形。
 ///    代价是：布局坐标、动画位移、全屏 modal 三处都要按「窗口 ≠ 屏幕」重算。
-@interface QPPanelController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate>
+@interface QPPanelController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) QPConfig *config;
 @property (nonatomic, copy) void (^ _Nullable onDismiss)(void);
@@ -327,6 +334,105 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 /// 0.1.24：打断上一轮退场。只作废它的 completion（不再改卡片、不再调 finishHiding），
 /// 动画本身交给随后那次 `presentAnimatedWithCompletion:` 用 BeginFromCurrentState 接管。
 - (void)cancelDismissAnimation;
+
+/// 0.1.26 分页：每页最多几行（按最大高度算，至少 1 行）。一页容量 = 列数 × 它。
+- (NSInteger)rowsPerPage;
+/// 一共几页。音量盘 / 子菜单 / 侧栏锚点一律算 1 页（不参与翻页）。
+- (NSInteger)pageCount;
+/// 页码点占的高度。**只有多于一页才留**，只有一页时是 0（卡片高度不变）。
+- (CGFloat)dotsReservedHeight;
+/// 当前这一级内容是否比可见区高（决定要不要竖向滚动 / 收起手势要不要让路）。
+- (BOOL)gridNeedsVerticalScroll;
+/// 按当前 contentOffset 刷新页码点；页号变了会留一行日志。
+- (void)syncPageDots;
+/// 分页拖动跟手：dx = 手指横向位移（往左为负）。
+- (void)applyPagingDragDelta:(CGFloat)dx;
+/// 松手：按位移或速度决定停在哪一页，动画归位。
+- (void)settlePagingWithVelocityX:(CGFloat)vx translationX:(CGFloat)dx;
+/// 把 contentOffset 夹回合法页（旋转 / 换级之后页数会变）。
+- (void)clampPageOffset;
+/// 屏级矩形（带兜底）。卡片矩形、每页行数、布局都必须读这一个，各算一份就会不一致。
+- (CGRect)screenRectSafe;
+@end
+
+#pragma mark - 分页网格布局（0.1.26）
+
+/// 每格尺寸。**唯一一份公式**：布局读它，别处不要再算一次。
+static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
+    CGFloat usable = w - QPInset * 2 - QPGap * (cols - 1);
+    CGFloat itemW = floor(usable / cols);
+    return CGSizeMake(MAX(44, itemW), QPTileHeight);
+}
+
+/// 横向分页的网格布局。
+/// 🔴 为什么不用 `UICollectionViewFlowLayout` 的 horizontal：flow 横向是「沿 x 排满再换行」，
+///    跟要的「每页 columns×rows 的整页网格」不是一回事，格子顺序会被打乱。
+///    这里只算几何：第 i 个格子落在第 i/perPage 页、页内第 i%perPage 格（行优先）。
+/// 🔴 序号 = 配置数组下标（全局 indexPath.item），**不按页重排** ——
+///    Actra 的 button.N 就是这个下标；按页重排会让「改最大高度/列数」时手势按到别的按钮。
+@interface QPPageGridLayout : UICollectionViewLayout
+@property (nonatomic, weak) QPPanelController *panel;
+@end
+
+@implementation QPPageGridLayout {
+    CGFloat _preparedWidth;
+}
+
+- (void)setPanel:(QPPanelController *)panel {
+    _panel = panel;
+    [self invalidateLayout];
+}
+
+- (UICollectionViewLayoutAttributes *)attrsForItem:(NSInteger)i {
+    QPPanelController *p = _panel;
+    UICollectionView *cv = self.collectionView;
+    if (!p || !cv) return nil;
+    NSInteger cols = [p effectiveColumns];
+    NSInteger per = MAX(1, cols * [p rowsPerPage]);
+    CGFloat w = cv.bounds.size.width;
+    CGSize item = QPTileSizeForWidth(w, cols);
+    NSInteger page = i / per;
+    NSInteger local = i % per;
+    NSInteger row = local / cols;
+    NSInteger col = local % cols;
+    UICollectionViewLayoutAttributes *a =
+        [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:
+            [NSIndexPath indexPathForItem:i inSection:0]];
+    a.frame = CGRectMake(page * w + QPInset + col * (item.width + QPGap),
+                         QPInset + row * (QPTileHeight + QPGap),
+                         item.width, item.height);
+    return a;
+}
+
+- (void)prepareLayout {
+    [super prepareLayout];
+    _preparedWidth = self.collectionView.bounds.size.width;
+}
+
+- (CGSize)collectionViewContentSize {
+    QPPanelController *p = _panel;
+    if (!p || !self.collectionView) return CGSizeZero;
+    CGFloat w = self.collectionView.bounds.size.width;
+    return CGSizeMake(w * MAX(1, [p pageCount]), [p gridContentHeight]);
+}
+
+- (NSArray<UICollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(CGRect)rect {
+    NSInteger n = (NSInteger)[self.collectionView numberOfItemsInSection:0];
+    NSMutableArray<UICollectionViewLayoutAttributes *> *out = [NSMutableArray array];
+    for (NSInteger i = 0; i < n; i++) {
+        UICollectionViewLayoutAttributes *a = [self attrsForItem:i];
+        if (a && CGRectIntersectsRect(a.frame, rect)) [out addObject:a];
+    }
+    return out;
+}
+
+- (UICollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)ip {
+    return [self attrsForItem:ip.item];
+}
+
+- (BOOL)shouldInvalidateLayoutForBoundsChange:(CGRect)newBounds {
+    return fabs(newBounds.size.width - _preparedWidth) > 0.5;
+}
 @end
 
 @implementation QPPanelController {
@@ -349,6 +455,14 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     QPAnchor _anchor;
     /// 退场动画的代次。新展开时 +1 ⇒ 旧退场 completion 知道自己已被打断，直接返回。
     NSUInteger _dismissToken;
+    /// 0.1.26 分页：页码点。**只有多于一页时显示**，一页时整条隐藏（也不占高度）。
+    UIPageControl *_pageDots;
+    /// 0.1.26：这一下拖动归翻页（卡片不动、不收起）。每轮手势在 shouldBegin 里定、在 Ended 里清。
+    BOOL _pagingDrag;
+    /// 这一轮翻页拖动开始时 contentOffset.x（算「位移超过 1/4 页就翻」要用它，不能只看当下）。
+    CGFloat _pagingStartOffset;
+    /// 上一次打过日志的页号，避免拖动过程每一帧都打一行。
+    NSInteger _lastLoggedPage;
 }
 
 - (void)loadView {
@@ -375,17 +489,26 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     _blur.userInteractionEnabled = YES;
     [_card addSubview:_blur];
 
-    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
-    layout.minimumInteritemSpacing = QPGap;
-    layout.minimumLineSpacing = QPGap;
-    layout.sectionInset = UIEdgeInsetsMake(QPInset, QPInset, QPInset, QPInset);
+    // 0.1.26：从竖向 flow layout 换成**分页网格布局**（横向一页页摆，序号仍是全局下标）。
+    // 🔴 不用 flow 的 horizontal：它是「沿 x 排满再换行」，会把格子顺序打乱（见 QPPageGridLayout 注释）。
+    QPPageGridLayout *layout = [[QPPageGridLayout alloc] init];
+    layout.panel = self;
     _collection = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
     _collection.backgroundColor = [UIColor clearColor];
     _collection.dataSource = self;
     _collection.delegate = self;
     _collection.showsVerticalScrollIndicator = NO;
+    _collection.showsHorizontalScrollIndicator = NO;
     [_collection registerClass:[QPCell class] forCellWithReuseIdentifier:@"QPCell"];
     [_card addSubview:_collection];
+
+    // 0.1.26：页码点。**只有多于一页才显示**（`syncPageDots` 负责显隐），
+    // 一页时不留空、不占高度。纯指示器：不接点击 —— 翻页只归横滑，
+    // 少一个会跟格子抢触摸的入口。
+    _pageDots = [[UIPageControl alloc] init];
+    _pageDots.userInteractionEnabled = NO;
+    _pageDots.hidden = YES;
+    [_card addSubview:_pageDots];
 
     // 音量面板：盖在网格上方（网格这时只是隐藏，不销毁 —— 返回时不用重建 30 个格子状态）。
     // 加在 `_menuHeader` **之前**，这样返回条永远压在它上面。
@@ -487,6 +610,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     [self syncScreenMetrics];
     [_collection reloadData];
     [self layoutPanel];
+    // 0.1.26：横竖屏每页容量不同 ⇒ 页数会变，当下的页号可能已经越界，夹回合法页。
+    [self clampPageOffset];
     if (self.onNeedFullScreenWindow) self.onNeedFullScreenWindow(NO);
 }
 
@@ -505,8 +630,13 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     _volumeMode = NO;
     [_volumeView stopObserving];
     _menuTitle.text = @"";
+    // 0.1.26：每次展开都从第 1 页起 —— 上次翻到第 2 页关掉，下次一拉还停在第 2 页
+    // 会让人以为「少了几个按钮」（跟子菜单/音量盘复位同一条理由）。
+    _collection.contentOffset = CGPointZero;
+    _lastLoggedPage = 0;
     [_collection reloadData];
     [self layoutPanel];
+    [self syncPageDots];
 }
 
 #pragma mark - 子菜单（卡片内换一级）
@@ -616,11 +746,13 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     // 标题：音量面板是自己的名字，不进 `_menuPath`（它不是一个按钮层级）。
     _menuTitle.text = _volumeMode ? @"音量" : (top.title ?: @"");
 
-    // 数据先换：`sizeForItem` / `gridContentHeight` 都要按**新**的一级算。
+    // 数据先换：布局 / `gridContentHeight` 都要按**新**的一级算。
     [_collection reloadData];
     _collection.contentOffset = CGPointZero;
+    _lastLoggedPage = 0;
     _collection.alpha = 0;
     _volumeView.alpha = 0;
+    _pageDots.alpha = 0;
     if (_menuPath.count || _volumeMode) {   // 进子菜单/音量面板：返回条淡入（回根层时直接隐藏）
         _menuHeader.hidden = NO;
         _menuHeader.alpha = 0;
@@ -649,6 +781,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
         [self layoutCardSubviews];      // 返回条 + 网格跟着卡片一起变
         self->_collection.alpha = 1;
         self->_volumeView.alpha = 1;
+        self->_pageDots.alpha = 1;
         self->_menuHeader.alpha = 1;
     } completion:^(BOOL finished) {
         // 归一到唯一出口：动画值算出来的结果必须和静态布局一致，差一点都会在收尾时跳一下。
@@ -680,8 +813,8 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 }
 
 /// 当前锚点下实际用几列：横排用 `columns`，竖排用 `sideColumns`（窄卡片塞不下 4 列）。
-/// 🔴 布局和 `sizeForItemAtIndexPath:` 必须走**同一个**函数 —— 两处各算一次迟早不一致，
-///    表现是格子比卡片宽 / 右边溢出 / 行数算错（高度就跟着错）。
+/// 🔴 布局（`QPPageGridLayout`）、每页容量、高度都必须走**同一个**函数 ——
+///    两处各算一次迟早不一致，表现是格子比卡片宽 / 右边溢出 / 行数算错（高度就跟着错）。
 - (NSInteger)effectiveColumns {
     if (QPAnchorIsSide(_anchor)) return MAX(2, MIN(4, _config.effectiveSideColumns));
     return MAX(2, _config.effectiveColumns);
@@ -698,7 +831,51 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 
 - (CGFloat)menuHeaderHeight { return (_menuPath.count || _volumeMode) ? QPMenuHeaderHeight : 0.0; }
 
-/// 网格内容总高（不含返回条）。🔴 卡片高度和 `scrollEnabled` 都从这一个函数取 ——
+#pragma mark - 0.1.26 分页
+
+/// 屏级矩形（带兜底）。卡片矩形、每页行数、布局都读这一个 —— 各写一份兜底，
+/// 就会在「还没量到屏级尺寸」那一帧对不上（卡片按一个高度、每页按另一个高度算）。
+- (CGRect)screenRectSafe {
+    CGRect sb = _screenBounds;
+    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) {
+        sb = [UIScreen mainScreen].bounds;      // 兜底：还没量过屏级尺寸
+    }
+    return sb;
+}
+
+/// 每页最多几行。🔴 按**卡片能长到多大**算，不是按屏高 ——
+///    卡片上限是 `MIN(wanted, MAX(160, maxH))`，每页容量必须不超过这个上限，
+///    否则会出现「一页里也放不下、还得竖着滚」的双层滚动（那种手感最糟）。
+/// 多页时页码点会占一条高度 ⇒ 这里先按「有页码点」扣掉，宁可少算一行也不溢出。
+- (NSInteger)rowsPerPage {
+    CGRect sb = [self screenRectSafe];
+    CGFloat capH = MAX(160.0, sb.size.height * _config.effectiveMaxHeightPercent);
+    CGFloat avail = capH - [self menuHeaderHeight] - QPDotsHeight - QPInset * 2;
+    if (avail < QPTileHeight) return 1;
+    NSInteger rows = (NSInteger)floor((avail + QPGap) / (QPTileHeight + QPGap));
+    return MAX(1, rows);
+}
+
+/// 一共几页。**只有根层的横排网格才翻页**：
+///   · 音量盘：内容是三条滑块，翻页没有意义，而且拖滑块和翻页会串味；
+///   · 子菜单：返回条已经有一套「上一级」，再来个「上一页」会打架；
+///   · 侧栏（left/right）：左右滑那根轴就是**收起**，同轴不能两用。
+/// 三者一律算 1 页 ⇒ 页码点、横向拖动、主轴判定全都自动不参与。
+- (NSInteger)pageCount {
+    if (_volumeMode || _menuPath.count > 0) return 1;
+    if (QPAnchorIsSide(_anchor)) return 1;
+    NSInteger n = (NSInteger)[self displayedButtons].count;
+    if (n <= 0) return 1;
+    NSInteger per = [self effectiveColumns] * [self rowsPerPage];
+    if (per <= 0) return 1;
+    return (n + per - 1) / per;
+}
+
+/// 页码点占的高度。**只有多于一页才留** —— 只有一页时整条隐藏、不占位，
+/// 卡片高度与内区高度跟没分页时逐点一样（不留一块空）。
+- (CGFloat)dotsReservedHeight { return ([self pageCount] > 1) ? QPDotsHeight : 0.0; }
+
+/// 网格内容总高（不含返回条）。🔴 卡片高度和滚动判据都从这一个函数取 ——
 ///    各算一遍的后果是「卡片按 3 行算、滚动按 4 行判」，要么留白要么判错翻页/收起。
 - (CGFloat)gridContentHeight {
     // 音量面板的高度是它自己定的（三条竖条 + 内边距），不随列数/按钮数变。
@@ -707,19 +884,20 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     NSInteger count = (NSInteger)[self displayedButtons].count;
     NSInteger rows = (count + cols - 1) / cols;
     if (rows < 1) rows = 1;   // 一个按钮都没有时也要给一块空盘，而不是高度 0 的幽灵
+    // 0.1.26：多页时卡片按**一满页**的高度算 —— 翻到最后一页（格子少）卡片不能变矮，
+    // 否则翻页时卡片忽高忽低，页码点也跟着跳。
+    if ([self pageCount] > 1) rows = MIN(rows, [self rowsPerPage]);
     return QPInset * 2 + rows * QPTileHeight + MAX(0, rows - 1) * QPGap;
 }
 
 - (CGRect)cardScreenRect {
-    CGRect sb = _screenBounds;
-    if (CGRectGetWidth(sb) < 1 || CGRectGetHeight(sb) < 1) {
-        sb = [UIScreen mainScreen].bounds;      // 兜底：还没量过屏级尺寸
-    }
+    CGRect sb = [self screenRectSafe];
     UIEdgeInsets safe = _screenInsets;
 
     NSInteger cols = [self effectiveColumns];
-    // 进子菜单要额外让出返回条的高度，否则格子会被返回条压住。
-    CGFloat wanted = [self menuHeaderHeight] + [self gridContentHeight];
+    // 进子菜单要额外让出返回条的高度，否则格子会被返回条压住；
+    // 多页时还要给页码点留一条（只有一页时它是 0，卡片高度不变）。
+    CGFloat wanted = [self menuHeaderHeight] + [self gridContentHeight] + [self dotsReservedHeight];
     CGFloat maxH = sb.size.height * _config.effectiveMaxHeightPercent;
     CGFloat cardH = MIN(wanted, MAX(160, maxH));
 
@@ -778,16 +956,114 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 
     // 网格与音量面板**同一块矩形**、互斥显示：两处各算一份 frame，
     // 迟早出现「换回网格时格子偏了半个内边距」。
-    CGRect content = CGRectMake(0, header, size.width, MAX(0, size.height - header));
+    // 0.1.26：多页时底部让出页码点那一条（只有一页时是 0，矩形与以前逐点相同）。
+    CGFloat dots = [self dotsReservedHeight];
+    CGRect content = CGRectMake(0, header, size.width, MAX(0, size.height - header - dots));
     _collection.frame = content;
     _collection.hidden = _volumeMode;
     _volumeView.hidden = !_volumeMode;
     _volumeView.frame = content;
-    // 内容比可见区高才允许滚动。`scrollEnabled` 又同时是「滑动收起」手势的翻页判据，
-    // 判错的表现是「想翻页结果面板缩走了」。
+
+    // 页码点：横向居中、贴在卡片底部那一条里。**一页时 `hidden`，整条不存在**。
+    _pageDots.numberOfPages = [self pageCount];
+    _pageDots.hidden = (dots <= 0) || _volumeMode;
+    if (dots > 0) {
+        CGSize fit = [_pageDots sizeThatFits:CGSizeMake(size.width, dots)];
+        _pageDots.frame = CGRectMake(floor((size.width - fit.width) / 2.0),
+                                     size.height - dots, fit.width, dots);
+    }
+
+    // 竖向滚动：只有「内容比可见区高」才允许（老的滚动态）。
+    // 0.1.26：翻页态（多页）里每页按一满页高度算过 ⇒ 页内放得下，**不许**再竖向滚 ——
+    //    `scrollEnabled = NO` 同时让 collection 自己的 pan 退场，横滑只由 `_cardPan` 接管，
+    //    两个 pan 抢同一个手势的坑就不存在了。
     // 音量面板永远不该滚（拖滑块和拖卡片是两件事，别让手势串味）。
-    _collection.scrollEnabled = (!_volumeMode) &&
-        ([self gridContentHeight] > MAX(0, size.height - header) + 0.5);
+    _collection.scrollEnabled = (!_volumeMode) && ([self pageCount] <= 1) &&
+        ([self gridContentHeight] > MAX(0, size.height - header - dots) + 0.5);
+
+    // 页数 / 宽度变了 ⇒ 布局和页码点都要跟着重算（序号仍是全局下标，不重排）。
+    [_collection.collectionViewLayout invalidateLayout];
+    [self syncPageDots];
+}
+
+/// 当前这一级内容是否比可见区高（竖向滚动要不要开 / 收起手势要不要让路）。
+/// 🔴 0.1.25 之前这里读的是 `_collection.scrollEnabled` —— 现在 `scrollEnabled` 还要表达
+///    「翻页时不要自己滚」，一个布尔背两层意思必错，所以拆出来成为独立事实。
+- (BOOL)gridNeedsVerticalScroll {
+    if (_volumeMode) return NO;
+    if ([self pageCount] > 1) return NO;
+    return [self gridContentHeight] > MAX(0, _collection.bounds.size.height) + 0.5;
+}
+
+/// 按当前 contentOffset 刷新页码点；页号变化才打一行日志（拖动过程每帧都调它）。
+- (void)syncPageDots {
+    NSInteger pages = [self pageCount];
+    _pageDots.numberOfPages = pages;
+    _pageDots.hidden = (pages <= 1) || _volumeMode;
+    if (pages <= 1) { _lastLoggedPage = 0; return; }
+    CGFloat w = _collection.bounds.size.width;
+    if (w < 1) return;
+    NSInteger p = (NSInteger)llround(_collection.contentOffset.x / w);
+    p = MAX(0, MIN(pages - 1, p));
+    _pageDots.currentPage = p;
+    if (p != _lastLoggedPage) {
+        _lastLoggedPage = p;
+        QPLog(@"[panel] 翻页 → 第 %ld/%ld 页", (long)(p + 1), (long)pages);
+    }
+}
+
+/// 把 contentOffset 夹回合法页（旋转 / 换级之后页数会变）。
+- (void)clampPageOffset {
+    CGPoint o = _collection.contentOffset;
+    CGSize cs = _collection.contentSize;
+    CGFloat maxX = MAX(0, cs.width - _collection.bounds.size.width);
+    if (o.x > maxX + 0.5 || o.x < -0.5) {
+        _collection.contentOffset = CGPointMake(MIN(MAX(0, o.x), maxX), o.y);
+    }
+    [self syncPageDots];
+}
+
+/// 分页拖动跟手：dx = 手指横向位移（往左为负 ⇒ 去下一页）。
+/// 到边界之后给三分之一阻力（跟手但不穿帮），松手再弹回。
+- (void)applyPagingDragDelta:(CGFloat)dx {
+    CGFloat w = _collection.bounds.size.width;
+    NSInteger pages = [self pageCount];
+    if (w < 1 || pages <= 1) return;
+    CGFloat x = _pagingStartOffset - dx;
+    CGFloat maxX = (pages - 1) * w;
+    if (x < 0) x /= 3.0;
+    else if (x > maxX) x = maxX + (x - maxX) / 3.0;
+    _collection.contentOffset = CGPointMake(x, 0);
+    [self syncPageDots];
+}
+
+/// 松手：位移超过 1/4 页或甩得够快就翻一页（方向优先看速度，其次看位移），
+/// 否则弹回当前页。⚠️ 页码钳在 0…pages-1 —— 第一页往后拖、最后一页往前拖只会弹回。
+- (void)settlePagingWithVelocityX:(CGFloat)vx translationX:(CGFloat)dx {
+    CGFloat w = _collection.bounds.size.width;
+    NSInteger pages = [self pageCount];
+    if (w < 1 || pages <= 1) return;
+    NSInteger cur = (NSInteger)llround(_pagingStartOffset / w);
+    cur = MAX(0, MIN(pages - 1, cur));
+    NSInteger page = cur;
+    BOOL past = fabs(dx) > w * 0.25;
+    BOOL flick = fabs(vx) > 700.0;
+    if (past || flick) {
+        NSInteger dir = (fabs(vx) > 100.0) ? (vx < 0 ? 1 : -1) : (dx < 0 ? 1 : -1);
+        page = cur + dir;
+    }
+    page = MAX(0, MIN(pages - 1, page));
+    [UIView animateWithDuration:0.26
+                          delay:0
+         usingSpringWithDamping:0.88
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_collection.contentOffset = CGPointMake(page * w, 0);
+    } completion:^(BOOL finished) {
+        [self syncPageDots];
+    }];
 }
 
 - (void)layoutPanel {
@@ -836,17 +1112,30 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     }
 }
 
-/// 手势要不要开始。两条判据，缺一条就会出两种毛病：
+/// 手势要不要开始。三条判据，缺一条就会出三种毛病：
 ///   ① 方向不对也让开始 ⇒ 面板能被拖离屏幕，松手又弹回来，看着像「面板在乱动」；
 ///   ② 不判网格滚动边界 ⇒ 内容多的时候向下拖是「翻页」，却被我们当成关闭，
-///      用户想往上翻一格结果面板缩走了。
+///      用户想往上翻一格结果面板缩走了；
+///   ③ 0.1.26：多页时不判主轴 ⇒ 拇指往左滑带一点向下弧线就被当成拖走关闭，
+///      想翻页结果面板缩走了。
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _cardPan) return YES;
 
     CGPoint v = [_cardPan velocityInView:self.view];
+
+    // 0.1.26 翻页：横向**明显**占优 ⇒ 这一下归翻页（卡片不动、不收起、窗口不用铺满）。
+    // 🔴 必须先判主轴再判收起方向 —— 反过来的话「往左滑」在 bottom/top 锚点上
+    //    只要带一点向下分量就已经被 `QPCardDragVelocity` 判成收起方向了。
+    if ([self pageCount] > 1 && fabs(v.x) > fabs(v.y) * QPPageAxisRatio) {
+        _pagingDrag = YES;
+        _pagingStartOffset = _collection.contentOffset.x;
+        return YES;
+    }
+    _pagingDrag = NO;
+
     if (QPCardDragVelocity(_anchor, v) <= 0) return NO;
 
-    if (_collection.scrollEnabled) {
+    if ([self gridNeedsVerticalScroll]) {
         if (_anchor == QPAnchorBottom) {
             CGFloat top = -_collection.adjustedContentInset.top;
             if (_collection.contentOffset.y > top + 0.5) return NO;    // 还没滚到顶 ⇒ 这一拖是翻页
@@ -868,6 +1157,11 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
 - (void)handleCardPan:(UIPanGestureRecognizer *)g {
     switch (g.state) {
         case UIGestureRecognizerStateChanged: {
+            // 0.1.26：翻页拖动只动内容、不动卡片。
+            if (_pagingDrag) {
+                [self applyPagingDragDelta:[g translationInView:self.view].x];
+                break;
+            }
             // 跟手移动：不跟手的话「滑动关闭」只是「滑动后等它自己关」，
             // 手指和卡片对不上，用户会以为手势没被接住。
             _card.transform = QPCardDragTransform(_anchor, [g translationInView:self.view]);
@@ -875,6 +1169,13 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
         }
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled: {
+            // 0.1.26：翻页拖动松手 ⇒ 按位移/速度停到某一页，卡片一个字都不动。
+            if (_pagingDrag) {
+                _pagingDrag = NO;
+                [self settlePagingWithVelocityX:[g velocityInView:self.view].x
+                                   translationX:[g translationInView:self.view].x];
+                break;
+            }
             CGFloat dist  = QPCardDragDistance(_anchor, [g translationInView:self.view]);
             CGFloat vel   = QPCardDragVelocity(_anchor, [g velocityInView:self.view]);
             CGFloat span  = QPAnchorIsSide(_anchor) ? _card.bounds.size.width : _card.bounds.size.height;
@@ -1136,15 +1437,9 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     return cell;
 }
 
-- (CGSize)collectionView:(UICollectionView *)cv
-                  layout:(UICollectionViewLayout *)layout
-  sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
-    CGFloat w = cv.bounds.size.width;
-    NSInteger cols = [self effectiveColumns];
-    CGFloat usable = w - QPInset * 2 - QPGap * (cols - 1);
-    CGFloat itemW = floor(usable / cols);
-    return CGSizeMake(MAX(44, itemW), QPTileHeight);
-}
+// 0.1.26：`sizeForItemAtIndexPath:` 已删 —— 格子尺寸现在只在 `QPTileSizeForWidth` 里算一次
+//（`QPPageGridLayout` 读它）。分页之后尺寸还跟页/页宽有关，留一个 delegate 方法在外面
+// 必然和布局各算一份，而两处差一点的表现就是「右边溢出半个 gap」。
 
 #pragma mark - 点击
 
