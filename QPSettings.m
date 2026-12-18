@@ -82,7 +82,8 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 
 static NSArray<NSString *> *QPActionIDs(void) {
     // 0.1.31：定位开关进动作选择列表。放在手电筒后面 —— 两个都是「按一下切换 + 格子显示开/关」。
-    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"respring" ];
+    // 0.1.36：发 Darwin 通知（value = 通知名）—— 只认通知名、没有 URL scheme 的插件靠它唤起。
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"notify", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -94,12 +95,14 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"lock"])       return @"锁屏";
     if ([aid isEqualToString:@"flashlight"]) return @"手电筒（切换，格子显示开/关）";
     if ([aid isEqualToString:@"location"])   return @"定位服务（切换，格子显示开/关）";
+    if ([aid isEqualToString:@"notify"])     return @"发 Darwin 通知（值 = 通知名）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
 }
 
 static BOOL QPActionNeedsValue(NSString *aid) {
-    return [aid isEqualToString:@"app"] || [aid isEqualToString:@"url"] || [aid isEqualToString:@"shortcut"];
+    return [aid isEqualToString:@"app"] || [aid isEqualToString:@"url"] || [aid isEqualToString:@"shortcut"]
+        || [aid isEqualToString:@"notify"];
 }
 
 static NSArray<NSDictionary *> *QPButtonTemplates(void) {
@@ -113,6 +116,8 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"相机",     @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.camera" },
         @{ @"title": @"计算器",   @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.calculator" },
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
+        // 0.1.36：值留空，跟「自定义 URL」一样 —— 通知名是用户自己的，模板猜不出来。
+        @{ @"title": @"通知名",   @"symbol": @"bell.fill",         @"action": @"notify",     @"value": @"" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
         @{ @"title": @"快捷指令",   @"symbol": @"bolt.fill",        @"action": @"shortcut",   @"value": @"" },
         @{ @"title": @"子菜单",     @"symbol": @"list.bullet",      @"action": @"menu",       @"value": @"" },
@@ -410,6 +415,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"lock"])       return @[ @"lock.fill" ];
     if ([action isEqualToString:@"flashlight"]) return @[ @"flashlight.on.fill", @"sun.max.fill" ];
     if ([action isEqualToString:@"location"])   return @[ @"location.fill", @"location" ];
+    if ([action isEqualToString:@"notify"])     return @[ @"bell.fill", @"antenna.radiowaves.left.and.right" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
     return @[ @"questionmark.circle" ];
 }
@@ -1642,12 +1648,17 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             case 2:
                 return QPMakeCell(QPSymbolsForAction(action), actTint, @"动作",
                                   QPActionTitle(action), YES, YES);
-            case 3:
+            case 3: {
+                // 0.1.36：占位符跟着动作说话 —— 通知名不是 bundleId/URL，写错提示会让人以为填错了东西。
+                NSString *hint = @"";
+                if ([action isEqualToString:@"notify"]) hint = @"通知名（如 wiki.qaq.faircopy.present）";
+                else if (QPActionNeedsValue(action))     hint = @"bundleId 或 URL";
                 return [self textFieldCellWithTitle:@"值" key:@"value"
-                                        placeholder:QPActionNeedsValue(action) ? @"bundleId 或 URL" : @""
+                                        placeholder:hint
                                             enabled:QPActionNeedsValue(action)
                                             symbols:@[ @"pencil", @"square.and.pencil" ]
                                                tint:QPTintNeutral()];
+            }
             default: {   // case 4: 只有 shortcut 才有这一行
                 NSString *sid = QPStr(b, @"shortcutID", @"");
                 NSString *detail = sid.length ? QPStr(b, @"value", @"(已选，未记下名字)") : @"未选择";

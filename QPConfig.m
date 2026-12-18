@@ -17,6 +17,8 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
     if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
     if ([action isEqualToString:@"location"])   return [UIColor systemGreenColor];
+    // 0.1.36：通知名（发 Darwin 通知）—— 黄色铃铛，与橙（快捷指令）/粉（手电筒）都不撞。
+    if ([action isEqualToString:@"notify"])     return [UIColor systemYellowColor];
     // 🔴 v0.0.83 漏了这一条：音量面板的格子当时退回灰色，跟「还没设置动作」的 lock 一个长相，
     //    用户在网格里分不出「这是音量面板」还是「这个格子没配好」。设置页那行也读这里。
     if ([action isEqualToString:@"volume"])     return [UIColor systemIndigoColor];

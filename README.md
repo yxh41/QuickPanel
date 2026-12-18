@@ -953,7 +953,13 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`lock`、`flashlight`、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+
+> **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
+> 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
+> 给**只认通知名、没有 URL scheme**的插件用 —— 以前那种只能在外部工具里 `notify_post` 唤起，
+> QuickPanel 里配不出来。值是用户填的任意通知名；**通知名必填**（空名字 `canRunButton:` 直接判不能跑）。
+> 注意它跟 `url` 动作里 faircopy 补发那句写死的广播无关：那条是内部重试，这条是用户可配的。
 
 ### 弹出动画档位（`popStyle`）
 

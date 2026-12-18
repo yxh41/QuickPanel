@@ -821,6 +821,8 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"url"])      return [NSURL URLWithString:value] != nil;
     // 快捷指令：有 ID 也算能跑（每次执行都拿 ID 反查当前名字，用户改名不用回来改配置）。
     if ([action isEqualToString:@"shortcut"]) return value.length > 0 || b.shortcutID.length > 0;
+    // 0.1.36：通知名必填 —— 空名字 `notify_post("")` 只会静默丢，按钮看着能点却什么都不发生。
+    if ([action isEqualToString:@"notify"])     return value.length > 0;
     // 其余（lock / flashlight / location / respring）不依赖值。
     return YES;
 }
@@ -932,6 +934,26 @@ BOOL QPActionStateOn(NSString *action) {
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL success) {
             if (!success) QPFailFeedback();
         }];
+        return YES;
+    }
+
+    // ── v0.1.36：按通知名发一条 Darwin 通知 ────────────────────────────────
+    // 用户：「现在是不是只有 url 动作，通知名的打不开」⇒ 对，之前外部插件只有 URL scheme 这一条路。
+    // 有些插件/面板只认 Darwin 通知（例如文档里让你 `notify_post("wiki.qaq.faircopy.present")`
+    // 唤起的那种），没有 URL scheme ⇒ 在 QuickPanel 里根本配不出来。这里把「通知名」补成动作。
+    // 📌 与上面 url 分支里那句 `notify_post("wiki.qaq.faircopy.present")` 无关：那是 faircopy
+    //    补发重试写死的广播；这一条是用户可配的任意通知名，值就是通知名本身。
+    // `notify_post` 是本地 libnotify 调用（不经沙箱/文件、不发网络），同步返回 0=已投递。
+    if ([action isEqualToString:@"notify"]) {
+        if (!value.length) {
+            QPLog(@"[action] notify 失败：没有填通知名");
+            QPFailFeedback();
+            return NO;
+        }
+        int rc = notify_post(value.UTF8String);
+        QPLog(@"[action] notify %@ ⇒ %@", value,
+              rc == 0 ? @"已投递" : [NSString stringWithFormat:@"失败 rc=%d", rc]);
+        if (rc != 0) { QPFailFeedback(); return NO; }
         return YES;
     }
 
