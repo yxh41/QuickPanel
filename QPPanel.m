@@ -1618,6 +1618,24 @@ static BOOL QPCardIsDraggedOut(UIView *card) {
         // 🔴 先收起、再执行（见 QPAction 里的注释）：同步 IPC 放在收起动画之后，
         //    否则「开 App 慢」会变成「面板卡住 + 启动被打断」两件事叠在一起。
         __weak typeof(self) weakSelf = self;
+
+        // ── v0.1.37：通知名动作等面板**真的从屏幕上消失**再发 ────────────────────
+        // 用户用触发「冻结截图」的 Darwin 通知名当动作：通知在点下后 +0.05s 就发出了
+        // （`performButtonDeferred:` 的固定延迟），而收起动画要 0.22s ⇒ 冻结到的画面里
+        // 卡片还半透明、正往屏幕外滑。固定改成「+0.3s 再发」也是猜时长（动画 0.22s，
+        // 兜底 0.6s），所以挂 `afterHidden:`：窗口 hidden 之后再让一帧提交完才发。
+        if ([[b.action lowercaseString] isEqualToString:@"notify"]) {
+            [[QPQuickPanel shared] afterHidden:^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [QPAction performButton:b];
+                });
+            }];
+            QPPanelController *s = weakSelf;
+            if (s && s.onDismiss) s.onDismiss();
+            return;
+        }
+
         [QPAction performButtonDeferred:b afterDismiss:^{
             QPPanelController *s = weakSelf;
             if (s && s.onDismiss) s.onDismiss();
@@ -1714,6 +1732,8 @@ static UIWindow *gQPPanelWindow = nil;
     /// 收起轮次。打断/再次 hide 都会 +1 ⇒ 上一轮的两条 `finishHiding` 路都自动失效，
     /// 不会在下一轮动画中途把窗口提前收掉。
     NSUInteger _hideSeq;
+    /// 0.1.37：等「窗口已隐藏」再跑的回调（见 `afterHidden:`）。`finishHiding` / 重开面板放行后置 nil。
+    void (^_afterHiddenBlock)(void);
 }
 
 + (instancetype)shared {
@@ -1825,6 +1845,13 @@ static UIWindow *gQPPanelWindow = nil;
     }
     // 上一轮若还在"收集中"（兜底还没跑到），这一轮展开要把标记复位，否则下一次 hide 会被幂等挡住。
     _hiding = NO;
+    // 0.1.37：收起到一半又被重新展开 ⇒ 上一轮挂着的「等隐藏」回调不能留到下一次收起才跑，当场放行。
+    if (_afterHiddenBlock) {
+        void (^pending)(void) = _afterHiddenBlock;
+        _afterHiddenBlock = nil;
+        QPLog(@"[panel] 收起途中重新展开 ⇒ 放行上一轮挂起的 afterHidden");
+        pending();
+    }
     // 上一轮「面板外触摸」若因为某个异常路径没走到复位（触摸序列被系统取消、
     // 面板在手指还按着时就已经收起），标记会残留 ⇒ 这一轮第一下会被吞掉且不收起。
     // 展开时清一次，比在钩子里猜「现在算不算还按着」可靠。
@@ -1896,6 +1923,19 @@ static UIWindow *gQPPanelWindow = nil;
     return YES;
 }
 
+- (void)afterHidden:(void (^)(void))block {
+    if (!block) return;
+    // 🔴 判据用**窗口事实**（`hidden`），不用「刚点过按钮 / `_hiding`」这类标记：
+    //    窗口已隐藏 ⇒ 屏幕上已经没有面板，立刻执行；否则挂起，由 `finishHiding` 放行。
+    if (!_window || _window.hidden) {
+        QPLog(@"[panel] afterHidden 立即执行（窗口本就不可见）");
+        block();
+        return;
+    }
+    _afterHiddenBlock = [block copy];
+    QPLog(@"[panel] afterHidden 挂起：窗口仍可见，等收起落定再放行");
+}
+
 - (void)hide {
     // 🔴 不看 `gQPPanelOpen`，看**窗口到底可不可见**。
     //    布尔一旦和「屏幕上到底有没有面板」脱钩（任何一条提前返回、任何一次动画完成回调没跑
@@ -1962,6 +2002,13 @@ static UIWindow *gQPPanelWindow = nil;
     // 吞触摸的标记必须在收起完成时复位：残留一次，下一轮的第一下触摸会被白吞掉。
     gQPSwallowTouch = NO;
     QPLog(@"[panel] 已收起");
+    // 0.1.37：等「窗口已隐藏」的回调在这一刻放行（此时收起动画早已跑完、窗口已经不在屏幕上）。
+    void (^after)(void) = _afterHiddenBlock;
+    _afterHiddenBlock = nil;
+    if (after) {
+        QPLog(@"[panel] 窗口已隐藏 ⇒ 放行挂起的 afterHidden");
+        after();
+    }
 }
 
 - (BOOL)toggle {

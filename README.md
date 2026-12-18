@@ -960,6 +960,12 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 给**只认通知名、没有 URL scheme**的插件用 —— 以前那种只能在外部工具里 `notify_post` 唤起，
 > QuickPanel 里配不出来。值是用户填的任意通知名；**通知名必填**（空名字 `canRunButton:` 直接判不能跑）。
 > 注意它跟 `url` 动作里 faircopy 补发那句写死的广播无关：那条是内部重试，这条是用户可配的。
+>
+> **发通知要等面板真的消失（v0.1.37）**：其它动作在点下 +0.05s 就执行（收起动画还在播也无所谓），
+> 但 `notify` 改挂 `afterHidden:` —— 等 `finishHiding` 把窗口 `hidden = YES` 之后再多等 0.08s
+> 才发。原因：用「触发冻结截图」的通知名当动作时，收到的会是卡片半透明、正在退场的中间帧
+> （收起动画 0.22s，兜底 0.6s，固定延迟猜不准）。收起到一半又被重新展开时挂起的回调当场放行，
+> 不会留到下一次收起才跑。
 
 ### 弹出动画档位（`popStyle`）
 
