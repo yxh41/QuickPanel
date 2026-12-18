@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 版本号唯一来源：代码里的日志与 `control` 里的 Version 必须一致。
 /// 改了这里就顺手改 `control`，否则「装上的到底是哪版」永远说不清。
-#define QP_VERSION "0.1.39"
+#define QP_VERSION "0.1.40"
 
 // 数据目录：**不在 jbroot 下**。roothide 只重定向越狱根，/var/mobile 仍是原来那个，
 // 所以 tweak（SpringBoard 进程）与以后可能加的设置页读的是同一份文件。
@@ -37,7 +37,7 @@ UIColor *QPTintForAction(NSString *action);
 @interface QPButton : NSObject
 @property (nonatomic, copy) NSString *title;    // 面板上显示的名字
 @property (nonatomic, copy) NSString *symbol;   // SF Symbol 名；空则用首字母兜底
-@property (nonatomic, copy) NSString *action;   // app / url / shortcut / menu / volume / lock / flashlight / location / vpn / dark / notify / respring
+@property (nonatomic, copy) NSString *action;   // app / url / shortcut / menu / volume / lock / flashlight / location / vpn / dark / wifi / notify / respring
 @property (nonatomic, copy) NSString *value;    // bundleId、URL、指令名等
 // 快捷指令选择器选出来的 workflow identifier。执行时先用它解析当前名字，
 // 读不到库再回落到 value —— 这样用户改了指令名也不至于立刻失效。

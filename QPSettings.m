@@ -83,7 +83,7 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 static NSArray<NSString *> *QPActionIDs(void) {
     // 0.1.31：定位开关进动作选择列表。放在手电筒后面 —— 两个都是「按一下切换 + 格子显示开/关」。
     // 0.1.36：发 Darwin 通知（value = 通知名）—— 只认通知名、没有 URL scheme 的插件靠它唤起。
-    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"notify", @"respring" ];
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"wifi", @"notify", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -97,6 +97,7 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"location"])   return @"定位服务（切换，格子显示开/关）";
     if ([aid isEqualToString:@"vpn"])        return @"VPN 开关（切换；自动选已启用/上次用的配置）";
     if ([aid isEqualToString:@"dark"])       return @"深浅模式（切换；格子显示深/浅）";
+    if ([aid isEqualToString:@"wifi"])       return @"Wi-Fi（切换，格子显示开/关；读不到状态就不动）";
     if ([aid isEqualToString:@"notify"])     return @"发 Darwin 通知（值 = 通知名）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
@@ -122,6 +123,7 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"VPN",     @"symbol": @"network",        @"action": @"vpn",      @"value": @"" },
         // 0.1.39：深浅模式一格一键，值留空 —— 当前深/浅由系统 trait 读出来。
         @{ @"title": @"深浅模式", @"symbol": @"circle.lefthalf.filled", @"action": @"dark",   @"value": @"" },
+        @{ @"title": @"Wi-Fi",   @"symbol": @"wifi",               @"action": @"wifi",      @"value": @"" },
         // 0.1.36：值留空，跟「自定义 URL」一样 —— 通知名是用户自己的，模板猜不出来。
         @{ @"title": @"通知名",   @"symbol": @"bell.fill",         @"action": @"notify",     @"value": @"" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
@@ -423,6 +425,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"location"])   return @[ @"location.fill", @"location" ];
     if ([action isEqualToString:@"vpn"])        return @[ @"network", @"airplane" ];
     if ([action isEqualToString:@"dark"])       return @[ @"circle.lefthalf.filled", @"moon.fill" ];
+    if ([action isEqualToString:@"wifi"])       return @[ @"wifi", @"antenna.radiowaves.left.and.right" ];
     if ([action isEqualToString:@"notify"])     return @[ @"bell.fill", @"antenna.radiowaves.left.and.right" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
     return @[ @"questionmark.circle" ];

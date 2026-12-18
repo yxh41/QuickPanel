@@ -953,7 +953,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`wifi`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
 
 > **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
 > 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
@@ -987,6 +987,13 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > **也不照搬**早期 `setUserInterfaceStyle:` 的 responders 白名单兜底 —— 那次数组越界把
 > SpringBoard 打进安全模式，而且真机 dump 证明 arbiter 上根本没有那个 setter。
 > 签名先比 `v@:`，不匹配一个消息都不发；0.6s 后回读 trait 写后验日志，失败给振动反馈。
+
+> **`wifi` 动作（v0.1.40）**：切换系统 Wi‑Fi，`SBWiFiManager.sharedInstance` 的 `isPowered` 读、
+> `setWiFiEnabled:` 写。🔴 先读 `method_getTypeEncoding` 压成类型字符比对（读 `B@:`/`c@:`，
+> 写 `v@:B`/`v@:c`），签名不对一个消息都不发 —— 私有 API 猜参数会安全模式，名字对不等于签名对。
+> 读不到当前状态就**不盲写**（写反了等于把用户正在用的 Wi‑Fi 关掉）；写完 0.6s 回读日志。
+> 格子显示开/关（开时整格描边 + VoiceOver 念「Wi‑Fi，开/关」）。第一版只做 Wi‑Fi，
+> 蜂窝/蓝牙/热点按真机结果再排。
 
 ### 弹出动画档位（`popStyle`）
 

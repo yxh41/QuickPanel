@@ -1048,10 +1048,56 @@ static BOOL QPLocationSet(BOOL on) {
     return sent;
 }
 
+#pragma mark - Wi-Fi 开关（v0.1.40；从 stash 恢复）
+
+// 形状来自社区真机验证过的 WiCellSwitcher：SBWiFiManager.sharedInstance
+// 的 isPowered 读、setWiFiEnabled: 写。🔴 私有 API 先比 encoding 再发消息：
+// 读必须 B@:/c@:，写必须 v@:B/v@:c，签名不对一个字节都不发（猜参 = SIGSEGV）。
+// 复用 0.1.38 引入的 QPTypeChars，不重复定义。
+static BOOL QPMethodSigIs(id obj, SEL sel, const char *wantA, const char *wantB) {
+    return QPVPMethodSigIs(obj ? [obj class] : nil, sel, wantA, wantB);
+}
+
+static id QPWifiManager(void) {
+    Class c = QPPrivateClass("SBWiFiManager",
+                             "/System/Library/PrivateFrameworks/SpringBoard.framework/SpringBoard");
+    return QPSharedInstance(c);
+}
+
+/// 1 开 / 0 关 / -1 读不到（三态，别把「读不到」当成关来显示）。
+static int QPWifiRead(void) {
+    id mgr = QPWifiManager();
+    SEL s1 = NSSelectorFromString(@"isPowered");
+    if (QPMethodSigIs(mgr, s1, "B@:", "c@:"))
+        return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, s1) ? 1 : 0;
+    SEL s2 = NSSelectorFromString(@"isWiFiEnabled");
+    if (QPMethodSigIs(mgr, s2, "B@:", "c@:"))
+        return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, s2) ? 1 : 0;
+    return -1;
+}
+
+static BOOL QPWifiSet(BOOL on) {
+    id mgr = QPWifiManager();
+    SEL s = NSSelectorFromString(@"setWiFiEnabled:");
+    if (!QPMethodSigIs(mgr, s, "v@:B", "v@:c")) {
+        QPLog(@"[action] WiFi ⇒ 没有签名匹配的 setWiFiEnabled:，什么都没发");
+        return NO;
+    }
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, s, on);
+    QPLog(@"[action] WiFi ⇒ 写%@（SBWiFiManager setWiFiEnabled:）", on ? @"开" : @"关");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        int real = QPWifiRead();
+        QPLog(@"[action] WiFi 0.6s 回读 ⇒ %@（想写 %@）",
+              real < 0 ? @"读不到" : (real ? @"开" : @"关"), on ? @"开" : @"关");
+    });
+    return YES;
+}
+
 BOOL QPActionHasState(NSString *action) {
     if (!action) return NO;
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
-        || [action isEqualToString:@"dark"];
+        || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1059,6 +1105,7 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"flashlight"]) return QPFlashlightRead();
     if ([action isEqualToString:@"location"])   return QPLocationRead();
     if ([action isEqualToString:@"dark"])       return QPDarkIsOn();
+    if ([action isEqualToString:@"wifi"])       return QPWifiRead() > 0;
     return NO;
 }
 
@@ -1246,6 +1293,19 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"location"]) {
         BOOL on = !QPLocationRead();
         BOOL ok = QPLocationSet(on);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    if ([action isEqualToString:@"wifi"]) {
+        // 读不到就不猜方向：写反了等于把用户正在用的 Wi-Fi 关掉。
+        int cur = QPWifiRead();
+        if (cur < 0) {
+            QPLog(@"[action] WiFi 失败：读不到当前状态，不盲写");
+            QPFailFeedback();
+            return NO;
+        }
+        BOOL ok = QPWifiSet(cur == 0);
         if (!ok) QPFailFeedback();
         return ok;
     }

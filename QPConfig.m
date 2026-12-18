@@ -17,6 +17,8 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"menu"])       return [UIColor systemPurpleColor];
     if ([action isEqualToString:@"flashlight"]) return [UIColor systemPinkColor];
     if ([action isEqualToString:@"location"])   return [UIColor systemGreenColor];
+    // 0.1.40：Wi-Fi —— 青色，与定位绿 / VPN 薄荷 / 通知黄都不撞。
+    if ([action isEqualToString:@"wifi"])     return [UIColor systemCyanColor];
     // 0.1.39：深浅模式 —— 棕色，不跟定位绿 / 薄荷绿 / 通知黄 / 快捷橙撞色。
     if ([action isEqualToString:@"dark"])    return [UIColor systemBrownColor];
     // 0.1.38：VPN 切换 —— 薄荷绿，与定位的绿、通知的黄、快捷指令的橙都不撞。
