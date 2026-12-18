@@ -123,6 +123,209 @@ static void QPFailFeedback(void) {
     });
 }
 
+#pragma mark - VPN 开关（v0.1.38；路径来自用户自己的 vcamx/ovc 真机验证）
+
+// 🔴 只认 ovc 723/725/726 真机验证过的那一条：
+//    NEVPNManager +loadAllFromPreferencesWithCompletionHandler: → 每条配置一个 manager
+//    → manager 上 setEnabled:/saveToPreferencesWithCompletionHandler:
+//    → connection 上 startVPNTunnelAndReturnError:/stopVPNTunnel。
+//    **NEConfigurationManager 写路径已被 ovc 724 真机证伪，绝不捡回。**
+// 🔴 start/stop  belong to NEVPNConnection，setEnabled/save belong to NEVPNManager。
+//    签名检查必须按各自的归属类做，挂错类就会「方法明明存在却永远不匹配」。
+static NSString *const kQPVPNMemory = @"/var/mobile/Library/Preferences/com.yxh41.quickpanel.vpn.plist";
+
+// 把 encoding 里的偏移量数字剥掉，只留类型字符（B@: / v@:B / v@:^@ …）。
+static void QPTypeChars(const char *enc, char *out, size_t cap) {
+    size_t j = 0;
+    if (!enc || cap == 0) return;
+    for (const char *p = enc; *p && j + 1 < cap; p++) {
+        if (*p >= '0' && *p <= '9') continue;
+        out[j++] = *p;
+    }
+    out[j] = '\0';
+}
+
+/// 实例方法签名压成类型字符后比对；wantB 是兼容备选（NULL=只有一个）。
+static BOOL QPVPMethodSigIs(Class c, SEL sel, const char *wantA, const char *wantB) {
+    if (!c || !sel) return NO;
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m) return NO;
+    char got[48];
+    QPTypeChars(method_getTypeEncoding(m), got, sizeof(got));
+    return QPStreq(got, wantA) || (wantB && QPStreq(got, wantB));
+}
+
+static BOOL QPVPNToggle(void) {
+    Class cVM = QPPrivateClass("NEVPNManager",
+                "/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension");
+    Class cConn = QPPrivateClass("NEVPNConnection",
+                "/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension");
+    SEL sLoad = NSSelectorFromString(@"loadAllFromPreferencesWithCompletionHandler:");
+    SEL sSetEn = NSSelectorFromString(@"setEnabled:");
+    SEL sSave  = NSSelectorFromString(@"saveToPreferencesWithCompletionHandler:");
+    SEL sStart = NSSelectorFromString(@"startVPNTunnelAndReturnError:");
+    SEL sStop  = NSSelectorFromString(@"stopVPNTunnel");
+
+    // 🔴 签名不对一个私有消息都不发。BOOL 在 arm64 是 B，老 SDK 也可能是 c；
+    //    block 参数可能是 @ 或 @?；NSError** 是 ^@。四个形状都按真机来源写死。
+    if (!QPCanClass(cVM, sLoad) ||
+        !QPVPMethodSigIs(cVM,   sSetEn, "v@:B",   "v@:c") ||
+        !QPVPMethodSigIs(cVM,   sSave,  "v@:@",   "v@:@?") ||
+        !QPVPMethodSigIs(cConn, sStart, "B@:^@",  "c@:^@") ||
+        !QPVPMethodSigIs(cConn, sStop,  "v@:",    NULL)) {
+        QPLog(@"[action] VPN 失败：入口或写路径签名不匹配，一个私有消息都没发");
+        QPFailFeedback();
+        return NO;
+    }
+
+    SEL sProto   = NSSelectorFromString(@"protocolConfiguration");
+    SEL sLocDesc = NSSelectorFromString(@"localizedDescription");
+    SEL sProvBid = NSSelectorFromString(@"providerBundleIdentifier");
+    SEL sConn    = NSSelectorFromString(@"connection");
+    SEL sStatus  = NSSelectorFromString(@"status");
+    SEL sEnabled = NSSelectorFromString(@"isEnabled");
+
+    // 记忆只存「名字 + provider」，不存 manager 指针（跨次启动无效）。
+    NSDictionary *mem = [NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory];
+    NSString *memName = [mem objectForKey:@"name"];
+    NSString *memProv = [mem objectForKey:@"provider"];
+    if (![memName isKindOfClass:[NSString class]]) memName = nil;
+    if (![memProv isKindOfClass:[NSString class]]) memProv = nil;
+
+    // 返回 YES = 已受理；真结果在异步回调里，UI 不在这里等。
+    ((void (*)(id, SEL, id))objc_msgSend)((id)cVM, sLoad, ^(NSArray *list, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                QPLog(@"[action] VPN 失败：loadAll 报错 %@", error);
+                QPFailFeedback();
+                return;
+            }
+            // 🔴 候选放进 NSMutableArray，不让 block 捕获 C 数组（156 行 vcamx 踩过）。
+            NSMutableArray *cands = [NSMutableArray arrayWithCapacity:8];
+            NSUInteger seen = 0;
+            for (id mgr in (list ?: @[])) {
+                if (seen++ >= 12) { QPLog(@"[action] VPN 管理器超过 12 个，多余忽略"); break; }
+                id proto = QPCan(mgr, sProto) ? ((id (*)(id, SEL))objc_msgSend)(mgr, sProto) : nil;
+                if (!proto) continue;   // ovc 真机证：proto=nil 时 start 必报 Missing protocol
+                NSString *name = QPCan(mgr, sLocDesc) ? ((id (*)(id, SEL))objc_msgSend)(mgr, sLocDesc) : nil;
+                NSString *prov = QPCan(proto, sProvBid) ? ((id (*)(id, SEL))objc_msgSend)(proto, sProvBid) : nil;
+                id conn = QPCan(mgr, sConn) ? ((id (*)(id, SEL))objc_msgSend)(mgr, sConn) : nil;
+                NSInteger st = (conn && QPCan(conn, sStatus))
+                             ? ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus) : -1;
+                BOOL en = QPCan(mgr, sEnabled) ? ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sEnabled) : NO;
+                [cands addObject:@{ @"mgr": mgr,
+                                    @"name": name ?: @"",
+                                    @"provider": prov ?: @"",
+                                    @"enabled": @(en),
+                                    @"status": @(st),
+                                    @"conn": conn ?: [NSNull null] }];
+                QPLog(@"[action] VPN 候选 %lu：%@ provider=%@ enabled=%d status=%ld",
+                      (unsigned long)cands.count, name ?: @"(nil)", prov ?: @"(nil)",
+                      (int)en, (long)st);
+            }
+            if (!cands.count) {
+                QPLog(@"[action] VPN 失败：没有带 protocolConfiguration 的配置（一台都没动）");
+                QPFailFeedback();
+                return;
+            }
+
+            // 选择规则照 ovc 726：① enabled=1 → ②记忆 name → ③记忆 provider
+            // → ④唯一连着的 → ⑤第一条兜底（兜底不写记忆，免得把「第一条」固化成用户的那条）。
+            NSInteger pick = -1;
+            NSString *rule = nil;
+            NSInteger onCount = 0, onIdx = -1;
+            for (NSUInteger i = 0; i < cands.count; i++) {
+                if ([cands[i][@"enabled"] boolValue]) { onCount++; onIdx = (NSInteger)i; }
+            }
+            if (onCount == 1) { pick = onIdx; rule = @"① 系统已启用"; }
+            if (pick < 0 && memName.length) {
+                for (NSUInteger i = 0; i < cands.count; i++) {
+                    if ([cands[i][@"name"] isEqualToString:memName]) {
+                        pick = (NSInteger)i; rule = @"② 记忆 name"; break;
+                    }
+                }
+            }
+            if (pick < 0 && memProv.length) {
+                for (NSUInteger i = 0; i < cands.count; i++) {
+                    if ([cands[i][@"provider"] isEqualToString:memProv]) {
+                        pick = (NSInteger)i; rule = @"③ 记忆 provider"; break;
+                    }
+                }
+            }
+            if (pick < 0) {
+                NSInteger live = 0, liveIdx = -1;
+                for (NSUInteger i = 0; i < cands.count; i++) {
+                    NSInteger st = [cands[i][@"status"] integerValue];
+                    if (st == 3 || st == 4) { live++; liveIdx = (NSInteger)i; }
+                }
+                if (live == 1) { pick = liveIdx; rule = @"④ 唯一连着的那条"; }
+            }
+            BOOL fallback = NO;
+            if (pick < 0) { pick = 0; rule = @"⑤ 第一条（兜底）"; fallback = YES; }
+
+            NSDictionary *tgt = cands[(NSUInteger)pick];
+            id mgr = tgt[@"mgr"];
+            NSInteger st = [tgt[@"status"] integerValue];
+            id conn = [tgt[@"conn"] isKindOfClass:[NSNull class]] ? nil : tgt[@"conn"];
+            QPLog(@"[action] VPN 选中 %@：%@（共 %lu 条）status=%ld",
+                  rule, tgt[@"name"], (unsigned long)cands.count, (long)st);
+
+            // 只有「操作成功 + 不是兜底」才写记忆；否则第一次的兜底会永久固化。
+            BOOL (^remember)(void) = ^{
+                if (fallback) return NO;
+                NSMutableDictionary *d = [NSMutableDictionary dictionary];
+                if ([tgt[@"name"] length])     d[@"name"] = tgt[@"name"];
+                if ([tgt[@"provider"] length]) d[@"provider"] = tgt[@"provider"];
+                BOOL wrote = d.count > 0 && [d writeToFile:kQPVPNMemory atomically:YES];
+                QPLog(@"[action] VPN 记忆%@：%@", wrote ? @"已写" : @"未写", d);
+                return wrote;
+            };
+
+            if ((st == 3 || st == 4) && conn && QPCan(conn, sStop)) {
+                ((void (*)(id, SEL))objc_msgSend)(conn, sStop);
+                QPLog(@"[action] VPN 已调用 stopVPNTunnel（断开）");
+                remember();
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    NSInteger after = QPCan(conn, sStatus)
+                        ? ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus) : -1;
+                    QPLog(@"[action] VPN 0.6s 回读 ⇒ status=%ld（想断开）", (long)after);
+                });
+                return;
+            }
+
+            if (!QPCan(mgr, sSetEn) || !QPCan(mgr, sSave) || !conn || !QPCan(conn, sStart)) {
+                QPLog(@"[action] VPN 失败：选中配置的实例缺写方法");
+                QPFailFeedback();
+                return;
+            }
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sSetEn, YES);
+            ((void (*)(id, SEL, id))objc_msgSend)(mgr, sSave, ^(NSError *saveError) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (saveError) {
+                        QPLog(@"[action] VPN 失败：保存配置报错 %@", saveError);
+                        QPFailFeedback();
+                        return;
+                    }
+                    NSError *__autoreleasing err = nil;
+                    BOOL ok = ((BOOL (*)(id, SEL, NSError *__autoreleasing *))objc_msgSend)(conn, sStart, &err);
+                    QPLog(@"[action] VPN startVPNTunnelAndReturnError: %@ err=%@",
+                          ok ? @"已受理" : @"失败", err ?: @"(nil)");
+                    if (!ok) { QPFailFeedback(); return; }
+                    remember();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        NSInteger after = QPCan(conn, sStatus)
+                            ? ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus) : -1;
+                        QPLog(@"[action] VPN 0.6s 回读 ⇒ status=%ld（想连上）", (long)after);
+                    });
+                });
+            });
+        });
+    });
+    return YES;   // 语义 = 「已受理」，真结果在回调里
+}
+
 #pragma mark - 锁屏（唯一出口）
 
 BOOL QPLockScreen(void) {
@@ -956,6 +1159,11 @@ BOOL QPActionStateOn(NSString *action) {
         if (rc != 0) { QPFailFeedback(); return NO; }
         return YES;
     }
+
+    // ── v0.1.38：VPN 开关（一格一键，自动挑配置）───────────────────────────────
+    // 值不用填：用户要的就是「点一下连上、再点一下断开」，配置选择照 ovc 已验证规则。
+    // 异步 API ⇒ 返回 YES 的语义是「已受理」，失败由回调里的振动说话，不在这里等。
+    if ([action isEqualToString:@"vpn"]) return QPVPNToggle();
 
     if ([action isEqualToString:@"lock"]) {
         // 实现收到 `QPLockScreen()` 一个出口里（v0.0.85）：音量面板的「定时锁屏」也走它，

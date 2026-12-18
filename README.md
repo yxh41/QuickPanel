@@ -953,7 +953,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
 
 > **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
 > 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
@@ -966,6 +966,18 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 才发。原因：用「触发冻结截图」的通知名当动作时，收到的会是卡片半透明、正在退场的中间帧
 > （收起动画 0.22s，兜底 0.6s，固定延迟猜不准）。收起到一半又被重新展开时挂起的回调当场放行，
 > 不会留到下一次收起才跑。
+
+> **`vpn` 动作（v0.1.38）**：一格一键，值不用填。点一下连上、再点一下断开。
+> 走的是你自己的 vcamx（ovc）真机验证过的那条路：`NEVPNManager +loadAllFromPreferencesWithCompletionHandler:`
+> 列出全部配置，只挑带 `protocolConfiguration` 的；写只在 `NEVPNManager` 上
+> `setEnabled:` + `saveToPreferencesWithCompletionHandler:`，连/断在 `NEVPNConnection` 上
+> `startVPNTunnelAndReturnError:` / `stopVPNTunnel`。
+> 🔴 **不走 `NEConfigurationManager` 写路径**（vcamx 724 真机证伪）；发私有消息前先按
+> `method_getTypeEncoding` 比签名，签名不匹配一个消息都不发（猜参 = 安全模式）。
+> 选配置的顺序：系统已启用的那条 → 上次成功的记忆 → 唯一连着的那条 → 第一条兜底。
+> 只有「操作成功且不是兜底」才写记忆，免得第一次的兜底把「第一条」永久固化。
+> 异步 API ⇒ 点下后返回「已受理」，真结果在回调里，0.6s 后回读 `status` 留痕，失败给振动反馈。
+> VPN 状态是异步读到的，所以这一版**不做格子角标**（不给用户假的开/关读数）。
 
 ### 弹出动画档位（`popStyle`）
 
