@@ -326,6 +326,56 @@ static BOOL QPVPNToggle(void) {
     return YES;   // 语义 = 「已受理」，真结果在回调里
 }
 
+#pragma mark - 深浅模式（v0.1.39；只走 ovc 718 真机验证的 arbiter.toggleCurrentStyle）
+
+// 🔴 只认 ovc 718 之后真机验证过的这一条：UIUserInterfaceStyleArbiter.sharedInstance
+//    → toggleCurrentStyle。
+//    · 不调用 toggleCurrentStyleWithOverrideTiming: —— 参数类型未知，盲调 = 安全模式；
+//    · 不照搬 717 的 responders 白名单兜底 —— 那次数组越界把 SpringBoard 打进安全模式，
+//      而且真机 dump 证明 arbiter 上根本没有 setUserInterfaceStyle: / setMode:。
+// 状态用 [UIScreen mainScreen].traitCollection.userInterfaceStyle 同步读，可以显示格子角标。
+static BOOL QPDarkToggle(void) {
+    Class cUA = QPPrivateClass("UIUserInterfaceStyleArbiter",
+                "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices");
+    id arb = QPSharedInstance(cUA);
+    SEL sToggle = NSSelectorFromString(@"toggleCurrentStyle");
+    SEL sTiming = NSSelectorFromString(@"toggleCurrentStyleWithOverrideTiming:");
+    SEL sCurrent = NSSelectorFromString(@"currentStyle");
+    if (!QPCan(arb, sToggle)) {
+        QPLog(@"[action] 深浅失败：arbiter 没有 toggleCurrentStyle（一个消息都没发）");
+        QPFailFeedback();
+        return NO;
+    }
+    // 签名按真机形状比对：无参数 void。不是这个形状就不发。
+    Method m = class_getInstanceMethod([arb class], sToggle);
+    char sig[48];
+    QPTypeChars(m ? method_getTypeEncoding(m) : NULL, sig, sizeof(sig));
+    if (!QPStreq(sig, "v@:")) {
+        QPLog(@"[action] 深浅失败：toggleCurrentStyle 签名是 %s（期望 v@:），不发", sig);
+        QPFailFeedback();
+        return NO;
+    }
+    UIUserInterfaceStyle before = [UIScreen mainScreen].traitCollection.userInterfaceStyle;
+    NSInteger cur = QPCan(arb, sCurrent)
+                  ? ((NSInteger (*)(id, SEL))objc_msgSend)(arb, sCurrent) : -1;
+    QPLog(@"[action] 深浅 前：trait=%ld currentStyle=%ld 带时机的入口=%d（只记录不调用）",
+          (long)before, (long)cur, (int)QPCan(arb, sTiming));
+    ((void (*)(id, SEL))objc_msgSend)(arb, sToggle);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIUserInterfaceStyle after = [UIScreen mainScreen].traitCollection.userInterfaceStyle;
+        QPLog(@"[action] 深浅 0.6s 后验 trait=%ld %@（点前 %ld）",
+              (long)after, after == UIUserInterfaceStyleDark ? @"(Dark)" : @"(Light)",
+              (long)before);
+    });
+    return YES;
+}
+
+/// 格子角标真值：读不到时按浅处理（fail-safe，不假装知道）。
+static BOOL QPDarkIsOn(void) {
+    return [UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
 #pragma mark - 锁屏（唯一出口）
 
 BOOL QPLockScreen(void) {
@@ -1000,13 +1050,15 @@ static BOOL QPLocationSet(BOOL on) {
 
 BOOL QPActionHasState(NSString *action) {
     if (!action) return NO;
-    return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"];
+    return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
+        || [action isEqualToString:@"dark"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
     if (!action) return NO;
     if ([action isEqualToString:@"flashlight"]) return QPFlashlightRead();
     if ([action isEqualToString:@"location"])   return QPLocationRead();
+    if ([action isEqualToString:@"dark"])       return QPDarkIsOn();
     return NO;
 }
 
@@ -1164,6 +1216,10 @@ BOOL QPActionStateOn(NSString *action) {
     // 值不用填：用户要的就是「点一下连上、再点一下断开」，配置选择照 ovc 已验证规则。
     // 异步 API ⇒ 返回 YES 的语义是「已受理」，失败由回调里的振动说话，不在这里等。
     if ([action isEqualToString:@"vpn"]) return QPVPNToggle();
+
+    // ── v0.1.39：深浅模式（一格一键，值不用填）─────────────────────────────────
+    // 状态同步可读 ⇒ 跟手电筒/定位一样显示开(深)/关(浅)角标。
+    if ([action isEqualToString:@"dark"]) return QPDarkToggle();
 
     if ([action isEqualToString:@"lock"]) {
         // 实现收到 `QPLockScreen()` 一个出口里（v0.0.85）：音量面板的「定时锁屏」也走它，

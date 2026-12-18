@@ -953,7 +953,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
 
 > **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
 > 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
@@ -978,6 +978,15 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 只有「操作成功且不是兜底」才写记忆，免得第一次的兜底把「第一条」永久固化。
 > 异步 API ⇒ 点下后返回「已受理」，真结果在回调里，0.6s 后回读 `status` 留痕，失败给振动反馈。
 > VPN 状态是异步读到的，所以这一版**不做格子角标**（不给用户假的开/关读数）。
+
+> **`dark` 动作（v0.1.39）**：点一下切换系统深/浅外观，值不用填；格子显示「深/浅」角标
+> （状态取自 `[UIScreen mainScreen].traitCollection.userInterfaceStyle`，同步可读）。
+> 走的是你自己的 vcamx（ovc）718 真机验证过的那条路：
+> `UIUserInterfaceStyleArbiter.sharedInstance` → `toggleCurrentStyle`。
+> 🔴 **不调用** `toggleCurrentStyleWithOverrideTiming:`（参数类型未知，只记录不调用），
+> **也不照搬**早期 `setUserInterfaceStyle:` 的 responders 白名单兜底 —— 那次数组越界把
+> SpringBoard 打进安全模式，而且真机 dump 证明 arbiter 上根本没有那个 setter。
+> 签名先比 `v@:`，不匹配一个消息都不发；0.6s 后回读 trait 写后验日志，失败给振动反馈。
 
 ### 弹出动画档位（`popStyle`）
 
