@@ -134,6 +134,23 @@ static void QPFailFeedback(void) {
 //    签名检查必须按各自的归属类做，挂错类就会「方法明明存在却永远不匹配」。
 static NSString *const kQPVPNMemory = @"/var/mobile/Library/Preferences/com.yxh41.quickpanel.vpn.plist";
 
+/// 把「上次观测到的连接真值」写进记忆文件的 on 字段，供格子描边读（v0.1.41）。
+/// 🔴 只由 0.6s 后读到的 connection.status 决定；读不到（-1）就不动，不假装知道。
+///    name/provider 原样保留 —— 那是「选哪条配置」的记忆，跟「连没连上」是两件事。
+static void QPVPNWriteOn(NSInteger status) {
+    if (status < 0) {
+        QPLog(@"[action] VPN 描边状态未改：0.6s 回读仍读不到 status");
+        return;
+    }
+    NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory] mutableCopy];
+    if (!d) d = [NSMutableDictionary dictionary];
+    BOOL on = (status == 3 || status == 4);   // Connected / Reasserting
+    d[@"on"] = @(on);
+    BOOL wrote = [d writeToFile:kQPVPNMemory atomically:YES];
+    QPLog(@"[action] VPN 描边状态⇒%@（0.6s 回读 status=%ld，写盘=%@）",
+          on ? @"开" : @"关", (long)status, wrote ? @"成功" : @"失败");
+}
+
 // 把 encoding 里的偏移量数字剥掉，只留类型字符（B@: / v@:B / v@:^@ …）。
 static void QPTypeChars(const char *enc, char *out, size_t cap) {
     size_t j = 0;
@@ -290,6 +307,7 @@ static BOOL QPVPNToggle(void) {
                     NSInteger after = QPCan(conn, sStatus)
                         ? ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus) : -1;
                     QPLog(@"[action] VPN 0.6s 回读 ⇒ status=%ld（想断开）", (long)after);
+                    QPVPNWriteOn(after);
                 });
                 return;
             }
@@ -318,6 +336,7 @@ static BOOL QPVPNToggle(void) {
                         NSInteger after = QPCan(conn, sStatus)
                             ? ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus) : -1;
                         QPLog(@"[action] VPN 0.6s 回读 ⇒ status=%ld（想连上）", (long)after);
+                        QPVPNWriteOn(after);
                     });
                 });
             });
@@ -1097,7 +1116,8 @@ static BOOL QPWifiSet(BOOL on) {
 BOOL QPActionHasState(NSString *action) {
     if (!action) return NO;
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
-        || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"];
+        || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
+        || [action isEqualToString:@"vpn"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1106,6 +1126,13 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"location"])   return QPLocationRead();
     if ([action isEqualToString:@"dark"])       return QPDarkIsOn();
     if ([action isEqualToString:@"wifi"])       return QPWifiRead() > 0;
+    if ([action isEqualToString:@"vpn"]) {
+        // 🔴 描边读的是「上次 0.6s 回读到的系统 status」，不是「我以为连上了」；
+        //    没有记录就按关（不假装知道）。系统设置页手动改 VPN 不会实时同步到这里，
+        //    下次点格子会重新回读校正。
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory];
+        return [[d objectForKey:@"on"] boolValue];
+    }
     return NO;
 }
 
