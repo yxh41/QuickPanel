@@ -248,6 +248,25 @@ static BOOL QPStatusPullActive = NO;
 
 %end
 
+#pragma mark - 通知不亮屏（v0.1.43；路径来自 mszhangopopop/sst 真机验证）
+
+// sst 拦两处：通知请求问「能不能亮屏」时返回 NO，以及 _turnOnScreen 直接 return。
+// 🔴 开关关闭时 %orig 原样放行，系统行为一点不变；设置 App 进程里什么都不做
+//    （本 dylib 也注入 com.apple.Preferences，那里没有 SpringBoard 的这些类）。
+%hook SBNCScreenController
+
+- (BOOL)canTurnOnScreenForNotificationRequest:(id)request {
+    if (!QPRunningInPreferences() && QPToggleIsOn(@"nowake")) return NO;
+    return %orig;
+}
+
+- (void)_turnOnScreen {
+    if (!QPRunningInPreferences() && QPToggleIsOn(@"nowake")) return;
+    %orig;
+}
+
+%end
+
 #pragma mark - 装载
 
 %ctor {

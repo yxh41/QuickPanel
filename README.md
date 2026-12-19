@@ -953,7 +953,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`wifi`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`wifi`、`nowake`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
 
 > **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
 > 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
@@ -1000,6 +1000,14 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 读不到当前状态就**不盲写**（写反了等于把用户正在用的 Wi‑Fi 关掉）；写完 0.6s 回读日志。
 > 格子显示开/关（开时整格描边 + VoiceOver 念「Wi‑Fi，开/关」）。第一版只做 Wi‑Fi，
 > 蜂窝/蓝牙/热点按真机结果再排。
+
+> **`nowake` 动作（v0.1.43）**：通知不亮屏。开关存在 QuickPanel 自己的
+> `com.yxh41.quickpanel.toggles.plist` 的 `nowake` 键（**不依赖 sst 是否安装**），
+> 在 `Tweak.xm` 里按 `mszhangopopop/sst` 真机验证过的两处拦：
+> `SBNCScreenController` 的 `canTurnOnScreenForNotificationRequest:` 返回 NO、
+> `_turnOnScreen` 直接 return。🔴 开关关着时 `%orig` 原样放行，系统行为一点不变；
+> 设置 App 进程里什么都不做。格子显示开/关（开时整格描边 + VoiceOver 念「通知不亮屏，开/关」），
+> 点一下切换并记 `[action] 系统开关 nowake ⇒ 开/关（写盘=成功/失败）`。
 
 ### 弹出动画档位（`popStyle`）
 

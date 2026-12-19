@@ -58,6 +58,11 @@ BOOL QPActionStateOn(NSString *action);
 ///    回调在主线程；一条都读不到时保留上次值。
 void QPVPNRefreshState(void (^ _Nullable completion)(BOOL on));
 
+/// 系统开关型动作的持久化开关（v0.1.43 起；QuickPanel 自己维护，不依赖 sst 是否安装）。
+/// 开关由面板按钮写；SpringBoard 侧的 hook 每次回调读它，关着就 %orig 原样放行。
+BOOL QPToggleIsOn(NSString *key);
+void QPToggleSet(NSString *key, BOOL on);
+
 #ifdef __cplusplus
 }
 #endif

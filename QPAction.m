@@ -112,6 +112,27 @@ static id QPSharedInstance(Class c) {
     return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
 }
 
+#pragma mark - 系统开关型动作的持久化开关（v0.1.43；hook 与按钮共用同一真值）
+
+// 🔴 不依赖 sst 是否安装：QuickPanel 自己存开关、自己在 SpringBoard 侧 hook。
+//    路径选 SpringBoard 一定能写的 Preferences 目录（和 VPN 记忆同域，跨进程可读）。
+static NSString *const kQPTogglesPath = @"/var/mobile/Library/Preferences/com.yxh41.quickpanel.toggles.plist";
+
+BOOL QPToggleIsOn(NSString *key) {
+    if (!key.length) return NO;
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kQPTogglesPath];
+    return [[d objectForKey:key] boolValue];
+}
+
+void QPToggleSet(NSString *key, BOOL on) {
+    if (!key.length) return;
+    NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:kQPTogglesPath] mutableCopy];
+    if (!d) d = [NSMutableDictionary dictionary];
+    [d setObject:@(on) forKey:key];
+    BOOL wrote = [d writeToFile:kQPTogglesPath atomically:YES];
+    QPLog(@"[action] 系统开关 %@ ⇒ %@（写盘=%@）", key, on ? @"开" : @"关", wrote ? @"成功" : @"失败");
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1173,7 +1194,7 @@ BOOL QPActionHasState(NSString *action) {
     if (!action) return NO;
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
-        || [action isEqualToString:@"vpn"];
+        || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1187,6 +1208,7 @@ BOOL QPActionStateOn(NSString *action) {
         // 没有记录就按关（不假装知道）。
         return QPVPNReadOn();
     }
+    if ([action isEqualToString:@"nowake"]) return QPToggleIsOn(@"nowake");
     return NO;
 }
 
@@ -1348,6 +1370,12 @@ BOOL QPActionStateOn(NSString *action) {
     // ── v0.1.39：深浅模式（一格一键，值不用填）─────────────────────────────────
     // 状态同步可读 ⇒ 跟手电筒/定位一样显示开(深)/关(浅)角标。
     if ([action isEqualToString:@"dark"]) return QPDarkToggle();
+
+    // ── v0.1.43：通知不亮屏（开关型，点一下切换；hook 在 Tweak.xm）───────────────
+    if ([action isEqualToString:@"nowake"]) {
+        QPToggleSet(@"nowake", !QPToggleIsOn(@"nowake"));
+        return YES;
+    }
 
     if ([action isEqualToString:@"lock"]) {
         // 实现收到 `QPLockScreen()` 一个出口里（v0.0.85）：音量面板的「定时锁屏」也走它，
