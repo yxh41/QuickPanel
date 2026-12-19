@@ -99,7 +99,7 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"dark"])       return @"深浅模式（切换；格子显示深/浅）";
     if ([aid isEqualToString:@"wifi"])       return @"Wi-Fi（切换，格子显示开/关；读不到状态就不动）";
     if ([aid isEqualToString:@"nowake"])     return @"通知不亮屏（切换；开时格子描边）";
-    if ([aid isEqualToString:@"locksound"])  return @"锁定声（系统开关；格子显示系统当前开/关）";
+    if ([aid isEqualToString:@"locksound"])  return @"锁屏声音（系统开关；格子显示系统当前开/关）";
     if ([aid isEqualToString:@"notify"])     return @"发 Darwin 通知（值 = 通知名）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
@@ -127,7 +127,7 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"深浅模式", @"symbol": @"circle.lefthalf.filled", @"action": @"dark",   @"value": @"" },
         @{ @"title": @"Wi-Fi",   @"symbol": @"wifi",               @"action": @"wifi",      @"value": @"" },
         @{ @"title": @"通知不亮屏", @"symbol": @"bell.slash",       @"action": @"nowake",    @"value": @"" },
-        @{ @"title": @"提示音静音", @"symbol": @"speaker.slash.fill", @"action": @"locksound", @"value": @"" },
+        @{ @"title": @"锁屏声音", @"symbol": @"speaker.slash.fill", @"action": @"locksound", @"value": @"" },
         // 0.1.36：值留空，跟「自定义 URL」一样 —— 通知名是用户自己的，模板猜不出来。
         @{ @"title": @"通知名",   @"symbol": @"bell.fill",         @"action": @"notify",     @"value": @"" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },

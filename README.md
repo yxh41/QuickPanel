@@ -1010,7 +1010,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 点一下切换并记 `[action] 系统开关 nowake ⇒ 开/关（写盘=成功/失败）`。
 
 > **`locksound` 动作（v0.1.44 初版 / v0.1.45 改为系统开关 / v0.1.46 只读诊断 / v0.1.47 真值域与键）**：切换**系统自己的锁定声设置**
-> （`设置 → 声音与触感 → 锁定声`）。真值 = 系统 Settings 那个开关自己写的东西：
+> （`设置 → 声音与触感 → 锁定声`；按钮显示名 v0.1.48 起叫「锁屏声音」，设置里动作标题与模板同名）。真值 = 系统 Settings 那个开关自己写的东西：
 > **`com.apple.preferences.sounds` 的 `lock-audio`**（布尔）——
 > 格子描边用 `CFPreferences` 读它（读前先 `CFPreferencesAppSynchronize`，不吃进程缓存），
 > 点一下写它并同步、发 `NSUserDefaultsDidChangeNotification`；键不存在按系统默认（开）。
