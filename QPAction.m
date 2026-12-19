@@ -151,6 +151,12 @@ static void QPVPNWriteOn(NSInteger status) {
           on ? @"开" : @"关", (long)status, wrote ? @"成功" : @"失败");
 }
 
+/// 描边真值出口：没有记录就按关（不假装知道）。
+static BOOL QPVPNReadOn(void) {
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory];
+    return [[d objectForKey:@"on"] boolValue];
+}
+
 // 把 encoding 里的偏移量数字剥掉，只留类型字符（B@: / v@:B / v@:^@ …）。
 static void QPTypeChars(const char *enc, char *out, size_t cap) {
     size_t j = 0;
@@ -343,6 +349,56 @@ static BOOL QPVPNToggle(void) {
         });
     });
     return YES;   // 语义 = 「已受理」，真结果在回调里
+}
+
+/// v0.1.42：面板展开时读**系统全部** VPN 配置，任意一条连着就写 on=YES。
+/// 🔴 0.1.41 的 on 只来自「上次点按钮那条」的 0.6s 回读 ⇒ 用户在设置页切到别的配置时
+///    描边会消失（真值源选错，不是描边画错）。这里不碰任何写方法，只 loadAll + 读 status；
+///    一条都读不到时保留旧值，不假装知道。
+void QPVPNRefreshState(void (^completion)(BOOL on)) {
+    Class cVM = QPPrivateClass("NEVPNManager",
+                "/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension");
+    SEL sLoad = NSSelectorFromString(@"loadAllFromPreferencesWithCompletionHandler:");
+    if (!QPCanClass(cVM, sLoad)) {
+        QPLog(@"[action] VPN 描边刷新 ⇒ 没有 loadAll 入口，保留上次值");
+        if (completion) completion(QPVPNReadOn());
+        return;
+    }
+    SEL sProto  = NSSelectorFromString(@"protocolConfiguration");
+    SEL sConn   = NSSelectorFromString(@"connection");
+    SEL sStatus = NSSelectorFromString(@"status");
+    ((void (*)(id, SEL, id))objc_msgSend)((id)cVM, sLoad, ^(NSArray *list, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                QPLog(@"[action] VPN 描边刷新 ⇒ loadAll 报错 %@，保留上次值", error);
+                if (completion) completion(QPVPNReadOn());
+                return;
+            }
+            BOOL any = NO;
+            NSUInteger readable = 0;
+            for (id mgr in (list ?: @[])) {
+                id proto = QPCan(mgr, sProto) ? ((id (*)(id, SEL))objc_msgSend)(mgr, sProto) : nil;
+                if (!proto) continue;   // 跟动作同一条规则：proto=nil 的配置不算候选
+                id conn = QPCan(mgr, sConn) ? ((id (*)(id, SEL))objc_msgSend)(mgr, sConn) : nil;
+                if (!conn || !QPCan(conn, sStatus)) continue;
+                NSInteger st = ((NSInteger (*)(id, SEL))objc_msgSend)(conn, sStatus);
+                readable++;
+                if (st == 3 || st == 4) { any = YES; break; }   // Connected / Reasserting
+            }
+            if (!readable) {
+                QPLog(@"[action] VPN 描边刷新 ⇒ 一条状态都读不到，保留上次值");
+                if (completion) completion(QPVPNReadOn());
+                return;
+            }
+            NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory] mutableCopy];
+            if (!d) d = [NSMutableDictionary dictionary];
+            d[@"on"] = @(any);
+            BOOL wrote = [d writeToFile:kQPVPNMemory atomically:YES];
+            QPLog(@"[action] VPN 描边刷新 ⇒ 系统当前%@（%lu 条可读，写盘=%@）",
+                  any ? @"有连接" : @"无连接", (unsigned long)readable, wrote ? @"成功" : @"失败");
+            if (completion) completion(any);
+        });
+    });
 }
 
 #pragma mark - 深浅模式（v0.1.39；只走 ovc 718 真机验证的 arbiter.toggleCurrentStyle）
@@ -1127,11 +1183,9 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"dark"])       return QPDarkIsOn();
     if ([action isEqualToString:@"wifi"])       return QPWifiRead() > 0;
     if ([action isEqualToString:@"vpn"]) {
-        // 🔴 描边读的是「上次 0.6s 回读到的系统 status」，不是「我以为连上了」；
-        //    没有记录就按关（不假装知道）。系统设置页手动改 VPN 不会实时同步到这里，
-        //    下次点格子会重新回读校正。
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kQPVPNMemory];
-        return [[d objectForKey:@"on"] boolValue];
+        // v0.1.42：读的是「面板展开时全量刷新的系统真值」，不是「上次点按钮那条」。
+        // 没有记录就按关（不假装知道）。
+        return QPVPNReadOn();
     }
     return NO;
 }

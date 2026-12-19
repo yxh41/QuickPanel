@@ -53,6 +53,11 @@ BOOL QPScreenIsLocked(void);
 BOOL QPActionHasState(NSString *action);
 BOOL QPActionStateOn(NSString *action);
 
+/// v0.1.42：异步刷新「系统当前有没有**任意一条** VPN 连着」，写进记忆 on 字段。
+/// 🔴 面板展开时调 —— 描边要反映系统当前真值，不能只反映「上次点按钮那条配置」。
+///    回调在主线程；一条都读不到时保留上次值。
+void QPVPNRefreshState(void (^ _Nullable completion)(BOOL on));
+
 #ifdef __cplusplus
 }
 #endif

@@ -216,7 +216,10 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 /// 0.1.35：状态型开关（手电筒 / 定位）只靠「开时整格描边」表现，不另放角标视图。
 /// 「开/关」文字只留给 VoiceOver（accessibilityLabel），视觉上不出现。
 @property (nonatomic, strong) UIColor *actionTint;
+/// v0.1.42：记住自己配的是哪个按钮 —— 异步 VPN 真值回来后只刷自己的描边，不 reload cell。
+@property (nonatomic, strong) QPButton *qpButton;
 - (void)configureWithButton:(QPButton *)b;
+- (void)refreshVPNActionState;
 @end
 
 @implementation QPCell
@@ -252,6 +255,7 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 }
 
 - (void)configureWithButton:(QPButton *)b {
+    self.qpButton = b;
     _titleLabel.text = b.title;
     // 🔴 图标只有一条解析路：手配的符号 > App 自己的图标 > nil（首字母兜底）。
     //    面板和设置页共用 `QPResolvedButtonIcon`，两处各写一遍就会出现
@@ -297,6 +301,17 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
     if (!img) _titleLabel.text = b.title.length ? b.title : @"?";
 }
 
+/// v0.1.42：VPN 真值异步回来后只改描边和旁白 —— 不 reload、不重建磨砂层（0.1.34 的坑）。
+- (void)refreshVPNActionState {
+    if (![[self.qpButton.action lowercaseString] isEqualToString:@"vpn"]) return;
+    BOOL on = QPActionStateOn(@"vpn");
+    self.contentView.layer.borderWidth = on ? QPStateOnBorder : 0.0;
+    self.contentView.layer.borderColor = on ? self.actionTint.CGColor : [UIColor clearColor].CGColor;
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = [NSString stringWithFormat:@"%@，%@",
+        (self.qpButton.title.length ? self.qpButton.title : @""), on ? @"开" : @"关"];
+}
+
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
     [UIView animateWithDuration:0.12 animations:^{
@@ -332,6 +347,9 @@ static UIColor *QPTintBackground(UIColor *tint, BOOL highlighted) {
 @property (nonatomic, copy) void (^ _Nullable onNeedFullScreenWindow)(BOOL fullScreen);
 
 - (void)refreshWithConfig:(QPConfig *)config anchor:(QPAnchor)anchor;
+
+/// v0.1.42：展开时异步读系统全部 VPN 状态，回来只刷可见格子的描边（不 reload）。
+- (void)refreshVPNStateVisually;
 
 /// 卡片在**屏幕坐标**下的矩形。这是布局的唯一来源 —— `layoutPanel` 和宿主的
 /// 窗口定尺寸都读它，两处各算一遍迟早不一致（窗口比卡片大一圈 ⇒ 又是一圈死区）。
@@ -864,6 +882,18 @@ static CGSize QPTileSizeForWidth(CGFloat w, NSInteger cols) {
 }
 
 /// 量屏级尺寸。🔴 只有在窗口铺满整屏时调 —— 小窗口的 `safeAreaInsets` 是假的（贴不到边就报 0）。
+/// v0.1.42：VPN 描边真值异步回来后只改可见格子，不 reload（0.1.34 的磨砂重建坑）。
+- (void)refreshVPNStateVisually {
+    __weak typeof(self) weakSelf = self;
+    QPVPNRefreshState(^(BOOL on) {
+        typeof(self) s = weakSelf;
+        if (!s || !s.view.window) return;   // 面板已收起 ⇒ 不动不在屏上的 collectionView
+        for (UICollectionViewCell *cell in _collection.visibleCells) {
+            if ([cell isKindOfClass:[QPCell class]]) [(QPCell *)cell refreshVPNActionState];
+        }
+    });
+}
+
 - (void)syncScreenMetrics {
     UIWindow *w = self.view.window;
     if (!w) return;
@@ -1896,6 +1926,13 @@ static UIWindow *gQPPanelWindow = nil;
         [_panel dismissViewControllerAnimated:NO completion:nil];
     }
     [_panel refreshWithConfig:[QPConfig shared] anchor:resolved];
+    // 0.1.42：VPN 描边要反映「系统当前有没有任意一条连着」，不是上次点按钮那条配置。
+    // 展开时异步全量读一次，回来只刷可见格子 —— 不 reload，免得磨砂重建闪一下（0.1.34）。
+    BOOL hasVPNButton = NO;
+    for (QPButton *b in [QPConfig shared].effectiveButtons) {
+        if ([[b.action lowercaseString] isEqualToString:@"vpn"]) { hasVPNButton = YES; break; }
+    }
+    if (hasVPNButton) [_panel refreshVPNStateVisually];
     // 🔴 由 `showVolume` 预置：refresh 复位了音量模式，这里在**播动画之前**重新设上，
     //    这样卡片是按音量面板的尺寸算出来的，弹出过程不会先矮后长。
     if (gQPStartInVolume) [_panel enterVolumeModeAnimated:NO];
