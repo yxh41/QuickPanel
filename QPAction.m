@@ -150,6 +150,9 @@ BOOL QPLockSoundEnabled(void) {
     return [v boolValue];
 }
 
+static void QPLockSoundDiagOnce(void);
+static void QPLockSoundScanSpecifiers(void);
+
 static BOOL QPLockSoundSet(BOOL on) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setBool:on forKey:kQPLockSoundKey];
@@ -172,7 +175,110 @@ static BOOL QPLockSoundSet(BOOL on) {
         }
     }
     QPLog(@"[action] 锁定声 相关键：%@", hits.count ? [hits componentsJoinedByString:@", "] : @"(无)");
+    // v0.1.46 只读诊断（不改行为）：查清「写进去却看不出效果」到底是键/域不对，还是 hook 没对象。
+    QPLockSoundDiagOnce();
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+        QPLockSoundScanSpecifiers();
+    });
     return after == on;
+}
+
+#pragma mark - 锁定声只读诊断（v0.1.46）
+
+// 🔴 0.1.45 真机日志证明「PlayLockSound 写得进、读得回（1/0 都出现）」，
+//    但系统设置里的「锁定声」开关和锁屏提示音都没跟着变 ⇒ 不能再猜第二个键名。
+//    这一版只读不写，把三件事实打进 qp.log：
+//      ① `SBLockScreenManager` 上到底有没有 `shouldPlayLockSound`（我们 hook 的那个名字）；
+//      ② SpringBoard 有没有读它的入口（`SBSoundPreferences +playLockSound:`）；
+//      ③ 磁盘 plist 真值 + 系统 Settings 的 specifier plist 里 `LOCK_SOUND_SWITCH`
+//         用的 defaults（域）/ key —— 有这一条才知道该往哪里写。
+static void QPScanPlistForLockSound(id obj, NSString *file, NSUInteger depth, NSMutableArray *out) {
+    if (depth > 8 || !obj) return;
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)obj;
+        id sid = d[@"id"];
+        if ([sid isKindOfClass:[NSString class]] && [sid isEqualToString:@"LOCK_SOUND_SWITCH"]) {
+            [out addObject:[NSString stringWithFormat:@"%@{defaults=%@,key=%@,cell=%@,get=%@}",
+                            file.lastPathComponent,
+                            d[@"defaults"] ?: @"(nil)", d[@"key"] ?: @"(nil)",
+                            d[@"cell"] ?: @"(nil)", d[@"get"] ?: @"(nil)"]];
+        }
+        for (id k in d) {
+            if ([k isKindOfClass:[NSString class]] && [k isEqualToString:@"PlayLockSound"]) {
+                [out addObject:[NSString stringWithFormat:@"%@{含键PlayLockSound=%@}",
+                                file.lastPathComponent, d[k]]];
+            }
+            QPScanPlistForLockSound(d[k], file, depth + 1, out);
+        }
+    } else if ([obj isKindOfClass:[NSArray class]]) {
+        for (id o in (NSArray *)obj) QPScanPlistForLockSound(o, file, depth + 1, out);
+    } else if ([obj isKindOfClass:[NSString class]] && [(NSString *)obj isEqualToString:@"PlayLockSound"]) {
+        [out addObject:[NSString stringWithFormat:@"%@{字符串PlayLockSound}", file.lastPathComponent]];
+    }
+}
+
+static void QPLockSoundDiagOnce(void) {
+    static BOOL sDone = NO;
+    if (sDone) return;
+    sDone = YES;
+
+    Class mgr = NSClassFromString(@"SBLockScreenManager");
+    BOOL hasShould = class_getInstanceMethod(mgr, sel_registerName("shouldPlayLockSound")) != NULL;
+    BOOL hasUnder  = class_getInstanceMethod(mgr, sel_registerName("_shouldPlayLockSound")) != NULL;
+    BOOL hasPermit = class_getInstanceMethod(mgr, sel_registerName("playLockSoundIfPermitted")) != NULL;
+    QPLog(@"[locksound] 方法 shouldPlayLockSound=%d _shouldPlayLockSound=%d playLockSoundIfPermitted=%d",
+          hasShould ? 1 : 0, hasUnder ? 1 : 0, hasPermit ? 1 : 0);
+
+    Class sp = NSClassFromString(@"SBSoundPreferences");
+    BOOL spPref = (sp != Nil) && class_getClassMethod(sp, sel_registerName("playLockSound")) != NULL;
+    QPLog(@"[locksound] SBSoundPreferences=%d playLockSound=%d", sp != Nil ? 1 : 0, spPref ? 1 : 0);
+
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:
+                          @"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
+    QPLog(@"[locksound] 磁盘 plist 可读=%d PlayLockSound=%@",
+          disk != nil ? 1 : 0, disk[kQPLockSoundKey] ?: @"(无)");
+}
+
+// 扫系统里 Sounds 相关的 plist，找 `LOCK_SOUND_SWITCH` 这个 specifier 用哪个域/键。
+// 只在后台队列跑一次，最多读 40 个 plist，避免拖慢按钮。
+static void QPLockSoundScanSpecifiers(void) {
+    static BOOL sScanned = NO;
+    if (sScanned) return;
+    sScanned = YES;
+
+    NSMutableArray *found = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *dirs = [NSMutableArray array];
+    NSArray *roots = @[ @"/System/Library/PrivateFrameworks/Settings",
+                        @"/System/Library/PreferenceBundles",
+                        @"/System/Library/PreferenceManifestsInternal" ];
+    for (NSString *root in roots) {
+        for (NSString *it in [fm contentsOfDirectoryAtPath:root error:nil]) {
+            if ([it rangeOfString:@"Sound" options:NSCaseInsensitiveSearch].location != NSNotFound)
+                [dirs addObject:[root stringByAppendingPathComponent:it]];
+        }
+    }
+    [dirs addObject:@"/Applications/Preferences.app"];
+
+    NSUInteger scanned = 0, dirCount = 0;
+    for (NSString *dir in dirs) {
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:dir isDirectory:&isDir]) continue;
+        dirCount++;
+        NSArray *files = isDir ? [fm contentsOfDirectoryAtPath:dir error:nil] : @[ dir.lastPathComponent ];
+        for (NSString *f in files) {
+            if (scanned >= 40) break;
+            if (isDir && ![[f pathExtension] isEqualToString:@"plist"]) continue;
+            scanned++;
+            NSString *p = isDir ? [dir stringByAppendingPathComponent:f] : dir;
+            NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:p];
+            if (pl) QPScanPlistForLockSound(pl, p, 0, found);
+        }
+    }
+    NSString *hit = found.count ? [found componentsJoinedByString:@" ;; "] : @"(无)";
+    if (hit.length > 600) hit = [[hit substringToIndex:600] stringByAppendingString:@"…"];
+    QPLog(@"[locksound] 系统 plist 扫描 目录=%lu 文件=%lu 命中=%lu ⇒ %@",
+          (unsigned long)dirCount, (unsigned long)scanned, (unsigned long)found.count, hit);
 }
 
 #pragma mark - 失败反馈

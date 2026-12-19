@@ -274,11 +274,22 @@ static BOOL QPStatusPullActive = NO;
 // 🔴 v0.1.45：开关真值改为系统自己的 `PlayLockSound`（设置里的「锁定声」），
 //    关着就返回 NO 兜底（保证关得掉）；开着走 %orig，由系统自己决定。
 //    设置 App 进程里什么都不做。
+// 🔴 v0.1.46：加一行「hook 到底有没有被调用」的留痕（最多 3 次）。
+//    0.1.45 写 PlayLockSound 成功但系统没反应 ⇒ 得先证明这把刀有没有落到 SBLockScreenManager 上。
+static int sQPLockSoundHookHits = 0;
+
 %hook SBLockScreenManager
 
 - (BOOL)shouldPlayLockSound {
-    if (!QPRunningInPreferences() && !QPLockSoundEnabled()) return NO;
-    return %orig;
+    BOOL own = QPLockSoundEnabled();
+    if (!QPRunningInPreferences() && !own) return NO;
+    BOOL r = %orig;
+    if (!QPRunningInPreferences() && sQPLockSoundHookHits < 3) {
+        sQPLockSoundHookHits++;
+        QPLog(@"[locksound] hook 命中 #%d：开关=%@ orig=%d",
+              sQPLockSoundHookHits, own ? @"开" : @"关", r ? 1 : 0);
+    }
+    return r;
 }
 
 %end

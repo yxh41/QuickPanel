@@ -1009,13 +1009,19 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 设置 App 进程里什么都不做。格子显示开/关（开时整格描边 + VoiceOver 念「通知不亮屏，开/关」），
 > 点一下切换并记 `[action] 系统开关 nowake ⇒ 开/关（写盘=成功/失败）`。
 
-> **`locksound` 动作（v0.1.44 初版 / v0.1.45 改为系统开关）**：切换**系统自己的锁定声设置**
-> （`设置 → 声音与触感 → 锁定声`）。真值就是 `com.apple.springboard` 的 `PlayLockSound` 键——
+> **`locksound` 动作（v0.1.44 初版 / v0.1.45 改为系统开关 / v0.1.46 只读诊断）**：切换**系统自己的锁定声设置**
+> （`设置 → 声音与触感 → 锁定声`）。真值按 `com.apple.springboard` 的 `PlayLockSound` 键读/写——
 > 格子描边读它，点一下写它（并像 Settings 的 `setPlayLockSound:` 那样发
-> `NSUserDefaultsDidChangeNotification`），所以系统设置里的开关会跟着变。
+> `NSUserDefaultsDidChangeNotification`）。
 > 🔴 0.1.44 曾做成「自己存开关 + 硬拦 hook」，没有动系统设置 ⇒ 系统锁定声关着时点按钮完全看不出变化；
-> 这一版改成读写系统真值。`Tweak.xm` 仍保留 `SBLockScreenManager shouldPlayLockSound` 兜底：
-> 系统值为关就返回 NO（保证立刻静音），开着走 `%orig`，设置 App 进程里什么都不做。
+> 0.1.45 改成读写系统真值后，真机日志显示 `PlayLockSound` 写得进、读得回（1/0 都出现），
+> **但系统设置里的开关和锁屏提示音仍未跟着变** ⇒ 键/域是否正确还没证实，先不继续猜键名。
+> **v0.1.46 只查不改**：点一次按钮额外打三行只读诊断 ——
+> `[locksound] 方法 shouldPlayLockSound=… _shouldPlayLockSound=… playLockSoundIfPermitted=…`（hook 有没有对象）、
+> `[locksound] SBSoundPreferences=… playLockSound=…`（SpringBoard 有没有读它的入口）、
+> `[locksound] 磁盘 plist 可读=… PlayLockSound=…`（绕开进程缓存看落盘值），
+> 以及后台扫系统 Sounds plist 打出 `LOCK_SOUND_SWITCH` 这个 specifier 的 `defaults/key`。
+> Hook 命中也会留 `[locksound] hook 命中 #n：开关=… orig=…`（最多 3 次）。
 > 键不存在时按系统默认（开）处理；写后立刻回读，写不进去会振动并记
 > `[action] 锁定声 系统开关 ⇒ 想写…（写后读回…，同步=…）`。
 
