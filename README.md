@@ -1009,21 +1009,26 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > 设置 App 进程里什么都不做。格子显示开/关（开时整格描边 + VoiceOver 念「通知不亮屏，开/关」），
 > 点一下切换并记 `[action] 系统开关 nowake ⇒ 开/关（写盘=成功/失败）`。
 
-> **`locksound` 动作（v0.1.44 初版 / v0.1.45 改为系统开关 / v0.1.46 只读诊断）**：切换**系统自己的锁定声设置**
-> （`设置 → 声音与触感 → 锁定声`）。真值按 `com.apple.springboard` 的 `PlayLockSound` 键读/写——
-> 格子描边读它，点一下写它（并像 Settings 的 `setPlayLockSound:` 那样发
-> `NSUserDefaultsDidChangeNotification`）。
-> 🔴 0.1.44 曾做成「自己存开关 + 硬拦 hook」，没有动系统设置 ⇒ 系统锁定声关着时点按钮完全看不出变化；
-> 0.1.45 改成读写系统真值后，真机日志显示 `PlayLockSound` 写得进、读得回（1/0 都出现），
-> **但系统设置里的开关和锁屏提示音仍未跟着变** ⇒ 键/域是否正确还没证实，先不继续猜键名。
-> **v0.1.46 只查不改**：点一次按钮额外打三行只读诊断 ——
-> `[locksound] 方法 shouldPlayLockSound=… _shouldPlayLockSound=… playLockSoundIfPermitted=…`（hook 有没有对象）、
-> `[locksound] SBSoundPreferences=… playLockSound=…`（SpringBoard 有没有读它的入口）、
-> `[locksound] 磁盘 plist 可读=… PlayLockSound=…`（绕开进程缓存看落盘值），
-> 以及后台扫系统 Sounds plist 打出 `LOCK_SOUND_SWITCH` 这个 specifier 的 `defaults/key`。
-> Hook 命中也会留 `[locksound] hook 命中 #n：开关=… orig=…`（最多 3 次）。
-> 键不存在时按系统默认（开）处理；写后立刻回读，写不进去会振动并记
-> `[action] 锁定声 系统开关 ⇒ 想写…（写后读回…，同步=…）`。
+> **`locksound` 动作（v0.1.44 初版 / v0.1.45 改为系统开关 / v0.1.46 只读诊断 / v0.1.47 真值域与键）**：切换**系统自己的锁定声设置**
+> （`设置 → 声音与触感 → 锁定声`）。真值 = 系统 Settings 那个开关自己写的东西：
+> **`com.apple.preferences.sounds` 的 `lock-audio`**（布尔）——
+> 格子描边用 `CFPreferences` 读它（读前先 `CFPreferencesAppSynchronize`，不吃进程缓存），
+> 点一下写它并同步、发 `NSUserDefaultsDidChangeNotification`；键不存在按系统默认（开）。
+> 写后立刻回读，写不进去会振动，并记
+> `[action] 锁定声 系统开关 ⇒ 域=… 键=… 想写…（写后读回…，同步=…）`；
+> 0.6s 后再直接读 `/var/mobile/Library/Preferences/com.apple.preferences.sounds.plist`
+> 留一行 `[action] 锁定声 落盘 0.6s ⇒ 可读=… lock-audio=…`（同步返回 1 ≠ 已写进文件）。
+>
+> 真值定位过程（两版才拿对，别改回旧键）：🔴 0.1.44 做成「自己存开关 + 硬拦 hook」，没动系统设置
+> ⇒ 系统锁定声关着时点按钮完全看不出变化；0.1.45 猜 `com.apple.springboard` 的 `PlayLockSound`，
+> 真机**写得进、读得回（1/0 都出现）但系统设置开关和提示音都不动**；
+> **v0.1.46 只查不改**：真机只读诊断拿到两条硬事实 ——
+> ① `SBLockScreenManager shouldPlayLockSound` 存在且被调用（`hook 命中 #1：开关=开 orig=1`，hook 有对象）；
+> ② 扫系统 `Sounds.plist` 拿到那个开关的 specifier：
+> `Sounds.plist{defaults=com.apple.preferences.sounds,key=lock-audio,cell=PSSwitchCell,get=(nil)}`。
+> 0.1.47 按这两条换域/键，并删掉 0.1.46 的一次性诊断（扫描/specifier 探针），`Tweak.xm` 的
+> `shouldPlayLockSound` 兜底保留：系统值为关就返回 NO（保证立刻静音），开着走 `%orig`，
+> 设置 App 进程里什么都不做。
 
 ### 弹出动画档位（`popStyle`）
 

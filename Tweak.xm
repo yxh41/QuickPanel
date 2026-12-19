@@ -267,29 +267,19 @@ static BOOL QPStatusPullActive = NO;
 
 %end
 
-#pragma mark - 系统锁定声开关（v0.1.44 初版 / v0.1.45 改为系统真值）
+#pragma mark - 系统锁定声开关（v0.1.44 初版 / v0.1.45 改为系统真值 / v0.1.47 换真值域与键）
 
 // sst 只拦 `SBLockScreenManager shouldPlayLockSound` 一处；系统「锁定声」这一个开关
 // 同时管锁屏和解锁两种提示音（iOS 16/17 运行时头文件里没有单独的 unlock sound 方法）。
-// 🔴 v0.1.45：开关真值改为系统自己的 `PlayLockSound`（设置里的「锁定声」），
+// 🔴 v0.1.47：开关真值改成系统真正消费的那把钥匙 —— `com.apple.preferences.sounds` 的
+//    `lock-audio`（0.1.46 真机扫描系统 Sounds.plist 的 `LOCK_SOUND_SWITCH` specifier 得来）。
 //    关着就返回 NO 兜底（保证关得掉）；开着走 %orig，由系统自己决定。
 //    设置 App 进程里什么都不做。
-// 🔴 v0.1.46：加一行「hook 到底有没有被调用」的留痕（最多 3 次）。
-//    0.1.45 写 PlayLockSound 成功但系统没反应 ⇒ 得先证明这把刀有没有落到 SBLockScreenManager 上。
-static int sQPLockSoundHookHits = 0;
-
 %hook SBLockScreenManager
 
 - (BOOL)shouldPlayLockSound {
-    BOOL own = QPLockSoundEnabled();
-    if (!QPRunningInPreferences() && !own) return NO;
-    BOOL r = %orig;
-    if (!QPRunningInPreferences() && sQPLockSoundHookHits < 3) {
-        sQPLockSoundHookHits++;
-        QPLog(@"[locksound] hook 命中 #%d：开关=%@ orig=%d",
-              sQPLockSoundHookHits, own ? @"开" : @"关", r ? 1 : 0);
-    }
-    return r;
+    if (!QPRunningInPreferences() && !QPLockSoundEnabled()) return NO;
+    return %orig;
 }
 
 %end

@@ -63,7 +63,7 @@ void QPVPNRefreshState(void (^ _Nullable completion)(BOOL on));
 BOOL QPToggleIsOn(NSString *key);
 void QPToggleSet(NSString *key, BOOL on);
 
-/// 系统「锁定声」设置（`com.apple.springboard` 的 `PlayLockSound`，v0.1.45）。
+/// 系统「锁定声」设置（`com.apple.preferences.sounds` 的 `lock-audio`；v0.1.47 换到真值域/键）。
 /// 读 = 系统真值（格子描边用）；写 = 改系统设置，跟「设置 → 声音与触感 → 锁定声」同一个值。
 BOOL QPLockSoundEnabled(void);
 
