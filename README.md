@@ -1054,6 +1054,13 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 - **版本限定的系统符号**（`cellularbars` 这类）：旧系统上没有这个名字，靠运行期筛掉；
 - **`@` 开头的自绘图标**（`@bluetooth`）：系统**永远**不给，自己画。
 
+### 进「自定义符号」输入页不再跳两下（v0.1.49）
+
+旧做法在输入 cell 创建时就 `dispatch_async` 升键盘，那时 push 动画还没结束：
+导航转场、键盘升起、表格 inset 变化三件动画叠在一起，看着像连续跳了两下。
+现在键盘统一挪到 `viewDidAppear` + 转场 `completion` 里升（手势返回取消就不升），
+进页只动一次；这一页仍是一进来就能打字，不需要先点一下输入框。
+
 ### 蓝牙为什么只能自己画
 
 蓝牙那个符文（卢恩字母 Bjarkan ᛒ）是 **Bluetooth SIG 的注册商标**。SF Symbols 任何版本里都没有

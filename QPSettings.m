@@ -729,12 +729,14 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 - (NSString *)typed;
 - (BOOL)applyState;
 - (void)saveTapped;
+- (void)raiseKeyboardAfterPush;
 @end
 
 @implementation QPCustomSymbolViewController {
     UITextField *_field;
     QPSettingCell *_previewCell;   // 预览行只建一次，之后就地改字（重建会把键盘焦点丢掉）
     UIBarButtonItem *_saveItem;
+    BOOL _keyboardRaised;          // v0.1.49：这一页只升一次键盘，返回再来不复升
 }
 
 - (instancetype)initWithSelected:(NSString *)symbol {
@@ -753,6 +755,30 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     QPFadeOutOnLeave(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self raiseKeyboardAfterPush];
+}
+
+/// 🔴 v0.1.49：键盘不能在 cell 创建时抢跑。旧代码在 `attachFieldToCell:` 里
+///    `dispatch_async` 就 `becomeFirstResponder`，那时 push 动画还没结束 ⇒
+///    导航转场 + 键盘升起 + 表格 inset 变化叠在一起，用户看到「进输入页跳两下」。
+///    改到转场 completion 里升：这一下只动一次；手势返回取消时不升。
+- (void)raiseKeyboardAfterPush {
+    if (_keyboardRaised || !_field || !self.view.window) return;
+    _keyboardRaised = YES;
+    __weak typeof(self) ws = self;
+    id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;
+    if (tc) {
+        [tc animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+            QPCustomSymbolViewController *s = ws;
+            if (!ctx.isCancelled && s.view.window) [s->_field becomeFirstResponder];
+        }];
+    } else {
+        [_field becomeFirstResponder];
+    }
 }
 
 - (void)viewDidLoad {
@@ -826,12 +852,8 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
         _field.translatesAutoresizingMaskIntoConstraints = NO;
         [_field addTarget:self action:@selector(typedChanged)
          forControlEvents:UIControlEventEditingChanged];
-        // 进来就把键盘拉起来：这一页只有一个输入框，别让用户先点一下才开始。
-        __weak typeof(self) ws = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            QPCustomSymbolViewController *s = ws;
-            if (s && s.view.window) [s->_field becomeFirstResponder];
-        });
+        // 🔴 v0.1.49：不在这里升键盘（那时 push 动画还在跑，会跳两下）；
+        //    统一由 `raiseKeyboardAfterPush` 在 viewDidAppear + 转场结束后做。
     }
     if (_field.superview == c.contentView) return;
     [_field removeFromSuperview];      // 旧约束会随旧父视图一起失效，重挂时再建
@@ -844,6 +866,9 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
                                                constant:-QPCellPad],
         [_field.centerYAnchor constraintEqualToAnchor:c.contentView.centerYAnchor],
     ]];
+    // 兜底：万一场景是「先 viewDidAppear、cell 才建出来」，这里补一次；
+    // 初始加载时 view.window 还是 nil，里面会自己 early return，不会抢跑。
+    [self raiseKeyboardAfterPush];
 }
 
 /// 输入框里的值（去过空白）。**所有判定的唯一来源**：预览、保存按钮、写盘都问它。
