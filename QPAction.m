@@ -133,6 +133,48 @@ void QPToggleSet(NSString *key, BOOL on) {
     QPLog(@"[action] 系统开关 %@ ⇒ %@（写盘=%@）", key, on ? @"开" : @"关", wrote ? @"成功" : @"失败");
 }
 
+#pragma mark - 系统锁定声开关（v0.1.45；真值 = 系统自己的「锁定声」设置）
+
+// 🔴 v0.1.44 做成了「自己存开关 + 硬拦 hook」，没有动系统设置里的那个开关 ⇒ 用户真机：
+//    他系统里锁定声是关的，点按钮毫无反应，系统设置里的开关也不变。
+//    这一版改成真正的**系统开关**：读/写 `com.apple.springboard` 的 `PlayLockSound` 键。
+//    iOS 设置里「声音与触感 → 锁定声」就是它（Settings 的 setter 叫 setPlayLockSound:，
+//    写完会发 NSUserDefaultsDidChangeNotification）；SpringBoard 进程里的
+//    standardUserDefaults 就是 com.apple.springboard 域。键不存在 = 系统默认开。
+static NSString *const kQPLockSoundKey = @"PlayLockSound";
+
+BOOL QPLockSoundEnabled(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    id v = [ud objectForKey:kQPLockSoundKey];
+    if (!v) return YES;
+    return [v boolValue];
+}
+
+static BOOL QPLockSoundSet(BOOL on) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:on forKey:kQPLockSoundKey];
+    BOOL synced = [ud synchronize];
+    // 跟 Settings 的 setPlayLockSound:specifier: 做同一件事：发通知让 SpringBoard 重新读。
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification
+                                                        object:ud];
+    BOOL after = QPLockSoundEnabled();
+    QPLog(@"[action] 锁定声 系统开关 ⇒ 想写%@（写后读回=%@，同步=%d）",
+          on ? @"开" : @"关", after ? @"开" : @"关", synced ? 1 : 0);
+    // 只读诊断：万一真机里键名不是 PlayLockSound，这行能把相近的键直接摆出来。
+    NSDictionary *dom = [ud persistentDomainForName:@"com.apple.springboard"];
+    NSMutableArray *hits = [NSMutableArray array];
+    for (NSString *k in dom) {
+        if ([k rangeOfString:@"LockSound"].location != NSNotFound
+            || [k rangeOfString:@"lockSound"].location != NSNotFound
+            || [k rangeOfString:@"PlaySound"].location != NSNotFound
+            || [k rangeOfString:@"PlayLock"].location != NSNotFound) {
+            [hits addObject:[NSString stringWithFormat:@"%@=%@", k, dom[k]]];
+        }
+    }
+    QPLog(@"[action] 锁定声 相关键：%@", hits.count ? [hits componentsJoinedByString:@", "] : @"(无)");
+    return after == on;
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1210,7 +1252,7 @@ BOOL QPActionStateOn(NSString *action) {
         return QPVPNReadOn();
     }
     if ([action isEqualToString:@"nowake"]) return QPToggleIsOn(@"nowake");
-    if ([action isEqualToString:@"locksound"]) return QPToggleIsOn(@"locksound");
+    if ([action isEqualToString:@"locksound"]) return QPLockSoundEnabled();
     return NO;
 }
 
@@ -1379,10 +1421,12 @@ BOOL QPActionStateOn(NSString *action) {
         return YES;
     }
 
-    // ── v0.1.44：锁屏/解锁提示音静音（开关型，点一下切换；hook 在 Tweak.xm）──────
+    // ── v0.1.45：锁定声系统开关（读/写系统 PlayLockSound，描边=系统真值）───────────
     if ([action isEqualToString:@"locksound"]) {
-        QPToggleSet(@"locksound", !QPToggleIsOn(@"locksound"));
-        return YES;
+        BOOL target = !QPLockSoundEnabled();
+        BOOL ok = QPLockSoundSet(target);
+        if (!ok) QPFailFeedback();
+        return ok;
     }
 
     if ([action isEqualToString:@"lock"]) {
