@@ -953,7 +953,7 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 </plist>
 ```
 
-`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`wifi`、`nowake`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
+`action` 取值：`app`（value=bundleId）、`url`（value=URL）、`shortcut`（value=指令名）、`menu`、`volume`、`lock`、`flashlight`、`location`、`vpn`、`dark`、`wifi`、`nowake`、`locksound`、`notify`（value=Darwin 通知名，如 `wiki.qaq.faircopy.present`）、`respring`。
 
 > **`notify` 动作（v0.1.36）**：点一下 = `notify_post(value)` 发一条 Darwin 通知（本地 libnotify，
 > 不经沙箱、不发网络），rc=0 记「已投递」，非 0 振动失败反馈并留 `[action] notify … ⇒ 失败 rc=`。
@@ -1008,6 +1008,13 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > `_turnOnScreen` 直接 return。🔴 开关关着时 `%orig` 原样放行，系统行为一点不变；
 > 设置 App 进程里什么都不做。格子显示开/关（开时整格描边 + VoiceOver 念「通知不亮屏，开/关」），
 > 点一下切换并记 `[action] 系统开关 nowake ⇒ 开/关（写盘=成功/失败）`。
+
+> **`locksound` 动作（v0.1.44）**：锁屏/解锁提示音静音。开关存同一个 `com.yxh41.quickpanel.toggles.plist`
+> 的 `locksound` 键；在 `Tweak.xm` 里按 `mszhangopopop/sst` 真机验证过的路径拦：
+> `SBLockScreenManager` 的 `shouldPlayLockSound` 返回 NO。🔴 系统「锁定声」一个开关同时管锁屏与解锁
+> 提示音（iOS 16/17 运行时头文件里没有单独解锁音方法）；开关关着时 `%orig` 原样放行，
+> 设置 App 进程里什么都不做。格子显示开/关（开时整格描边 + VoiceOver 念「锁屏/解锁静音，开/关」），
+> 点一下切换并记 `[action] 系统开关 locksound ⇒ 开/关（写盘=成功/失败）`。
 
 ### 弹出动画档位（`popStyle`）
 

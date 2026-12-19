@@ -1194,7 +1194,8 @@ BOOL QPActionHasState(NSString *action) {
     if (!action) return NO;
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
-        || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"];
+        || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
+        || [action isEqualToString:@"locksound"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1209,6 +1210,7 @@ BOOL QPActionStateOn(NSString *action) {
         return QPVPNReadOn();
     }
     if ([action isEqualToString:@"nowake"]) return QPToggleIsOn(@"nowake");
+    if ([action isEqualToString:@"locksound"]) return QPToggleIsOn(@"locksound");
     return NO;
 }
 
@@ -1374,6 +1376,12 @@ BOOL QPActionStateOn(NSString *action) {
     // ── v0.1.43：通知不亮屏（开关型，点一下切换；hook 在 Tweak.xm）───────────────
     if ([action isEqualToString:@"nowake"]) {
         QPToggleSet(@"nowake", !QPToggleIsOn(@"nowake"));
+        return YES;
+    }
+
+    // ── v0.1.44：锁屏/解锁提示音静音（开关型，点一下切换；hook 在 Tweak.xm）──────
+    if ([action isEqualToString:@"locksound"]) {
+        QPToggleSet(@"locksound", !QPToggleIsOn(@"locksound"));
         return YES;
     }
 

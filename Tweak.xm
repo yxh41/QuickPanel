@@ -267,6 +267,20 @@ static BOOL QPStatusPullActive = NO;
 
 %end
 
+#pragma mark - 锁屏/解锁提示音静音（v0.1.44；路径来自 mszhangopopop/sst 真机验证）
+
+// sst 只拦 `SBLockScreenManager shouldPlayLockSound` 一处；系统「锁定声」这一个开关
+// 同时管锁屏和解锁两种提示音（iOS 16/17 运行时头文件里没有单独的 unlock sound 方法）。
+// 🔴 开关关闭时 %orig 原样放行；设置 App 进程里什么都不做。
+%hook SBLockScreenManager
+
+- (BOOL)shouldPlayLockSound {
+    if (!QPRunningInPreferences() && QPToggleIsOn(@"locksound")) return NO;
+    return %orig;
+}
+
+%end
+
 #pragma mark - 装载
 
 %ctor {
