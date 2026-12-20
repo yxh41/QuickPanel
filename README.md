@@ -1132,6 +1132,9 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 - 按钮编辑页的图标 `onPick` 改为只写盘（`commitOnly`，失败照样弹窗），不 `reloadData`；
   它自己的 `viewWillAppear` 本来就会 `reloadData` 一次，返回即最新。
 普通点选符号那条路仍由「选图标」页自己刷一次（正在退场，看得见），父页同样交给 `viewWillAppear`。
+**v0.1.57**：同型的两处也一并收掉 —— 动作类型选择、快捷指令选择页的 `onPick` 同样改成 `commitOnly`
+只写盘（返回编辑页时它的 `viewWillAppear` 本来就会 `reloadData`）；编辑页里剩下还在用
+`commitAndRefresh` 的只有**在本页屏上**操作的那几处（改文字、删、上移/下移、排序）。
 
 ### 蓝牙为什么只能自己画
 

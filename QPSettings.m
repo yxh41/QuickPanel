@@ -1829,7 +1829,9 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
                 if (!QPActionNeedsValue(aid)) s.button[@"value"] = @"";
                 // 换了动作就别留着旧快捷指令 ID：它已经不属于这个按钮了。
                 if (![aid isEqualToString:@"shortcut"]) [s.button removeObjectForKey:@"shortcutID"];
-                [s commitAndRefresh];
+                // 🔴 v0.1.57：同图标那条路 —— 本页此刻被动作类型页盖着，reloadData 刷了看不见；
+                //    只写盘，返回本页时 `viewWillAppear` 统一 reloadData 一次。
+                [s commitOnly];
             };
             [self.navigationController pushViewController:vc animated:YES];
         } else if (ip.row == 4 && [QPStr(b, @"action", @"") isEqualToString:@"shortcut"]) {
@@ -1844,7 +1846,8 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
                 // 虽然挡得住，但盘里多一个 "" 让人以为「选了但没记下」。
                 if (item.identifier.length) s.button[@"shortcutID"] = item.identifier;
                 else [s.button removeObjectForKey:@"shortcutID"];
-                [s commitAndRefresh];
+                // 🔴 v0.1.57：同上 —— 被快捷指令页盖着时不盲刷，返回本页 viewWillAppear 刷一次。
+                [s commitOnly];
             };
             [self.navigationController pushViewController:vc animated:YES];
         }
