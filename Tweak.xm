@@ -341,6 +341,10 @@ static NSString *QPWakeMethodSig(void) {
         QPLogSessionBegin();
         QPLog(@"QuickPanel %s ctor: %s", QP_VERSION, __DATE__);
 
+        // 🔴 v0.1.50：一旦用了 `%group`，Logos 不再自动初始化 ungrouped 的 hook
+        //    （CI 实测 `error: non-initialized hook group: _ungrouped`）。先补这一行。
+        %init;
+
         // v0.1.50：零唤醒动画的刀只在签名匹配时挂。装上/调用分两行：这里只说「装没装」。
         NSString *wakeSig = QPWakeMethodSig();
         if (wakeSig) {
