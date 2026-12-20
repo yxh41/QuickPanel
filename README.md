@@ -1039,6 +1039,15 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 系统没有这个方法或签名变了就**不装**，qp.log 留 `[zerowake] 签名不符/方法不存在 ⇒ 不装`；
 装上另有一行 `[zerowake] 装刀 … ⇒ 已装`（装上/调用分两行）。
 
+**`orientlock` 动作（v0.1.51）**：切换**系统方向锁**，格子显示当前锁定状态。
+路径来自用户自己的 ReachDeck 721 真机验证：单例 `SBOrientationLockManager`（按
+`sharedInstance`/`sharedManager`/`sharedController` 顺序找），真值读 `isUserLocked`、
+没有则退 `isEffectivelyLocked`，写 `lock`/`unlock`。
+🔴 每个方法都先压掉 encoding 里的偏移数字再比签名（BOOL 读须 `B@:`/`c@:`、写须 `v@:`），
+拿不到 manager 或签名不符就**不动手、振动反馈**，qp.log 留
+`[action] 方向锁 写不进去（manager=… 方法=…）`；写后 0.6s 回读，日志说事实，
+不说「调用返回」。不存自己的开关，真值就是系统的那把锁。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

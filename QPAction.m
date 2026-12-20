@@ -181,6 +181,55 @@ static BOOL QPLockSoundSet(BOOL on) {
     return after == on;
 }
 
+#pragma mark - 方向锁（v0.1.51；路径来自用户自己的 ReachDeck 721 真机验证）
+
+// 真值：SBOrientationLockManager 的 `isUserLocked`（用户自己锁的），
+// 没有就退 `isEffectivelyLocked`。写：`lock` / `unlock`。
+// 🔴 不猜签名：BOOL 方法压数字后须 `B@:`/`c@:`，写方法须 `v@:`；不满足就不动，
+//    也不假装成功。单例名按 ReachDeck 的验证顺序试，不扫全类。
+static id QPOrientManager(void) {
+    Class c = QPPrivateClass("SBOrientationLockManager",
+                "/System/Library/PrivateFrameworks/SpringBoard.framework/SpringBoard");
+    if (!c) return nil;
+    NSArray *names = @[ @"sharedInstance", @"sharedManager", @"sharedController" ];
+    for (NSString *n in names) {
+        SEL s = NSSelectorFromString(n);
+        if (QPCanClass(c, s)) return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
+    }
+    return nil;
+}
+
+static BOOL QPOrientRead(void) {
+    id mgr = QPOrientManager();
+    Class c = [mgr class];
+    SEL sUser = NSSelectorFromString(@"isUserLocked");
+    if (QPVPMethodSigIs(c, sUser, "B@:", "c@:")) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sUser);
+    }
+    SEL sEff = NSSelectorFromString(@"isEffectivelyLocked");
+    if (QPVPMethodSigIs(c, sEff, "B@:", "c@:")) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sEff);
+    }
+    return NO;
+}
+
+static BOOL QPOrientSet(BOOL lock) {
+    id mgr = QPOrientManager();
+    SEL s = NSSelectorFromString(lock ? @"lock" : @"unlock");
+    if (!QPVPMethodSigIs([mgr class], s, "v@:", NULL)) {
+        QPLog(@"[action] 方向锁 写不进去（manager=%d 方法=%@）", mgr ? 1 : 0, NSStringFromSelector(s));
+        return NO;
+    }
+    ((void (*)(id, SEL))objc_msgSend)(mgr, s);
+    // 回读在时间窗之后做（写入当帧常还没生效），日志说事实不说"调用返回"。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[action] 方向锁 回读 ⇒ %@（想写%@）",
+              QPOrientRead() ? @"开" : @"关", lock ? @"开" : @"关");
+    });
+    return YES;
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1243,7 +1292,8 @@ BOOL QPActionHasState(NSString *action) {
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
         || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
-        || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"];
+        || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"]
+        || [action isEqualToString:@"orientlock"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1260,6 +1310,7 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"nowake"]) return QPToggleIsOn(@"nowake");
     if ([action isEqualToString:@"locksound"]) return QPLockSoundEnabled();
     if ([action isEqualToString:@"zerowake"]) return QPToggleIsOn(@"zerowake");
+    if ([action isEqualToString:@"orientlock"]) return QPOrientRead();
     return NO;
 }
 
@@ -1432,6 +1483,14 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"zerowake"]) {
         QPToggleSet(@"zerowake", !QPToggleIsOn(@"zerowake"));
         return YES;
+    }
+
+    // ── v0.1.51：方向锁（开关型；真值读系统 SBOrientationLockManager）────────────
+    if ([action isEqualToString:@"orientlock"]) {
+        BOOL want = !QPOrientRead();
+        BOOL ok = QPOrientSet(want);
+        if (!ok) QPFailFeedback();
+        return ok;
     }
 
     // ── v0.1.45：锁定声系统开关（v0.1.47 起读/写 com.apple.preferences.sounds 的 lock-audio）──
