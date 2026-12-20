@@ -83,7 +83,7 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 static NSArray<NSString *> *QPActionIDs(void) {
     // 0.1.31：定位开关进动作选择列表。放在手电筒后面 —— 两个都是「按一下切换 + 格子显示开/关」。
     // 0.1.36：发 Darwin 通知（value = 通知名）—— 只认通知名、没有 URL scheme 的插件靠它唤起。
-    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"wifi", @"nowake", @"locksound", @"zerowake", @"orientlock", @"lowpower", @"record", @"recordmic", @"notify", @"respring" ];
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"wifi", @"nowake", @"locksound", @"zerowake", @"orientlock", @"lowpower", @"record", @"recordmic", @"restartapp", @"notify", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -105,6 +105,7 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"lowpower"])   return @"低电量模式（切换；格子显示系统当前开/关）";
     if ([aid isEqualToString:@"record"])     return @"录屏（点一下开始/停止，不带麦；格子显示系统录制状态）";
     if ([aid isEqualToString:@"recordmic"])  return @"录屏·带麦（点一下开始/停止；首次可能要麦克风授权）";
+    if ([aid isEqualToString:@"restartapp"]) return @"重开当前应用（杀掉前台 App 再重新打开）";
     if ([aid isEqualToString:@"notify"])     return @"发 Darwin 通知（值 = 通知名）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
@@ -139,6 +140,8 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         // 0.1.54：录屏两个变体，值留空 —— 点一下 start/stop，格子读 isRecording 真值。
         @{ @"title": @"录屏",     @"symbol": @"record.circle",  @"action": @"record",     @"value": @"" },
         @{ @"title": @"带麦录屏", @"symbol": @"mic.fill",       @"action": @"recordmic",  @"value": @"" },
+        // 0.1.55：重开当前应用 —— 值留空，前台 App 由 SpringBoard 当前前台决定。
+        @{ @"title": @"重开应用", @"symbol": @"arrow.clockwise.circle", @"action": @"restartapp", @"value": @"" },
         // 0.1.36：值留空，跟「自定义 URL」一样 —— 通知名是用户自己的，模板猜不出来。
         @{ @"title": @"通知名",   @"symbol": @"bell.fill",         @"action": @"notify",     @"value": @"" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
@@ -448,6 +451,7 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"lowpower"])   return @[ @"battery.25", @"battery.100" ];
     if ([action isEqualToString:@"record"])     return @[ @"record.circle", @"circle.fill" ];
     if ([action isEqualToString:@"recordmic"])  return @[ @"mic.fill", @"record.circle" ];
+    if ([action isEqualToString:@"restartapp"]) return @[ @"arrow.clockwise.circle", @"arrow.clockwise" ];
     if ([action isEqualToString:@"notify"])     return @[ @"bell.fill", @"antenna.radiowaves.left.and.right" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
     return @[ @"questionmark.circle" ];

@@ -1073,6 +1073,23 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 失败（类/单例/选择器缺）不动手 + 振动，日志 `[action] 录屏 写不进去（…）`；
 写后 0.6s 回读 `[action] 录屏 0.6s 回读 ⇒ 录制中/未录`。
 
+**`restartapp` 动作（v0.1.55）**：**重开当前应用** —— 杀掉当前前台的 App 再把它重新打开
+（momentary 动作，值留空，没有开/关状态）。路径照搬用户自己的 vcamx `sys:restartapp`
+735/735b/735c 三轮真机迭代：
+- 取前台：SpringBoard `-_accessibilityFrontMostApplication`（**同进程**），退
+  `SBSceneManagerCoordinator.mainDisplaySceneManager` 的 `_foregroundApplication`/`foregroundApplication`；
+  🔴🔴 绝不用 `SBSCopyFrontmostApplicationDisplayIdentifier`（跨进程 API，SB 主线程调 = 自锁死）。
+- 退出动画：`[SpringBoard homeHardwareButton]` + `emulateHomeButtonEventsIfNeeded:`（Home 键
+  IOHID 事件，Consumer/Home，与 AssistiveTouch 同一批方法）→ 退 `_simulateHomeButtonPress`
+  → 都没有就**直接杀（无动画，功能不丢）**。有动画时等 0.45s 落定再杀。
+- 杀进程：BackBoardServices `BKSTerminateApplicationForReasonAndReportWithDescription`（dlsym）。
+- 重开：`LSApplicationWorkspace -openApplicationWithBundleID:`（先等 0.35s 让进程回收），
+  失败退 `SBSLaunchApplicationWithIdentifier`。
+  🔴🔴 重开**必须在后台队列**：主线程同步调 `openApplicationWithBundleID:` 会把 SB 主线程堵死，
+  启动事务永远跑不完 ⇒ 两次调用各等满 10s（vcamx 735 实测 21.5s 才开出来）。
+- 无前台 App（桌面 / 取不到 bid）⇒ 不执行 + 振动，日志 `[action] 重开 ⚠️ 当前没有前台 App…`。
+- 日志前缀统一 `[action] 重开`（`①` Home、`②` 杀、`③` 重开），贴一次就知道断在哪一环。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

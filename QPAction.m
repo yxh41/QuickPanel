@@ -10,6 +10,7 @@
 #import <mach-o/dyld.h>   // _dyld_image_count：查 Faircopy 的注入器到底有没有进 SpringBoard
 #import <notify.h>        // notify_post：Faircopy 官方给外部调用方留的触发广播（不经沙箱/文件）
 #import <CoreFoundation/CoreFoundation.h>   // CFPreferences：锁定声系统开关读写别的域（v0.1.47）
+#import <mach/mach_time.h>   // mach_absolute_time()：重开当前应用的 Home 键 IOHID 事件时间戳（v0.1.55）
 
 // 🔴🔴 手电筒**不 import <AVFoundation/AVFoundation.h>**，也不链 AVFoundation。
 //    原因（CI 实测）：一旦 import 头文件，clang 的 auto-link 就会把 AVFoundation 整条
@@ -382,6 +383,195 @@ static BOOL QPRecordToggle(BOOL mic) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QPLog(@"[action] 录屏 0.6s 回读 ⇒ %@", QPRecordRead() ? @"录制中" : @"未录");
+    });
+    return YES;
+}
+
+#pragma mark - 重开当前应用（v0.1.55；路径来自用户自己的 vcamx `sys:restartapp` 735/735b/735c 真机迭代）
+
+// 这是一个 **momentary 动作**（点一下执行一次，没有开/关状态）⇒ 不进 QPActionHasState/StateOn，
+// 也不需要值（值留空即可）。
+//
+// 全链路照 vcamx 735/735b/735c 三轮真机迭代出来的最终形态：
+//   ⭐ 取前台 App：SpringBoard `-_accessibilityFrontMostApplication`（**同进程**，内部走
+//      SBSceneManagerCoordinator）→ 退 `SBSceneManagerCoordinator.sharedInstance`
+//      → `mainDisplaySceneManager` 的 `_foregroundApplication` / `foregroundApplication`。
+//      🔴🔴 绝不用 `SBSCopyFrontmostApplicationDisplayIdentifier`：那是 SpringBoardServices 的
+//      **跨进程** API，在 SB 主线程里调 = 同步问自己 ⇒ 自锁死（vcamx 690 的卡死就是这么来的）。
+//   ⭐ 退出动画：`[SpringBoard homeHardwareButton]` → `emulateHomeButtonEventsIfNeeded:`，
+//      事件用 `IOHIDEventCreateKeyboardEvent(alloc, mach_absolute_time(), 0x0C, 0x40, YES, 0)`
+//      （Consumer/Home，与 AssistiveTouch 按 Home 同一批方法）；退 `_simulateHomeButtonPress`；
+//      都没有就**直接杀（无动画）**，功能不丢。
+//      🔴 vcamx 735b 真机已证伪「本机有 `_simulateHomeButtonPress`」⇒ 首选是 homeHardwareButton。
+//   ⭐ 杀进程：BackBoardServices `BKSTerminateApplicationForReasonAndReportWithDescription`
+//      （dlsym：RTLD_DEFAULT 优先，找不到再 dlopen 该框架）。
+//   ⭐ 重开：`LSApplicationWorkspace -openApplicationWithBundleID:`，失败退
+//      `SBSLaunchApplicationWithIdentifier`（SpringBoardServices）。
+//   🔴🔴 重开这一段**必须在后台队列**跑：启动 App 要靠 SB 主线程跑 scene 事务，在主线程同步调
+//      `openApplicationWithBundleID:` = 把主线程堵死 ⇒ 事务永远跑不完 ⇒ 两次调用各等满 10s
+//      超时（vcamx 735 真机日志 10.008s + 10.002s = 21.491s 才开出来）。
+//      挪到后台队列把主线程让出来，启动才真正完成。
+//   🔴 所有 dlsym/dlopen 都在**主线程**先解析完（QPPrivateDl 无锁、约定主线程用），
+//      后台块只捕获结果、只发消息和写 QPLog（QPLog 自带 pthread_mutex，跨线程安全）。
+//
+// 返回 YES 的语义 = 「已开始执行」（里面有 0.45s+0.35s 的定时等待），不是「已经开出来了」。
+// 无前台 App（桌面 / 取不到 bid / bid 是 springboard）⇒ 不执行、振动反馈。
+static BOOL QPRestartApp(void) {
+    NSString *bid = nil;
+    NSString *src = @"(none)";
+
+    // ── 档①：SpringBoard -_accessibilityFrontMostApplication ──
+    Class cSB = objc_getClass("SpringBoard");
+    SEL sShared = NSSelectorFromString(@"sharedApplication");
+    id sbApp = QPCanClass(cSB, sShared)
+             ? ((id (*)(id, SEL))objc_msgSend)((id)cSB, sShared) : nil;
+    SEL sFront = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    id front = QPCan(sbApp, sFront)
+             ? ((id (*)(id, SEL))objc_msgSend)(sbApp, sFront) : nil;
+    if (front) src = @"SB._accessibilityFrontMostApplication";
+
+    // ── 档②：SBSceneManagerCoordinator → mainDisplaySceneManager → 前台 App ──
+    if (!front) {
+        Class cSMC = objc_getClass("SBSceneManagerCoordinator");
+        SEL sInst = NSSelectorFromString(@"sharedInstance");
+        id coord = QPCanClass(cSMC, sInst)
+                 ? ((id (*)(id, SEL))objc_msgSend)((id)cSMC, sInst) : nil;
+        SEL sMain = NSSelectorFromString(@"mainDisplaySceneManager");
+        id sm = QPCan(coord, sMain)
+              ? ((id (*)(id, SEL))objc_msgSend)(coord, sMain) : nil;
+        for (NSString *nm in @[ @"_foregroundApplication", @"foregroundApplication" ]) {
+            SEL s = NSSelectorFromString(nm);
+            if (!QPCan(sm, s)) continue;
+            id v = ((id (*)(id, SEL))objc_msgSend)(sm, s);
+            if (v) { front = v; src = [@"SBSceneManager." stringByAppendingString:nm]; break; }
+        }
+    }
+
+    // ── 取 bundle id（bundleIdentifier 优先，displayIdentifier 兜底）──
+    if (front) {
+        for (NSString *nm in @[ @"bundleIdentifier", @"displayIdentifier" ]) {
+            SEL s = NSSelectorFromString(nm);
+            if (!QPCan(front, s)) continue;
+            id v = ((id (*)(id, SEL))objc_msgSend)(front, s);
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) { bid = v; break; }
+        }
+    }
+    QPLog(@"[action] 重开 前台 bid=%@（来源=%@）", bid.length ? bid : @"(nil)", src);
+    if (!bid.length || [bid isEqualToString:@"com.apple.springboard"]) {
+        QPLog(@"[action] 重开 ⚠️ 当前没有前台 App（桌面/取不到）⇒ 不执行");
+        return NO;
+    }
+
+    // ── 退出动画：模拟 Home 键（优先 homeHardwareButton + IOHID 事件）──
+    BOOL homed = NO;
+    SEL sHHB = NSSelectorFromString(@"homeHardwareButton");
+    SEL sEmu = NSSelectorFromString(@"emulateHomeButtonEventsIfNeeded:");
+    if (QPCan(sbApp, sHHB)) {
+        id hb = ((id (*)(id, SEL))objc_msgSend)(sbApp, sHHB);
+        if (QPCan(hb, sEmu)) {
+            typedef void *(*QPIOHIDKbd)(CFAllocatorRef, uint64_t, uint16_t,
+                                         uint16_t, Boolean, uint32_t);
+            QPIOHIDKbd mkEv = (QPIOHIDKbd)dlsym(RTLD_DEFAULT, "IOHIDEventCreateKeyboardEvent");
+            if (!mkEv) {
+                void *hIOK = QPPrivateDl("/System/Library/Frameworks/IOKit.framework/IOKit");
+                if (hIOK) mkEv = (QPIOHIDKbd)dlsym(hIOK, "IOHIDEventCreateKeyboardEvent");
+            }
+            if (mkEv) {
+                void *ev = mkEv(kCFAllocatorDefault, mach_absolute_time(),
+                                (uint16_t)0x0C, (uint16_t)0x40, (Boolean)1, (uint32_t)0);
+                if (ev) {
+                    ((void (*)(id, SEL, void *))objc_msgSend)(hb, sEmu, ev);
+                    CFRelease((CFTypeRef)ev);
+                    homed = YES;
+                    QPLog(@"[action] 重开 ① ✅ 已模拟 Home 键（SBHomeHardwareButton.emulateHomeButtonEventsIfNeeded:）");
+                } else {
+                    QPLog(@"[action] 重开 ① ⚠️ IOHIDEventCreateKeyboardEvent 返回 NULL");
+                }
+            } else {
+                QPLog(@"[action] 重开 ① ⚠️ 取不到 IOHIDEventCreateKeyboardEvent（IOKit 未加载？）");
+            }
+        } else {
+            QPLog(@"[action] 重开 ① ⚠️ SpringBoard.homeHardwareButton 存在，但不响应 emulateHomeButtonEventsIfNeeded:");
+        }
+    }
+    if (!homed) {
+        SEL sHome = NSSelectorFromString(@"_simulateHomeButtonPress");
+        if (QPCan(sbApp, sHome)) {
+            ((void (*)(id, SEL))objc_msgSend)(sbApp, sHome);
+            homed = YES;
+            QPLog(@"[action] 重开 ① ✅ 已模拟 Home 键（SpringBoard._simulateHomeButtonPress）");
+        }
+    }
+    if (!homed) {
+        QPLog(@"[action] 重开 ① ⚠️ 无可用 Home 模拟通路 ⇒ 直接杀（无退出动画）");
+    }
+
+    // ── 杀进程符号 & 重开的兜底符号（都在主线程先解析好）──
+    typedef void (*QPBKSKill)(CFStringRef, int, int, CFStringRef);
+    QPBKSKill killFn = (QPBKSKill)dlsym(RTLD_DEFAULT,
+                                        "BKSTerminateApplicationForReasonAndReportWithDescription");
+    if (!killFn) {
+        void *hBKS = QPPrivateDl("/System/Library/PrivateFrameworks/"
+                                 "BackBoardServices.framework/BackBoardServices");
+        if (hBKS) killFn = (QPBKSKill)dlsym(hBKS,
+                            "BKSTerminateApplicationForReasonAndReportWithDescription");
+    }
+    typedef int (*QPSBSLaunch)(CFStringRef, Boolean);
+    QPSBSLaunch sbsLaunchFn = (QPSBSLaunch)dlsym(RTLD_DEFAULT, "SBSLaunchApplicationWithIdentifier");
+    if (!sbsLaunchFn) {
+        void *hSBS = QPPrivateDl("/System/Library/PrivateFrameworks/"
+                                 "SpringBoardServices.framework/SpringBoardServices");
+        if (hSBS) sbsLaunchFn = (QPSBSLaunch)dlsym(hSBS, "SBSLaunchApplicationWithIdentifier");
+    }
+
+    double t0 = CFAbsoluteTimeGetCurrent();
+    double waitHome = homed ? 0.45 : 0.0;   // 有 Home 键就等退出动画落定（无动画不停留）
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitHome * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        // ── 杀进程 ──
+        if (killFn) {
+            double k0 = CFAbsoluteTimeGetCurrent();
+            killFn((__bridge CFStringRef)bid, 5, 0, (__bridge CFStringRef)@"QuickPanel 重开当前应用");
+            QPLog(@"[action] 重开 ② ✅ 已杀 %@（%@；耗时 %.3fs，+%.3fs）", bid,
+                  homed ? @"先退后台" : @"前台直杀",
+                  CFAbsoluteTimeGetCurrent() - k0, CFAbsoluteTimeGetCurrent() - t0);
+        } else {
+            QPLog(@"[action] 重开 ② ❌ 取不到 BKSTerminateApplicationForReasonAndReportWithDescription"
+                  @"（BKS 未加载？）⇒ 只重开、不杀");
+        }
+
+        // ── 再等 0.35s（进程回收干净）→ **后台队列**重开（见函数头 🔴🔴）──
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                double r0 = CFAbsoluteTimeGetCurrent();
+                Class cWS = NSClassFromString(@"LSApplicationWorkspace");
+                SEL sDef = NSSelectorFromString(@"defaultWorkspace");
+                id ws = QPCanClass(cWS, sDef)
+                      ? ((id (*)(id, SEL))objc_msgSend)((id)cWS, sDef) : nil;
+                SEL sOpen = NSSelectorFromString(@"openApplicationWithBundleID:");
+                BOOL ok = QPCan(ws, sOpen)
+                        ? ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, sOpen, bid) : NO;
+                double rCost = CFAbsoluteTimeGetCurrent() - r0;
+                if (ok) {
+                    QPLog(@"[action] 重开 ③ ✅ 已重开 %@（后台队列 openApplicationWithBundleID 耗时 %.3fs，总计 %.3fs）",
+                          bid, rCost, CFAbsoluteTimeGetCurrent() - t0);
+                    return;
+                }
+                QPLog(@"[action] 重开 ③ openApplicationWithBundleID 返回 NO（耗时 %.3fs，总计 %.3fs）⇒ 退 SBSLaunch",
+                      rCost, CFAbsoluteTimeGetCurrent() - t0);
+                if (sbsLaunchFn) {
+                    double s0 = CFAbsoluteTimeGetCurrent();
+                    int rc = sbsLaunchFn((__bridge CFStringRef)bid, false);
+                    QPLog(@"[action] 重开 ③ %@ 重开 %@（SBSLaunchApplicationWithIdentifier rc=%d 耗时 %.3fs，总计 %.3fs）",
+                          rc == 0 ? @"✅" : @"⚠️", bid, rc,
+                          CFAbsoluteTimeGetCurrent() - s0, CFAbsoluteTimeGetCurrent() - t0);
+                } else {
+                    QPLog(@"[action] 重开 ③ ❌ 两条重开通路都不可用");
+                }
+            });
+        });
     });
     return YES;
 }
@@ -1665,6 +1855,15 @@ BOOL QPActionStateOn(NSString *action) {
     // record = 不带麦，recordmic = 带麦。两格共享 isRecording 真值。
     if ([action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"]) {
         BOOL ok = QPRecordToggle([action isEqualToString:@"recordmic"]);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    // ── v0.1.55：重开当前应用（momentary；杀前台 App 再重开，带退出动画）──────────────
+    // 内部有 0.45s(等 Home 动画)+0.35s(等进程回收) 的定时 → 这里是「已开始执行」，
+    // 不是「已经开出来了」；成败由 QPRestartApp 里的 QPLog 说话。
+    if ([action isEqualToString:@"restartapp"]) {
+        BOOL ok = QPRestartApp();
         if (!ok) QPFailFeedback();
         return ok;
     }
