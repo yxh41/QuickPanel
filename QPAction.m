@@ -1243,7 +1243,7 @@ BOOL QPActionHasState(NSString *action) {
     return [action isEqualToString:@"flashlight"] || [action isEqualToString:@"location"]
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
         || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
-        || [action isEqualToString:@"locksound"];
+        || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1259,6 +1259,7 @@ BOOL QPActionStateOn(NSString *action) {
     }
     if ([action isEqualToString:@"nowake"]) return QPToggleIsOn(@"nowake");
     if ([action isEqualToString:@"locksound"]) return QPLockSoundEnabled();
+    if ([action isEqualToString:@"zerowake"]) return QPToggleIsOn(@"zerowake");
     return NO;
 }
 
@@ -1424,6 +1425,12 @@ BOOL QPActionStateOn(NSString *action) {
     // ── v0.1.43：通知不亮屏（开关型，点一下切换；hook 在 Tweak.xm）───────────────
     if ([action isEqualToString:@"nowake"]) {
         QPToggleSet(@"nowake", !QPToggleIsOn(@"nowake"));
+        return YES;
+    }
+
+    // ── v0.1.50：零唤醒动画（开关型，点一下切换；hook 在 Tweak.xm）───────────────
+    if ([action isEqualToString:@"zerowake"]) {
+        QPToggleSet(@"zerowake", !QPToggleIsOn(@"zerowake"));
         return YES;
     }
 

@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <string.h>    // strcmp：零唤醒动画装刀前比方法签名（v0.1.50）
 #import <unistd.h>
 
 #import "QPConfig.h"
@@ -284,6 +285,45 @@ static BOOL QPStatusPullActive = NO;
 
 %end
 
+#pragma mark - 零唤醒动画（v0.1.50；路径来自 mszhangopopop/sst 的 ZeroWakeAnimation.xm）
+
+// 🔴 不动类方法本体，只在签名匹配时挂一把刀：
+//    `+backlightFadeDurationForSource:isWake:` 返回 double，参数 NSInteger + BOOL。
+//    系统没有这个方法、或签名变了就不装（猜错参数=SIGSEGV，@try 兜不住）。
+//    开关存自己的 toggles.plist：关着原样 %orig；开着返回 0（亮屏渐变时长归零）。
+static NSString *QPWakeMethodSig(void) {
+    Class c = NSClassFromString(@"SBScreenWakeAnimationController");
+    if (!c) return nil;
+    Method m = class_getClassMethod(c, @selector(backlightFadeDurationForSource:isWake:));
+    if (!m) return nil;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc) return nil;
+    char sig[16];
+    NSUInteger n = 0;
+    for (const char *p = enc; *p && n < sizeof(sig) - 1; p++) {
+        if (*p >= '0' && *p <= '9') continue;      // 压掉偏移数字（QPTypeChars 同一手法）
+        sig[n++] = *p;
+    }
+    sig[n] = 0;
+    // arm64 上 BOOL 可能是 'B'（bool）或 'c'（signed char）；NSInteger 可能是 'q' 或 'i'。
+    BOOL ok = !strcmp(sig, "d@:qB") || !strcmp(sig, "d@:qc")
+           || !strcmp(sig, "d@:iB") || !strcmp(sig, "d@:ic");
+    return ok ? [NSString stringWithUTF8String:sig] : nil;
+}
+
+%group QPZeroWake
+
+%hook SBScreenWakeAnimationController
+
++ (NSTimeInterval)backlightFadeDurationForSource:(NSInteger)source isWake:(BOOL)isWake {
+    if (!QPRunningInPreferences() && QPToggleIsOn(@"zerowake")) return 0.0;
+    return %orig;
+}
+
+%end
+
+%end
+
 #pragma mark - 装载
 
 %ctor {
@@ -300,6 +340,15 @@ static BOOL QPStatusPullActive = NO;
 
         QPLogSessionBegin();
         QPLog(@"QuickPanel %s ctor: %s", QP_VERSION, __DATE__);
+
+        // v0.1.50：零唤醒动画的刀只在签名匹配时挂。装上/调用分两行：这里只说「装没装」。
+        NSString *wakeSig = QPWakeMethodSig();
+        if (wakeSig) {
+            %init(QPZeroWake);
+            QPLog(@"[zerowake] 装刀 class=SBScreenWakeAnimationController 签名=%@ ⇒ 已装", wakeSig);
+        } else {
+            QPLog(@"[zerowake] 签名不符/方法不存在 ⇒ 不装");
+        }
 
         // 🔴 v0.0.57：必须在**本进程读 Faircopy 的标记之前**把 `faircopy_debug` 放好。
         //    Faircopy 的 FC_TraceLine 是「每进程首次调用时才读一次标记」，而 0.0.56 把这件事

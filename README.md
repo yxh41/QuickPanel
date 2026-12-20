@@ -1030,6 +1030,15 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 > `shouldPlayLockSound` 兜底保留：系统值为关就返回 NO（保证立刻静音），开着走 `%orig`，
 > 设置 App 进程里什么都不做。
 
+**`zerowake` 动作（v0.1.50）**：切换「零唤醒动画」——点亮屏幕时系统背光渐亮的时长归零。
+路径来自 `mszhangopopop/sst` 的 `ZeroWakeAnimation.xm`，但开关改用 QuickPanel 自己的
+`com.yxh41.quickpanel.toggles.plist` 的 `zerowake` 键（不依赖 sst 是否安装）：
+格子描边读它，点一下写它；开时 hook `SBScreenWakeAnimationController` 的
+`+backlightFadeDurationForSource:isWake:` 返回 0，关着走 `%orig`，设置 App 进程里什么都不做。
+🔴 装刀前先比运行时方法签名（压掉偏移数字后须为 `d@:qB`/`d@:qc`/`d@:iB`/`d@:ic`），
+系统没有这个方法或签名变了就**不装**，qp.log 留 `[zerowake] 签名不符/方法不存在 ⇒ 不装`；
+装上另有一行 `[zerowake] 装刀 … ⇒ 已装`（装上/调用分两行）。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：
