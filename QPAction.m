@@ -113,8 +113,9 @@ static id QPSharedInstance(Class c) {
     return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
 }
 
-// 前向声明：定义在下面（VPN 段之后），方向锁在这之前就要用（C99 不许隐式声明）。
+// 前向声明：定义在下面（VPN 段之后），前面的动作就要用（C99 不许隐式声明）。
 static BOOL QPVPMethodSigIs(Class c, SEL sel, const char *wantA, const char *wantB);
+static void QPTypeChars(const char *enc, char *out, size_t cap);   // v0.1.53 低电量诊断打签名用
 
 #pragma mark - 系统开关型动作的持久化开关（v0.1.43；hook 与按钮共用同一真值）
 
@@ -233,23 +234,42 @@ static BOOL QPOrientSet(BOOL lock) {
     return YES;
 }
 
-#pragma mark - 低电量模式（v0.1.52；路径来自用户自己的 ReachDeck 真机验证）
+#pragma mark - 低电量模式（v0.1.53；判定改回用户 ReachDeck/vcamx 真机验证的 respondsToSelector 路径）
 
 // 真值：NSProcessInfo.isLowPowerModeEnabled（公开 API，和系统设置同一个值）。
-// 写入按 ReachDeck 验证过的三级兜底，逐级比签名，不满足就退下一级；全不满足就不动。
+//
+// 🔴🔴 v0.1.52 为什么写不进去：三级全部用 QPVPMethodSigIs 比签名（v@:q@ / v@:i@ 等），
+//    签名字符串是我按头文件猜的，真机上一级都不匹配 ⇒ 一个私有消息都没发 ⇒ 日志
+//    「写不进去」。而用户自己的 ReachDeck / vcamx 在同一台真机上只用 respondsToSelector
+//    就直接调、功能一直可用 —— 那才是被真机验证过的路径。v0.1.53 照搬它：
+//      · 判定用 QPCan（respondsToSelector），不再拿猜的签名字符串当硬闸门；
+//      · 签名只打进日志留真值，不再决定「调不调」；
+//      · 每级打「类/单例/方法」三态，万一还失败，用户贴一次日志就能看出断在哪一环。
+//    fail-safe 仍在：类不在、单例取不到、selector 不响应，都不发私有消息，逐级退。
 static BOOL QPLowPowerRead(void) {
     return [NSProcessInfo processInfo].isLowPowerModeEnabled;
+}
+
+// 打印一档的可用性三态 + 真机实际签名（签名只记录，不参与判定）。
+static void QPLowPowerTierLog(NSString *tier, Class cls, id obj, SEL sel) {
+    char sig[48];
+    Method m = obj ? class_getInstanceMethod([obj class], sel) : NULL;
+    QPTypeChars(m ? method_getTypeEncoding(m) : NULL, sig, sizeof(sig));
+    QPLog(@"[action] 低电量 %@ 类=%d 单例=%d 方法=%d 签名=%s",
+          tier, cls != nil ? 1 : 0, obj != nil ? 1 : 0,
+          (obj && [obj respondsToSelector:sel]) ? 1 : 0, sig[0] ? sig : "(nil)");
 }
 
 static BOOL QPLowPowerSet(BOOL on) {
     NSInteger want = on ? 1 : 0;
 
-    // ① _PMLowPowerMode setPowerMode:fromSource:（真机主路径）
+    // ① _PMLowPowerMode setPowerMode:fromSource:（真机主路径，ReachDeck/vcamx 都验证过）
     Class pmc = QPPrivateClass("_PMLowPowerMode",
                    "/System/Library/PrivateFrameworks/LowPowerMode.framework/LowPowerMode");
     id pm = QPSharedInstance(pmc);
     SEL s1 = NSSelectorFromString(@"setPowerMode:fromSource:");
-    if (QPVPMethodSigIs([pm class], s1, "v@:q@", "v@:i@")) {
+    QPLowPowerTierLog(@"档①", pmc, pm, s1);
+    if (QPCan(pm, s1)) {
         ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(pm, s1, want, @"QuickPanel");
     } else {
         // ② _CDBatterySaver setMode:
@@ -259,7 +279,8 @@ static BOOL QPLowPowerSet(BOOL on) {
                       "/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI");
         id bs = QPSharedInstance(bsc);
         SEL s2 = NSSelectorFromString(@"setMode:");
-        if (QPVPMethodSigIs([bs class], s2, "v@:q", "v@:i")) {
+        QPLowPowerTierLog(@"档②", bsc, bs, s2);
+        if (QPCan(bs, s2)) {
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(bs, s2, want);
         } else {
             // ③ PSLowPowerModeSettingsDetail setEnabled:
@@ -269,8 +290,9 @@ static BOOL QPLowPowerSet(BOOL on) {
                           "/System/Library/PrivateFrameworks/Preferences.framework/Preferences");
             id dt = QPSharedInstance(dtc);
             SEL s3 = NSSelectorFromString(@"setEnabled:");
-            if (!QPVPMethodSigIs([dt class], s3, "v@:B", "v@:c")) {
-                QPLog(@"[action] 低电量 写不进去（三级 API 都不在或签名不符）");
+            QPLowPowerTierLog(@"档③", dtc, dt, s3);
+            if (!QPCan(dt, s3)) {
+                QPLog(@"[action] 低电量 写不进去（三级都不响应；见上面三档的三态）");
                 return NO;
             }
             ((void (*)(id, SEL, BOOL))objc_msgSend)(dt, s3, on);

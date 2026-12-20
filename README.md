@@ -1048,12 +1048,16 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 `[action] 方向锁 写不进去（manager=… 方法=…）`；写后 0.6s 回读，日志说事实，
 不说「调用返回」。不存自己的开关，真值就是系统的那把锁。
 
-**`lowpower` 动作（v0.1.52）**：切换**低电量模式**，真值读公开 API
+**`lowpower` 动作（v0.1.53）**：切换**低电量模式**，真值读公开 API
 `NSProcessInfo.isLowPowerModeEnabled`（和系统设置同一值），格子显示它、开时描边。
-写入按用户自己的 ReachDeck 真机验证过的三级兜底：
+写入按用户自己的 ReachDeck / vcamx 真机验证过的三级兜底：
 `_PMLowPowerMode setPowerMode:fromSource:` → `_CDBatterySaver setMode:` →
-`PSLowPowerModeSettingsDetail setEnabled:`，逐级比方法签名，都不满足就不动手、
-振动反馈并留 `[action] 低电量 写不进去（三级 API 都不在或签名不符）`；
+`PSLowPowerModeSettingsDetail setEnabled:`，逐级用 `respondsToSelector` 判定（**不再拿猜的
+签名字符串当硬闸门**）；
+🔴 v0.1.52 正是因为三级签名全不匹配、一个私有消息都没发，日志才报「写不进去」。
+v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参与判定；每档打
+`[action] 低电量 档①/②/③ 类=… 单例=… 方法=… 签名=…` 四要素，万一还失败，贴一次日志就知道
+断在哪一环。三级都不响应就不动手、振动反馈并留 `[action] 低电量 写不进去（三级都不响应…）`；
 写后 0.6s 回读，`[action] 低电量 回读 ⇒ …（想写…）` 说事实。
 
 ### 弹出动画档位（`popStyle`）
