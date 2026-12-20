@@ -1048,6 +1048,14 @@ SBCoverSheetSlidingViewController -_handleIndirectPresentGesture:
 `[action] 方向锁 写不进去（manager=… 方法=…）`；写后 0.6s 回读，日志说事实，
 不说「调用返回」。不存自己的开关，真值就是系统的那把锁。
 
+**`lowpower` 动作（v0.1.52）**：切换**低电量模式**，真值读公开 API
+`NSProcessInfo.isLowPowerModeEnabled`（和系统设置同一值），格子显示它、开时描边。
+写入按用户自己的 ReachDeck 真机验证过的三级兜底：
+`_PMLowPowerMode setPowerMode:fromSource:` → `_CDBatterySaver setMode:` →
+`PSLowPowerModeSettingsDetail setEnabled:`，逐级比方法签名，都不满足就不动手、
+振动反馈并留 `[action] 低电量 写不进去（三级 API 都不在或签名不符）`；
+写后 0.6s 回读，`[action] 低电量 回读 ⇒ …（想写…）` 说事实。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

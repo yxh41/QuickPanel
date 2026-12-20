@@ -25,6 +25,8 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"zerowake"]) return [UIColor colorWithRed:0.85 green:0.45 blue:0.55 alpha:1.0];
     // 0.1.51：方向锁 —— 钢蓝色，与打开 App 的系统蓝 / VPN 薄荷 / Wi-Fi 青都分开。
     if ([action isEqualToString:@"orientlock"]) return [UIColor colorWithRed:0.45 green:0.55 blue:0.75 alpha:1.0];
+    // 0.1.52：低电量模式 —— 琥珀色，与通知名黄 / 快捷指令橙都分开。
+    if ([action isEqualToString:@"lowpower"]) return [UIColor colorWithRed:0.90 green:0.70 blue:0.20 alpha:1.0];
     // 0.1.40：Wi-Fi —— 青色，与定位绿 / VPN 薄荷 / 通知黄都不撞。
     if ([action isEqualToString:@"wifi"])     return [UIColor systemCyanColor];
     // 0.1.39：深浅模式 —— 棕色，不跟定位绿 / 薄荷绿 / 通知黄 / 快捷橙撞色。

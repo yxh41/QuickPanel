@@ -233,6 +233,57 @@ static BOOL QPOrientSet(BOOL lock) {
     return YES;
 }
 
+#pragma mark - 低电量模式（v0.1.52；路径来自用户自己的 ReachDeck 真机验证）
+
+// 真值：NSProcessInfo.isLowPowerModeEnabled（公开 API，和系统设置同一个值）。
+// 写入按 ReachDeck 验证过的三级兜底，逐级比签名，不满足就退下一级；全不满足就不动。
+static BOOL QPLowPowerRead(void) {
+    return [NSProcessInfo processInfo].isLowPowerModeEnabled;
+}
+
+static BOOL QPLowPowerSet(BOOL on) {
+    NSInteger want = on ? 1 : 0;
+
+    // ① _PMLowPowerMode setPowerMode:fromSource:（真机主路径）
+    Class pmc = QPPrivateClass("_PMLowPowerMode",
+                   "/System/Library/PrivateFrameworks/LowPowerMode.framework/LowPowerMode");
+    id pm = QPSharedInstance(pmc);
+    SEL s1 = NSSelectorFromString(@"setPowerMode:fromSource:");
+    if (QPVPMethodSigIs([pm class], s1, "v@:q@", "v@:i@")) {
+        ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(pm, s1, want, @"QuickPanel");
+    } else {
+        // ② _CDBatterySaver setMode:
+        Class bsc = QPPrivateClass("_CDBatterySaver",
+                       "/System/Library/PrivateFrameworks/CoreDuet.framework/CoreDuet");
+        if (!bsc) bsc = QPPrivateClass("_CDBatterySaver",
+                      "/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI");
+        id bs = QPSharedInstance(bsc);
+        SEL s2 = NSSelectorFromString(@"setMode:");
+        if (QPVPMethodSigIs([bs class], s2, "v@:q", "v@:i")) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(bs, s2, want);
+        } else {
+            // ③ PSLowPowerModeSettingsDetail setEnabled:
+            Class dtc = QPPrivateClass("PSLowPowerModeSettingsDetail",
+                          "/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI");
+            if (!dtc) dtc = QPPrivateClass("PSLowPowerModeSettingsDetail",
+                          "/System/Library/PrivateFrameworks/Preferences.framework/Preferences");
+            id dt = QPSharedInstance(dtc);
+            SEL s3 = NSSelectorFromString(@"setEnabled:");
+            if (!QPVPMethodSigIs([dt class], s3, "v@:B", "v@:c")) {
+                QPLog(@"[action] 低电量 写不进去（三级 API 都不在或签名不符）");
+                return NO;
+            }
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(dt, s3, on);
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[action] 低电量 回读 ⇒ %@（想写%@）",
+              QPLowPowerRead() ? @"开" : @"关", on ? @"开" : @"关");
+    });
+    return YES;
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1296,7 +1347,7 @@ BOOL QPActionHasState(NSString *action) {
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
         || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
         || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"]
-        || [action isEqualToString:@"orientlock"];
+        || [action isEqualToString:@"orientlock"] || [action isEqualToString:@"lowpower"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1314,6 +1365,7 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"locksound"]) return QPLockSoundEnabled();
     if ([action isEqualToString:@"zerowake"]) return QPToggleIsOn(@"zerowake");
     if ([action isEqualToString:@"orientlock"]) return QPOrientRead();
+    if ([action isEqualToString:@"lowpower"])   return QPLowPowerRead();
     return NO;
 }
 
@@ -1492,6 +1544,14 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"orientlock"]) {
         BOOL want = !QPOrientRead();
         BOOL ok = QPOrientSet(want);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    // ── v0.1.52：低电量模式（开关型；真值读 NSProcessInfo）──────────────────────
+    if ([action isEqualToString:@"lowpower"]) {
+        BOOL want = !QPLowPowerRead();
+        BOOL ok = QPLowPowerSet(want);
         if (!ok) QPFailFeedback();
         return ok;
     }
