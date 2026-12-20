@@ -83,7 +83,7 @@ static NSArray<NSString *> *QPAnchorSymbols(void) {
 static NSArray<NSString *> *QPActionIDs(void) {
     // 0.1.31：定位开关进动作选择列表。放在手电筒后面 —— 两个都是「按一下切换 + 格子显示开/关」。
     // 0.1.36：发 Darwin 通知（value = 通知名）—— 只认通知名、没有 URL scheme 的插件靠它唤起。
-    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"wifi", @"nowake", @"locksound", @"zerowake", @"orientlock", @"lowpower", @"notify", @"respring" ];
+    return @[ @"app", @"url", @"shortcut", @"menu", @"volume", @"lock", @"flashlight", @"location", @"vpn", @"dark", @"wifi", @"nowake", @"locksound", @"zerowake", @"orientlock", @"lowpower", @"record", @"recordmic", @"notify", @"respring" ];
 }
 
 static NSString *QPActionTitle(NSString *aid) {
@@ -103,6 +103,8 @@ static NSString *QPActionTitle(NSString *aid) {
     if ([aid isEqualToString:@"zerowake"])   return @"零唤醒动画（切换；开时格子描边）";
     if ([aid isEqualToString:@"orientlock"]) return @"方向锁（切换；格子显示系统当前锁定状态）";
     if ([aid isEqualToString:@"lowpower"])   return @"低电量模式（切换；格子显示系统当前开/关）";
+    if ([aid isEqualToString:@"record"])     return @"录屏（点一下开始/停止，不带麦；格子显示系统录制状态）";
+    if ([aid isEqualToString:@"recordmic"])  return @"录屏·带麦（点一下开始/停止；首次可能要麦克风授权）";
     if ([aid isEqualToString:@"notify"])     return @"发 Darwin 通知（值 = 通知名）";
     if ([aid isEqualToString:@"respring"])   return @"重启桌面（会二次确认）";
     return aid.length ? aid : @"(未设置)";
@@ -134,6 +136,9 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"零唤醒动画", @"symbol": @"hare.fill", @"action": @"zerowake", @"value": @"" },
         @{ @"title": @"方向锁",   @"symbol": @"lock.rotation", @"action": @"orientlock", @"value": @"" },
         @{ @"title": @"低电量",   @"symbol": @"battery.25",    @"action": @"lowpower",   @"value": @"" },
+        // 0.1.54：录屏两个变体，值留空 —— 点一下 start/stop，格子读 isRecording 真值。
+        @{ @"title": @"录屏",     @"symbol": @"record.circle",  @"action": @"record",     @"value": @"" },
+        @{ @"title": @"带麦录屏", @"symbol": @"mic.fill",       @"action": @"recordmic",  @"value": @"" },
         // 0.1.36：值留空，跟「自定义 URL」一样 —— 通知名是用户自己的，模板猜不出来。
         @{ @"title": @"通知名",   @"symbol": @"bell.fill",         @"action": @"notify",     @"value": @"" },
         @{ @"title": @"重启桌面", @"symbol": @"arrow.clockwise",   @"action": @"respring",   @"value": @"" },
@@ -441,6 +446,8 @@ static NSArray<NSString *> *QPSymbolsForAction(NSString *action) {
     if ([action isEqualToString:@"zerowake"])   return @[ @"hare.fill", @"bolt.fill" ];
     if ([action isEqualToString:@"orientlock"]) return @[ @"lock.rotation", @"lock.fill" ];
     if ([action isEqualToString:@"lowpower"])   return @[ @"battery.25", @"battery.100" ];
+    if ([action isEqualToString:@"record"])     return @[ @"record.circle", @"circle.fill" ];
+    if ([action isEqualToString:@"recordmic"])  return @[ @"mic.fill", @"record.circle" ];
     if ([action isEqualToString:@"notify"])     return @[ @"bell.fill", @"antenna.radiowaves.left.and.right" ];
     if ([action isEqualToString:@"respring"])   return @[ @"arrow.clockwise", @"power" ];
     return @[ @"questionmark.circle" ];

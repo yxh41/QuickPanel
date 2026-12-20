@@ -1060,6 +1060,19 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 断在哪一环。三级都不响应就不动手、振动反馈并留 `[action] 低电量 写不进去（三级都不响应…）`；
 写后 0.6s 回读，`[action] 低电量 回读 ⇒ …（想写…）` 说事实。
 
+**`record` / `recordmic` 动作（v0.1.54）**：**系统录屏**，点一下开始、再点一下停止
+（momentary 动作，不是持久开关）。路径照搬用户自己的 ReachDeck / vcamx 真机验证实现：
+`RPScreenRecorder.sharedRecorder`（单例是 `sharedRecorder` 不是 `sharedInstance`），
+真值读 `isRecording` —— 格子显示「正在录」、录屏中整格描边（用户要的）。
+两个变体：`record` 不带麦，`recordmic` 带麦（首次可能弹麦克风授权，拒绝则录无声屏）。
+开始先 `setMicrophoneEnabled:` 带读回，再 `startRecordingWithMicrophoneEnabled:windowToRecord:systemRecording:handler:`
+（退 `startSystemRecordingWithMicrophoneEnabled:handler:`）；停止 `stopSystemRecording:`
+（退 `stopRecordingWithHandler:`）。判定全用 `respondsToSelector`，签名只进日志不当闸门
+（沿用 v0.1.53 教训）；block 签名逐字照搬验证过的 `(id)^(NSError *e)`。
+两格共享同一个单例真值 ⇒ 录屏中两格都亮，这是物理事实不是 bug。
+失败（类/单例/选择器缺）不动手 + 振动，日志 `[action] 录屏 写不进去（…）`；
+写后 0.6s 回读 `[action] 录屏 0.6s 回读 ⇒ 录制中/未录`。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

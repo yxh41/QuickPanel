@@ -306,6 +306,86 @@ static BOOL QPLowPowerSet(BOOL on) {
     return YES;
 }
 
+#pragma mark - 录屏（v0.1.54；RPScreenRecorder，ReachDeck/vcamx 真机验证路径）
+
+// 录屏是 momentary 动作（点一下 start、再点一下 stop），但真值是系统 isRecording，
+// 所以格子能显示「正在录」+ 开时描边（用户 0.1.54 要的）。两个按钮 record / recordmic
+// 共享同一个 RPScreenRecorder 单例 ⇒ 录屏中两格都亮，这是物理事实不是 bug。
+// 🔴 单例是 +sharedRecorder（不是 QPSharedInstance 找的 sharedInstance），单独取。
+// 🔴 判定全用 QPCan（respondsToSelector），签名只进日志、不当硬闸门 —— v0.1.53 低电量
+//    用猜的签名当闸门的教训，不再重犯。block 签名逐字照搬验证过的 (id)^(NSError *e)。
+static id QPRecordInstance(void) {
+    Class c = QPPrivateClass("RPScreenRecorder",
+                             "/System/Library/Frameworks/ReplayKit.framework/ReplayKit");
+    SEL s = NSSelectorFromString(@"sharedRecorder");
+    if (!QPCanClass(c, s)) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
+}
+
+static BOOL QPRecordRead(void) {
+    id rec = QPRecordInstance();
+    SEL s = NSSelectorFromString(@"isRecording");
+    if (!QPCan(rec, s)) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(rec, s);
+}
+
+// mic=NO → record（不带麦）；mic=YES → recordmic（带麦，可能有授权弹窗）。
+static BOOL QPRecordToggle(BOOL mic) {
+    id rec = QPRecordInstance();
+    if (!rec) {
+        QPLog(@"[action] 录屏 写不进去（RPScreenRecorder/sharedRecorder 取不到）");
+        return NO;
+    }
+    SEL sIs = NSSelectorFromString(@"isRecording");
+    BOOL recording = QPCan(rec, sIs) ? ((BOOL (*)(id, SEL))objc_msgSend)(rec, sIs) : NO;
+
+    if (recording) {
+        SEL sStop  = NSSelectorFromString(@"stopSystemRecording:");
+        SEL sStop2 = NSSelectorFromString(@"stopRecordingWithHandler:");
+        if (QPCan(rec, sStop)) {
+            ((void (*)(id, SEL, id))objc_msgSend)(rec, sStop, (id)^(NSError *e) { (void)e; });
+            QPLog(@"[action] 录屏 → stopSystemRecording:");
+            return YES;
+        }
+        if (QPCan(rec, sStop2)) {
+            ((void (*)(id, SEL, id))objc_msgSend)(rec, sStop2, (id)^(NSError *e) { (void)e; });
+            QPLog(@"[action] 录屏 → stopRecordingWithHandler:");
+            return YES;
+        }
+        QPLog(@"[action] 录屏 写不进去（正在录但两个 stop 选择器都不响应）");
+        return NO;
+    }
+
+    // 开始：先设麦克风（vcamx 验证路径，带读回），再 start。
+    SEL sSetMic = NSSelectorFromString(@"setMicrophoneEnabled:");
+    SEL sGetMic = NSSelectorFromString(@"isMicrophoneEnabled");
+    if (QPCan(rec, sSetMic)) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(rec, sSetMic, mic);
+        BOOL back = QPCan(rec, sGetMic) ? ((BOOL (*)(id, SEL))objc_msgSend)(rec, sGetMic) : NO;
+        QPLog(@"[action] 录屏 设 microphoneEnabled=%d（读回 %d）", (int)mic, (int)back);
+    } else {
+        QPLog(@"[action] 录屏 ⚠️ 无 setMicrophoneEnabled:（只靠 start 的 mic 参数）");
+    }
+    SEL sFull  = NSSelectorFromString(@"startRecordingWithMicrophoneEnabled:windowToRecord:systemRecording:handler:");
+    SEL sStart = NSSelectorFromString(@"startSystemRecordingWithMicrophoneEnabled:handler:");
+    if (QPCan(rec, sFull)) {
+        ((void (*)(id, SEL, BOOL, id, BOOL, id))objc_msgSend)(rec, sFull, mic, nil, YES,
+                                                            (id)^(NSError *e) { (void)e; });
+        QPLog(@"[action] 录屏 → 档① startRecordingWithMicrophoneEnabled:%d window:nil system:YES", (int)mic);
+    } else if (QPCan(rec, sStart)) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(rec, sStart, mic, (id)^(NSError *e) { (void)e; });
+        QPLog(@"[action] 录屏 → 档② startSystemRecordingWithMicrophoneEnabled:%d", (int)mic);
+    } else {
+        QPLog(@"[action] 录屏 写不进去（两个 start 选择器都不响应）");
+        return NO;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QPLog(@"[action] 录屏 0.6s 回读 ⇒ %@", QPRecordRead() ? @"录制中" : @"未录");
+    });
+    return YES;
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1369,7 +1449,8 @@ BOOL QPActionHasState(NSString *action) {
         || [action isEqualToString:@"dark"] || [action isEqualToString:@"wifi"]
         || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
         || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"]
-        || [action isEqualToString:@"orientlock"] || [action isEqualToString:@"lowpower"];
+        || [action isEqualToString:@"orientlock"] || [action isEqualToString:@"lowpower"]
+        || [action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1388,6 +1469,8 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"zerowake"]) return QPToggleIsOn(@"zerowake");
     if ([action isEqualToString:@"orientlock"]) return QPOrientRead();
     if ([action isEqualToString:@"lowpower"])   return QPLowPowerRead();
+    // 录屏两格共享同一个系统真值：只要系统在录，两格都亮。
+    if ([action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"]) return QPRecordRead();
     return NO;
 }
 
@@ -1574,6 +1657,14 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"lowpower"]) {
         BOOL want = !QPLowPowerRead();
         BOOL ok = QPLowPowerSet(want);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    // ── v0.1.54：录屏（momentary；RPScreenRecorder，点一下 start/stop）──────────
+    // record = 不带麦，recordmic = 带麦。两格共享 isRecording 真值。
+    if ([action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"]) {
+        BOOL ok = QPRecordToggle([action isEqualToString:@"recordmic"]);
         if (!ok) QPFailFeedback();
         return ok;
     }

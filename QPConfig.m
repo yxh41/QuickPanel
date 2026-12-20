@@ -27,6 +27,9 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"orientlock"]) return [UIColor colorWithRed:0.45 green:0.55 blue:0.75 alpha:1.0];
     // 0.1.52：低电量模式 —— 琥珀色，与通知名黄 / 快捷指令橙都分开。
     if ([action isEqualToString:@"lowpower"]) return [UIColor colorWithRed:0.90 green:0.70 blue:0.20 alpha:1.0];
+    // 0.1.54：录屏 —— 经典录制红；带麦用深玫红区分（都不撞重启红/零唤醒玫瑰）。
+    if ([action isEqualToString:@"record"])    return [UIColor colorWithRed:0.85 green:0.20 blue:0.22 alpha:1.0];
+    if ([action isEqualToString:@"recordmic"]) return [UIColor colorWithRed:0.72 green:0.15 blue:0.32 alpha:1.0];
     // 0.1.40：Wi-Fi —— 青色，与定位绿 / VPN 薄荷 / 通知黄都不撞。
     if ([action isEqualToString:@"wifi"])     return [UIColor systemCyanColor];
     // 0.1.39：深浅模式 —— 棕色，不跟定位绿 / 薄荷绿 / 通知黄 / 快捷橙撞色。
