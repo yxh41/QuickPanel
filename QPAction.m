@@ -113,6 +113,9 @@ static id QPSharedInstance(Class c) {
     return ((id (*)(id, SEL))objc_msgSend)((id)c, s);
 }
 
+// 前向声明：定义在下面（VPN 段之后），方向锁在这之前就要用（C99 不许隐式声明）。
+static BOOL QPVPMethodSigIs(Class c, SEL sel, const char *wantA, const char *wantB);
+
 #pragma mark - 系统开关型动作的持久化开关（v0.1.43；hook 与按钮共用同一真值）
 
 // 🔴 不依赖 sst 是否安装：QuickPanel 自己存开关、自己在 SpringBoard 侧 hook。
