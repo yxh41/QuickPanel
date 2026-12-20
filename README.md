@@ -1121,6 +1121,18 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 现在键盘统一挪到 `viewDidAppear` + 转场 `completion` 里升（手势返回取消就不升），
 进页只动一次；这一页仍是一进来就能打字，不需要先点一下输入框。
 
+### 选/存图标后不再刷两遍（v0.1.56）
+
+原来是「保存返回那一下刷两遍」：自定义符号保存时，输入页还没退回来，代码就在被盖着的
+「选图标」页上 `reloadData` 一遍，紧接着又通过 `onPick` 让同样被盖着的按钮编辑页
+`commitAndRefresh` 再 `reloadData` 一遍 —— 两次都发生在用户看不见的时候，纯属白干。
+现在按「添加按钮」那套正确范式来：
+- 「选图标」页的保存回调只置位 `pendingReload`，等 pop 回来 `viewWillAppear` 里重建行表 +
+  `reloadData` 一次（新值照样以「（自定义）」追加在末尾并打勾）；
+- 按钮编辑页的图标 `onPick` 改为只写盘（`commitOnly`，失败照样弹窗），不 `reloadData`；
+  它自己的 `viewWillAppear` 本来就会 `reloadData` 一次，返回即最新。
+普通点选符号那条路仍由「选图标」页自己刷一次（正在退场，看得见），父页同样交给 `viewWillAppear`。
+
 ### 蓝牙为什么只能自己画
 
 蓝牙那个符文（卢恩字母 Bjarkan ᛒ）是 **Bluetooth SIG 的注册商标**。SF Symbols 任何版本里都没有

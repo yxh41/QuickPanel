@@ -947,6 +947,10 @@ static BOOL QPIconSameName(NSString *a, NSString *b) {
 @interface QPIconViewController : UITableViewController
 @property (nonatomic, copy) void (^onPick)(NSString *symbol);
 @property (nonatomic, copy) NSString *current;
+/// v0.1.56：下次出现时要不要重建行表并刷一次。
+///    自定义符号保存时这一页正被输入页盖着，当场 reloadData 用户看不到（旧写法白刷一遍），
+///    所以只置位，等 pop 回来 `viewWillAppear` 里做；本页出现前清回 NO。
+@property (nonatomic) BOOL pendingReload;
 - (instancetype)initWithSelected:(NSString *)symbol;
 // 三个新入口在这里声明：同文件里 `[self xxx]` 调用虽然也编得过（同 @implementation 会做第二遍查找），
 // 但显式声明能挡住一类很贵的错——把方法名拼错时静默变成「发给一个不存在的 selector」。
@@ -997,6 +1001,13 @@ static const NSInteger QPIconRowFirst  = 2;
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     QPEnsureVisible(self);
+    // v0.1.56：从自定义符号页返回时才重建行表并刷一次（新值若在候选表外，会以「（自定义）」
+    //    追加在末尾并打勾 —— 用户返回第一眼就看见），不在被盖着的时候白刷。
+    if (self.pendingReload) {
+        self.pendingReload = NO;
+        [self rebuildRows];
+        [self.tableView reloadData];
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -1135,8 +1146,10 @@ static const NSInteger QPIconRowFirst  = 2;
         s.current = symbol;
         // 存完就地重建行表：新值若在候选表外，会以「（自定义）」追加在末尾并打上勾，
         // 用户返回这一页时第一眼就能确认它进去了（界面不撒谎）。
-        [s rebuildRows];
-        [s.tableView reloadData];
+        // 🔴 v0.1.56：但**不在这里**重建+reloadData —— 这回调发生时本页还被输入页盖着，
+        //    刷了用户也看不见（与父编辑页的 reloadData 凑成「保存返回那一下刷两遍」）。
+        //    只置位，等 pop 回来 `viewWillAppear` 做一次（pendingReload）。
+        s.pendingReload = YES;
         if (s.onPick) s.onPick(s.current);
     };
     [self.navigationController pushViewController:vc animated:YES];
@@ -1609,15 +1622,21 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
 }
 
 - (void)commitAndRefresh {
-    if (![[QPStore shared] commit]) {
-        // 写盘失败要当场说，不能静默 —— 否则用户以为存上了，重启后全没了。
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"保存失败"
-                                                                   message:@"config.plist 写不进去，详见 qp.log"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:a animated:YES completion:nil];
-    }
+    [self commitOnly];
     [self.tableView reloadData];
+}
+
+/// 只写盘（失败弹窗），不 reloadData —— v0.1.56：子页（图标页/自定义符号页）还没退回来时
+/// 本页被盖着，刷了也看不见；返回本页时 `viewWillAppear` 本来就会统一 reloadData 一次，
+/// 所以从子页回来的保存只写盘，别凑成「刷两遍」。
+- (void)commitOnly {
+    if ([[QPStore shared] commit]) return;
+    // 写盘失败要当场说，不能静默 —— 否则用户以为存上了，重启后全没了。
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"保存失败"
+                                                               message:@"config.plist 写不进去，详见 qp.log"
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1774,7 +1793,10 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
                 QPButtonEditorViewController *s = ws;
                 if (!s) return;
                 s.button[@"symbol"] = symbol;
-                [s commitAndRefresh];
+                // 🔴 v0.1.56：不在这里 reloadData（本页此刻被图标页盖着，刷了看不见 ——
+                //    旧写法 `commitAndRefresh` 与图标页自己的刷新凑成「保存返回刷两遍」）。
+                //    只写盘；图标页 pop 回本页时 `viewWillAppear` 统一 reloadData 一次。
+                [s commitOnly];
             };
             [self.navigationController pushViewController:vc animated:YES];
         } else if (ip.row == 2) {   // 动作类型
