@@ -389,8 +389,9 @@ static NSString *QPBuiltinKeyName(NSString *name) {
     return key.length ? key : nil;
 }
 
-/// 蓝牙符文 = 卢恩字母 Bjarkan（ᛒ）。Bluetooth SIG 注册的图形就是它 ⇒ SF Symbols 不提供。
-/// 画法：一条竖中线 + 右侧上下两个三角，两个三角都收在竖线中点（整体像个 B）。
+/// 蓝牙标志 = 卢恩字母 ᚼ（Hagall，左半）叠加 ᛒ（Bjarkan，右半）。Bluetooth SIG 注册的图形就是它 ⇒ SF Symbols 不提供。
+/// 画法：竖中线 + 右侧上下两个三角（ᛒ）+ 从中心交叉点向左上/左下各一条斜线（ᚼ 的左半）。
+/// 🔴 v0.1.58 只画了右半边（像半个蓝牙）；0.1.59 照用户给的官方图补上左侧两条斜线，才是完整标志。
 ///
 /// 🔴 几何只在这里写一次，全部按 `s` 归一化（0..1 乘 s），线宽也跟着 s 走 ——
 ///    这样 15pt（设置页徽章）和 20pt（图标页）用的是同一份形状，不会一大一小两套。
@@ -402,13 +403,18 @@ static void QPDrawBluetoothRune(CGContextRef cg, CGFloat s) {
     CGContextMoveToPoint(cg, s * 0.50, s * 0.06);      // 竖中线
     CGContextAddLineToPoint(cg, s * 0.50, s * 0.94);
 
-    CGContextMoveToPoint(cg, s * 0.50, s * 0.06);      // 上半三角
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.06);      // 上半三角（ᛒ 右半）
     CGContextAddLineToPoint(cg, s * 0.80, s * 0.30);
     CGContextAddLineToPoint(cg, s * 0.50, s * 0.50);
 
-    CGContextMoveToPoint(cg, s * 0.50, s * 0.94);      // 下半三角
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.94);      // 下半三角（ᛒ 右半）
     CGContextAddLineToPoint(cg, s * 0.80, s * 0.70);
     CGContextAddLineToPoint(cg, s * 0.50, s * 0.50);
+
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.50);      // 左上半斜线（ᚼ 左半，v0.1.59 补）
+    CGContextAddLineToPoint(cg, s * 0.18, s * 0.33);
+    CGContextMoveToPoint(cg, s * 0.50, s * 0.50);      // 左下半斜线（ᚼ 左半，v0.1.59 补）
+    CGContextAddLineToPoint(cg, s * 0.18, s * 0.67);
 
     CGContextStrokePath(cg);
 }
