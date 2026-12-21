@@ -576,6 +576,91 @@ static BOOL QPRestartApp(void) {
     return YES;
 }
 
+#pragma mark - 蓝牙开关（v0.1.58；BluetoothManager.sharedInstance，越狱界多来源一致路径）
+
+// 🔴 走 v0.1.53 低电量同款 fail-safe：QPCan（respondsToSelector）做硬闸门，签名只进日志。
+//    不拿猜的签名当「调不调」的闸门（0.1.52 就是这么一个消息都没发出去的）。
+//    路径来源：iOS 越狱文章多来源一致 —— BluetoothManager.sharedInstance →
+//    setEnabled:/setPowered: 写，powered && enabled 读（两个都真才算开）。
+//    sst 的 DisconnectWiFiBT 只调 setPowered:NO 那是断连用的，不是我们要的开关。
+static id QPBTInstance(void) {
+    static id s_bt = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class c = QPPrivateClass("BluetoothManager",
+                   "/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager");
+        if (!c) { QPLog(@"[action] 蓝牙 类 BluetoothManager 取不到，不动手"); return; }
+        // 档① sharedInstance（主路径）→ 档② sharedManager（老版本）→ 档③ alloc/init 兜底。
+        SEL s1 = NSSelectorFromString(@"sharedInstance");
+        if (QPCanClass(c, s1)) {
+            s_bt = ((id (*)(id, SEL))objc_msgSend)((id)c, s1);
+            QPLog(@"[action] 蓝牙 单例档① sharedInstance ⇒ %@", s_bt ? @"有" : @"nil");
+            return;
+        }
+        SEL s2 = NSSelectorFromString(@"sharedManager");
+        if (QPCanClass(c, s2)) {
+            s_bt = ((id (*)(id, SEL))objc_msgSend)((id)c, s2);
+            QPLog(@"[action] 蓝牙 单例档② sharedManager ⇒ %@", s_bt ? @"有" : @"nil");
+            return;
+        }
+        id o = ((id (*)(id, SEL))objc_msgSend)((id)c, NSSelectorFromString(@"alloc"));
+        SEL sInit = NSSelectorFromString(@"init");
+        if (QPCan(o, sInit)) {
+            s_bt = ((id (*)(id, SEL))objc_msgSend)(o, sInit);
+            QPLog(@"[action] 蓝牙 单例档③ alloc/init 兜底 ⇒ %@（非真单例，写入可能无效）",
+                  s_bt ? @"有" : @"nil");
+        }
+    });
+    return s_bt;
+}
+
+// 打一档的真机签名（只记录，不参与判定）。
+static void QPBTTierLog(NSString *tier, id obj, SEL sel) {
+    char sig[48];
+    Method m = obj ? class_getInstanceMethod([obj class], sel) : NULL;
+    QPTypeChars(m ? method_getTypeEncoding(m) : NULL, sig, sizeof(sig));
+    QPLog(@"[action] 蓝牙 %@ 单例=%d 方法=%d 签名=%s",
+          tier, obj != nil ? 1 : 0, (obj && [obj respondsToSelector:sel]) ? 1 : 0,
+          sig[0] ? sig : "(nil)");
+}
+
+// 1 开 / 0 关 / -1 读不到（三态，别把「读不到」当成关）。真值=powered && enabled。
+static int QPBTRead(void) {
+    id bt = QPBTInstance();
+    SEL sP = NSSelectorFromString(@"powered");
+    SEL sE = NSSelectorFromString(@"enabled");
+    QPBTTierLog(@"读 powered", bt, sP);
+    QPBTTierLog(@"读 enabled", bt, sE);
+    if (!QPCan(bt, sP) || !QPCan(bt, sE)) return -1;
+    BOOL powered = ((BOOL (*)(id, SEL))objc_msgSend)(bt, sP);
+    BOOL enabled = ((BOOL (*)(id, SEL))objc_msgSend)(bt, sE);
+    return (powered && enabled) ? 1 : 0;
+}
+
+static BOOL QPBTSet(BOOL on) {
+    id bt = QPBTInstance();
+    SEL sE = NSSelectorFromString(@"setEnabled:");
+    SEL sP = NSSelectorFromString(@"setPowered:");
+    QPBTTierLog(@"写 setEnabled:", bt, sE);
+    QPBTTierLog(@"写 setPowered:", bt, sP);
+    if (!QPCan(bt, sE) && !QPCan(bt, sP)) {
+        QPLog(@"[action] 蓝牙 写不进去（setEnabled:/setPowered: 都不响应；见上面两档三态）");
+        return NO;
+    }
+    // 两个都写：越狱文章明确 setEnabled: + setPowered: 才是真正开关（控制中心那种断连不算关）。
+    if (QPCan(bt, sE)) ((void (*)(id, SEL, BOOL))objc_msgSend)(bt, sE, on);
+    if (QPCan(bt, sP)) ((void (*)(id, SEL, BOOL))objc_msgSend)(bt, sP, on);
+    QPLog(@"[action] 蓝牙 ⇒ 写%@（setEnabled:%d + setPowered:%d）",
+          on ? @"开" : @"关", QPCan(bt, sE) ? 1 : 0, QPCan(bt, sP) ? 1 : 0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        int real = QPBTRead();
+        QPLog(@"[action] 蓝牙 0.6s 回读 ⇒ %@（想写 %@）",
+              real < 0 ? @"读不到" : (real ? @"开" : @"关"), on ? @"开" : @"关");
+    });
+    return YES;
+}
+
 #pragma mark - 失败反馈
 
 // 用户明确要求「不要加探针日志」，所以「动作没成功」这件事要让他**直接感觉到**，
@@ -1640,7 +1725,8 @@ BOOL QPActionHasState(NSString *action) {
         || [action isEqualToString:@"vpn"] || [action isEqualToString:@"nowake"]
         || [action isEqualToString:@"locksound"] || [action isEqualToString:@"zerowake"]
         || [action isEqualToString:@"orientlock"] || [action isEqualToString:@"lowpower"]
-        || [action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"];
+        || [action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"]
+        || [action isEqualToString:@"bluetooth"];
 }
 
 BOOL QPActionStateOn(NSString *action) {
@@ -1661,6 +1747,7 @@ BOOL QPActionStateOn(NSString *action) {
     if ([action isEqualToString:@"lowpower"])   return QPLowPowerRead();
     // 录屏两格共享同一个系统真值：只要系统在录，两格都亮。
     if ([action isEqualToString:@"record"] || [action isEqualToString:@"recordmic"]) return QPRecordRead();
+    if ([action isEqualToString:@"bluetooth"]) return QPBTRead() > 0;
     return NO;
 }
 
@@ -1914,6 +2001,19 @@ BOOL QPActionStateOn(NSString *action) {
             return NO;
         }
         BOOL ok = QPWifiSet(cur == 0);
+        if (!ok) QPFailFeedback();
+        return ok;
+    }
+
+    if ([action isEqualToString:@"bluetooth"]) {
+        // 读不到就不猜方向：写反了等于把用户正在用的蓝牙关掉。
+        int cur = QPBTRead();
+        if (cur < 0) {
+            QPLog(@"[action] 蓝牙 失败：读不到当前状态，不盲写");
+            QPFailFeedback();
+            return NO;
+        }
+        BOOL ok = QPBTSet(cur == 0);
         if (!ok) QPFailFeedback();
         return ok;
     }

@@ -1090,6 +1090,17 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 - 无前台 App（桌面 / 取不到 bid）⇒ 不执行 + 振动，日志 `[action] 重开 ⚠️ 当前没有前台 App…`。
 - 日志前缀统一 `[action] 重开`（`①` Home、`②` 杀、`③` 重开），贴一次就知道断在哪一环。
 
+**`bluetooth` 动作（v0.1.58）**：**蓝牙开关**（状态型，格子显示开/关、开时描边）。
+路径取越狱界多来源一致的 `BluetoothManager.sharedInstance`（framework
+`/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager`）：
+- 真值 `powered && enabled` 两个都真才算开（三态：读不到=−1，UI 不当成关）；
+- 写 `setEnabled:` + `setPowered:` **两个都发**（控制中心的「断连」不算关）；
+- 单例三档：`sharedInstance` → `sharedManager` → `alloc/init` 兜底，dispatch_once 缓存，读写同一实例。
+- 🔴 照 v0.1.53 低电量范式：`QPCan`（respondsToSelector）做硬闸门，**签名只进日志不参与判定**
+  （0.1.52 拿猜的签名当闸门、一个消息都没发出去的坑不再踩）；读不到当前状态就不盲写。
+- 日志前缀 `[action] 蓝牙`（每档打「单例/方法/签名」三态 + 0.6s 回读），贴一次就知道断在哪一环。
+- ⚠️ sst 的 `DisconnectWiFiBT` 只调 `setPowered:NO`，那是断连用的，不是这里的开关。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

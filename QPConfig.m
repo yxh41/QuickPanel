@@ -32,6 +32,8 @@ UIColor *QPTintForAction(NSString *action) {
     if ([action isEqualToString:@"recordmic"]) return [UIColor colorWithRed:0.72 green:0.15 blue:0.32 alpha:1.0];
     // 0.1.55：重开当前应用 —— 青柠绿，与定位绿 / 薄荷 VPN / Wi-Fi 青 / 方向锁钢蓝都分开。
     if ([action isEqualToString:@"restartapp"]) return [UIColor colorWithRed:0.42 green:0.72 blue:0.35 alpha:1.0];
+    // 0.1.58：蓝牙 —— 天蓝，与 Wi-Fi 青 / 薄荷 VPN / 青柠绿重启 / 定位绿都分开。
+    if ([action isEqualToString:@"bluetooth"]) return [UIColor colorWithRed:0.30 green:0.55 blue:0.90 alpha:1.0];
     // 0.1.40：Wi-Fi —— 青色，与定位绿 / VPN 薄荷 / 通知黄都不撞。
     if ([action isEqualToString:@"wifi"])     return [UIColor systemCyanColor];
     // 0.1.39：深浅模式 —— 棕色，不跟定位绿 / 薄荷绿 / 通知黄 / 快捷橙撞色。
