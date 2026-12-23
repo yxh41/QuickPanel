@@ -1124,6 +1124,11 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 `QPStore.m` 的定义与 `-commit` 里的 `postNotificationName:` 一起删）。`QPStore -commit` 已经
 直接 `[[QPConfig shared] reload]`，面板下次读配置即是新值；保存与刷新行为完全不变。
 
+**v0.1.64**：长按弹出设置时是「面板 0.40s 淡出 + 系统 coverVertical 上滑」，关闭却瞬间消失；
+现补上对称退场：`handleDone:` 改 `dismissViewControllerAnimated:YES` 向下滑落，新增
+`QPSettingsViewController.onWillDismiss` 在转场起步时让面板 0.36s 同步淡入（不留空桌面），
+窗口收回卡片大小仍等 `onFinish`（转场结束后），避免中途改尺寸造成全屏 modal 残留。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

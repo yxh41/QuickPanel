@@ -2010,9 +2010,14 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     [super viewWillDisappear:animated];
     // 🔴 v0.0.72 残影根治的关键一步：本页就是用户看到的那个「磨砂后面的残留」。
     //    push 进子页时把自己淡掉，子页磨砂就没有东西可糊。
-    // 🔴 但「关掉整个设置页」不是被别的页盖住：那是整个 nav 在消失，`handleDone:` 走的还是
-    //    `animated:NO`。这条路上淡卡片毫无意义，还可能闪一下 —— 直接跳过。
-    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) return;
+    // 🔴 v0.1.64：整个设置页关闭时不再直接 return —— 关闭转场刚起步就通知面板
+    //    同步淡入，让 modal 滑落与面板回显衔接成一次完整动画，中间不留空桌面。
+    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
+        void (^will)(void) = self.onWillDismiss;
+        self.onWillDismiss = nil;
+        if (will) will();
+        return;
+    }
     QPFadeOutOnLeave(self);
 }
 
@@ -2032,11 +2037,11 @@ typedef NS_ENUM(NSInteger, QPSettingsSection) {
     //    两条都走一遍，孤儿输入框（已经被 reload 移除的那些）也能兜住。
     [self.view endEditing:YES];
     QPDismissKeyboard();
-    // 🔴 用 `animated:NO`：我们的面板窗口是自定义的，关闭过程中它还会被
-    //    `modalGone` 改成卡片大小 —— 过渡动画走到一半被改尺寸，modal 的 view 可能
-    //    停在窗口上不消失（那种残留是全屏的，会把面板的点击全吃掉）。
-    //    设置页是自己的一张全屏列表，瞬间收起在真机上不刺眼；留一个卡住的模态才是灾难。
-    [self dismissViewControllerAnimated:NO completion:nil];
+    // 🔴 v0.1.64：改为系统 coverVertical 向下滑落，与弹出时的上滑对称。
+    //    窗口尺寸必须等 `onFinish`（viewDidDisappear = 转场结束后）才由 `modalGone` 收回卡片：
+    //    过渡动画中途改窗口大小会让 modal 的 view 停在窗口上不消失（全屏残留吃点击）。
+    //    面板淡入由 `onWillDismiss` 在转场起步时同步启动，不留空桌面。
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 7; }

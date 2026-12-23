@@ -1399,6 +1399,11 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
     nav.view.backgroundColor = [UIColor clearColor];
 
     __weak typeof(self) weakSelf = self;
+    // v0.1.64：关闭转场起步时让面板同步淡入，与设置页向下滑落并行。
+    vc.onWillDismiss = ^{
+        QPPanelController *s = weakSelf;
+        if (s) [s setPanelFadedForModal:NO];
+    };
     vc.onFinish = ^{
         QPPanelController *s = weakSelf;
         if (!s) return;
@@ -1427,17 +1432,14 @@ static CGFloat QPCardDragVelocity(QPAnchor anchor, CGPoint v) {
 /// 🔴 弹的时候用动画，时长取 0.40s：系统 modal 的 coverVertical 约 0.5s，
 ///    比它略快一点才能保证「设置页盖满时面板已经不在」——慢了会在磨砂后面留残影，
 ///    快了（试过 0.28s）会先露出一截空桌面再被设置页盖上。
-/// 🔴 关的时候**不走动画**：`handleDone:` 走的是 `dismissViewControllerAnimated:NO`，
-///    设置页是瞬间没的，这时若还慢慢淡入，用户会先看到一次空白再看到面板。
+/// 🔴 v0.1.64：关的时候也走动画 —— `onWillDismiss` 在系统 dismiss 起步时触发，
+///    0.36s 淡入与 coverVertical 滑落同步，和弹出时的 0.40s 淡出对称；
+///    `onFinish` 里再调一次是兜底（BeginFromCurrentState，不会重播）。
 - (void)setPanelFadedForModal:(BOOL)faded {
-    if (!faded) {
-        self.view.alpha = 1.0;
-        return;
-    }
-    [UIView animateWithDuration:0.40
+    [UIView animateWithDuration:faded ? 0.40 : 0.36
                           delay:0
                         options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ self.view.alpha = 0.0; }
+                     animations:^{ self.view.alpha = faded ? 0.0 : 1.0; }
                      completion:nil];
 }
 
@@ -2005,6 +2007,8 @@ static UIWindow *gQPPanelWindow = nil;
         if ([modal isKindOfClass:[UINavigationController class]]) {
             UIViewController *root = ((UINavigationController *)modal).viewControllers.firstObject;
             if ([root isKindOfClass:[QPSettingsViewController class]]) {
+                // onWillDismiss 也要摘掉：hide 是收面板，不能顺手把面板淡回来
+                ((QPSettingsViewController *)root).onWillDismiss = nil;
                 ((QPSettingsViewController *)root).onFinish = nil;
             }
         }
