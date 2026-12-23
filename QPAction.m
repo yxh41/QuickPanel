@@ -82,14 +82,19 @@ static BOOL QPStreq(const char *a, const char *b) {
 }
 
 // dlopen 小缓存。只在 SpringBoard 主线程调用 => 不需要锁。
+// 🔴 v0.1.60：实际用到的私有 framework 路径有 15+ 条（LowPowerMode / CoreDuet /
+//    PreferencesUI / ReplayKit / IOKit / BKS / BluetoothManager / NetworkExtension /
+//    AVFoundation …），8 槽不够；满槽后每来一条新路径都要重新 dlopen。
+//    🔴 而且失败(NULL)绝不入槽：否则一次瞬时 dlopen 失败会把这条路径永久钉死，
+//       后续再也拿不到它（QPPrivateClass 的兜底全废）。
 static void *QPPrivateDl(const char *path) {
-    static const char *s_path[8];
-    static void *s_handle[8];
+    static const char *s_path[24];
+    static void *s_handle[24];
     static int s_count = 0;
     if (!path) return NULL;
     for (int i = 0; i < s_count; i++) if (QPStreq(s_path[i], path)) return s_handle[i];
     void *h = dlopen(path, RTLD_NOW);
-    if (s_count < 8) { s_path[s_count] = path; s_handle[s_count] = h; s_count++; }
+    if (h && s_count < 24) { s_path[s_count] = path; s_handle[s_count] = h; s_count++; }
     return h;
 }
 
