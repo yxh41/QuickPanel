@@ -2,8 +2,6 @@
 #import "QPConfig.h"
 #import <sys/stat.h>
 
-NSNotificationName const QPConfigDidChangeNotification = @"com.yxh41.quickpanel.configDidChange";
-
 #pragma mark - 深可变化
 
 /// plist 读出来的嵌套对象全是不可变的。设置页要改 items/dict，
@@ -108,10 +106,9 @@ static id QPMutableDeepCopy(id o) {
           (long long)bytes, (unsigned long)self.doc.count,
           (unsigned long)self.buttons.count);
 
-    // 写盘 → 让运行期那份只读配置重载 → 通知界面刷新。
-    // 顺序不能反：先发通知的话，监听方读到的还是旧值。
+    // 写盘 → 让运行期那份只读配置重载（面板下次读即新值）。
+    // 🔴 v0.1.63：原来还 post 一条全项目无 observer 的死通知，连声明带发送一起收掉。
     [[QPConfig shared] reload];
-    [[NSNotificationCenter defaultCenter] postNotificationName:QPConfigDidChangeNotification object:nil];
     return YES;
 }
 

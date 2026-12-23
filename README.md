@@ -1120,6 +1120,10 @@ v0.1.53 改回真机验证过的路径，签名只打进日志留真值、不参
 `QPCustomTints()` 静态字典一次建好。格子复用 `configureWithButton:` 每次都会调 `QPTintForAction`，
 缓存后取色零分配；颜色值、深浅模式表现完全不变。
 
+**v0.1.63**：收掉 `QPStore` 里全项目无 observer 的死通知（连 `QPStore.h` 的 `extern` 声明、
+`QPStore.m` 的定义与 `-commit` 里的 `postNotificationName:` 一起删）。`QPStore -commit` 已经
+直接 `[[QPConfig shared] reload]`，面板下次读配置即是新值；保存与刷新行为完全不变。
+
 ### 弹出动画档位（`popStyle`）
 
 「q 弹」不是靠加长时长，是靠**阻尼比 < 1 的过冲**。同理叠加了「起点缩小 + 下移」：

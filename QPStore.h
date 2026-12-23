@@ -2,9 +2,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 配置变更通知。设置页写盘后发一次，任何关心「配置变了」的地方都可以听。
-extern NSNotificationName const QPConfigDidChangeNotification;
-
 /// 配置的**可写**视图（设置页用）。
 ///
 /// 与 `QPConfig` 的分工：
@@ -29,7 +26,7 @@ extern NSNotificationName const QPConfigDidChangeNotification;
 /// 丢掉内存拷贝，重新从磁盘读（进设置页时调一次，防止磁盘被外部改过）。
 - (void)reload;
 
-/// 原子写盘 + `chmod 0644` + 让 `QPConfig` 重载 + 发通知。
+/// 原子写盘 + `chmod 0644` + 让 `QPConfig` 重载（面板下次读即新值）。
 /// 返回 NO 表示写失败（调用方要如实提示，不要假装保存成功）。
 - (BOOL)commit;
 
