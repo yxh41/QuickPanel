@@ -1,12 +1,31 @@
 #import "QPConfig.h"
 #import <UIKit/UIKit.h>
-#import <UIKit/UIKit.h>
 #import <pthread.h>
 #import <stdio.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
 #pragma mark - 动作语义色（面板 / 设置页共用）
+
+/// 8 个自定义动作色是固定 RGB（不随深浅 trait 变），静态缓存一次。
+/// 格子复用 configureWithButton: 每次都会调 QPTintForAction，缓存后取色零分配（v0.1.62）。
+static NSDictionary<NSString *, UIColor *> *QPCustomTints(void) {
+    static NSDictionary<NSString *, UIColor *> *s_tints;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s_tints = @{
+            @"locksound":  [UIColor colorWithRed:0.55 green:0.49 blue:0.76 alpha:1.0],
+            @"zerowake":   [UIColor colorWithRed:0.85 green:0.45 blue:0.55 alpha:1.0],
+            @"orientlock": [UIColor colorWithRed:0.45 green:0.55 blue:0.75 alpha:1.0],
+            @"lowpower":   [UIColor colorWithRed:0.90 green:0.70 blue:0.20 alpha:1.0],
+            @"record":     [UIColor colorWithRed:0.85 green:0.20 blue:0.22 alpha:1.0],
+            @"recordmic":  [UIColor colorWithRed:0.72 green:0.15 blue:0.32 alpha:1.0],
+            @"restartapp": [UIColor colorWithRed:0.42 green:0.72 blue:0.35 alpha:1.0],
+            @"bluetooth":  [UIColor colorWithRed:0.30 green:0.55 blue:0.90 alpha:1.0],
+        };
+    });
+    return s_tints;
+}
 
 /// 按钮按**动作**染色：同一个动作在面板上是什么感觉，列表里就是什么颜色。
 /// 🔴 这是唯一真源。以前它 static 在 QPSettings.m 里，面板想跟只能再抄一遍 ⇒ 迟早漂移。
@@ -20,20 +39,20 @@ UIColor *QPTintForAction(NSString *action) {
     // 0.1.43：通知不亮屏 —— 橙色，与通知名（黄）/ 快捷指令（橙偏亮）区分开。
     if ([action isEqualToString:@"nowake"])  return [UIColor systemOrangeColor];
     // 0.1.44：锁屏/解锁提示音静音 —— 薰衣草紫；系统 12 个语义色都被前面的动作用完了。
-    if ([action isEqualToString:@"locksound"]) return [UIColor colorWithRed:0.55 green:0.49 blue:0.76 alpha:1.0];
+    if ([action isEqualToString:@"locksound"]) return QPCustomTints()[@"locksound"];
     // 0.1.50：零唤醒动画 —— 玫瑰色，与手电筒粉 / 重启红 / 通知名黄都不撞。
-    if ([action isEqualToString:@"zerowake"]) return [UIColor colorWithRed:0.85 green:0.45 blue:0.55 alpha:1.0];
+    if ([action isEqualToString:@"zerowake"]) return QPCustomTints()[@"zerowake"];
     // 0.1.51：方向锁 —— 钢蓝色，与打开 App 的系统蓝 / VPN 薄荷 / Wi-Fi 青都分开。
-    if ([action isEqualToString:@"orientlock"]) return [UIColor colorWithRed:0.45 green:0.55 blue:0.75 alpha:1.0];
+    if ([action isEqualToString:@"orientlock"]) return QPCustomTints()[@"orientlock"];
     // 0.1.52：低电量模式 —— 琥珀色，与通知名黄 / 快捷指令橙都分开。
-    if ([action isEqualToString:@"lowpower"]) return [UIColor colorWithRed:0.90 green:0.70 blue:0.20 alpha:1.0];
+    if ([action isEqualToString:@"lowpower"]) return QPCustomTints()[@"lowpower"];
     // 0.1.54：录屏 —— 经典录制红；带麦用深玫红区分（都不撞重启红/零唤醒玫瑰）。
-    if ([action isEqualToString:@"record"])    return [UIColor colorWithRed:0.85 green:0.20 blue:0.22 alpha:1.0];
-    if ([action isEqualToString:@"recordmic"]) return [UIColor colorWithRed:0.72 green:0.15 blue:0.32 alpha:1.0];
+    if ([action isEqualToString:@"record"])    return QPCustomTints()[@"record"];
+    if ([action isEqualToString:@"recordmic"]) return QPCustomTints()[@"recordmic"];
     // 0.1.55：重开当前应用 —— 青柠绿，与定位绿 / 薄荷 VPN / Wi-Fi 青 / 方向锁钢蓝都分开。
-    if ([action isEqualToString:@"restartapp"]) return [UIColor colorWithRed:0.42 green:0.72 blue:0.35 alpha:1.0];
+    if ([action isEqualToString:@"restartapp"]) return QPCustomTints()[@"restartapp"];
     // 0.1.58：蓝牙 —— 天蓝，与 Wi-Fi 青 / 薄荷 VPN / 青柠绿重启 / 定位绿都分开。
-    if ([action isEqualToString:@"bluetooth"]) return [UIColor colorWithRed:0.30 green:0.55 blue:0.90 alpha:1.0];
+    if ([action isEqualToString:@"bluetooth"]) return QPCustomTints()[@"bluetooth"];
     // 0.1.40：Wi-Fi —— 青色，与定位绿 / VPN 薄荷 / 通知黄都不撞。
     if ([action isEqualToString:@"wifi"])     return [UIColor systemCyanColor];
     // 0.1.39：深浅模式 —— 棕色，不跟定位绿 / 薄荷绿 / 通知黄 / 快捷橙撞色。
