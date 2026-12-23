@@ -100,9 +100,12 @@ static id QPMutableDeepCopy(id o) {
     // 🔴 原子写 = 临时文件 + rename，mode 由 umask 决定 ⇒ 写完必须显式设一次。
     chmod(QP_CONF, 0644);
 
-    NSData *written = [NSData dataWithContentsOfFile:@(QP_CONF)];
-    QPLog(@"[settings] 写盘成功 bytes=%lu chmod=0644 keys=%lu buttons=%lu",
-          (unsigned long)written.length, (unsigned long)self.doc.count,
+    // 🔴 v0.1.61：原来为打一行 bytes 日志把整个 plist 又读回内存（设置页 20+ 处 commit，
+    //    每次多一次整文件读 + 自动释放对象分配）。stat(2) 直接取元数据，字节数一样准、零读盘。
+    struct stat st;
+    off_t bytes = (stat(QP_CONF, &st) == 0) ? st.st_size : -1;
+    QPLog(@"[settings] 写盘成功 bytes=%lld chmod=0644 keys=%lu buttons=%lu",
+          (long long)bytes, (unsigned long)self.doc.count,
           (unsigned long)self.buttons.count);
 
     // 写盘 → 让运行期那份只读配置重载 → 通知界面刷新。
