@@ -128,6 +128,8 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"相机",     @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.camera" },
         @{ @"title": @"计算器",   @"symbol": @"",                  @"action": @"app",        @"value": @"com.apple.calculator" },
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
+        // 0.1.65：Slip（轻窗）设置入口 —— 发 Darwin 通知给 SpringBoard 里的 Slip
+        @{ @"title": @"Slip 设置", @"symbol": @"gear", @"action": @"notify", @"value": @"com.yxh41.slip.settings" },
         // 0.1.38：VPN 一格一键，值留空 —— 选哪条配置由系统状态和上次记忆决定。
         @{ @"title": @"VPN",     @"symbol": @"network",        @"action": @"vpn",      @"value": @"" },
         // 0.1.39：深浅模式一格一键，值留空 —— 当前深/浅由系统 trait 读出来。
@@ -1735,7 +1737,7 @@ static NSString *QPShortcutPreviewText(NSArray<QPShortcutItem *> *items) {
             case 3: {
                 // 0.1.36：占位符跟着动作说话 —— 通知名不是 bundleId/URL，写错提示会让人以为填错了东西。
                 NSString *hint = @"";
-                if ([action isEqualToString:@"notify"]) hint = @"通知名（如 wiki.qaq.faircopy.present）";
+                if ([action isEqualToString:@"notify"]) hint = @"通知名（如 com.yxh41.slip.settings）";
                 else if (QPActionNeedsValue(action))     hint = @"bundleId 或 URL";
                 return [self textFieldCellWithTitle:@"值" key:@"value"
                                         placeholder:hint
