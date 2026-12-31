@@ -130,6 +130,8 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"设置",     @"symbol": @"gear",              @"action": @"url",        @"value": @"App-Prefs:root" },
         // 0.1.65：Slip（轻窗）设置入口 —— 发 Darwin 通知给 SpringBoard 里的 Slip
         @{ @"title": @"Slip 设置", @"symbol": @"gear", @"action": @"notify", @"value": @"com.yxh41.slip.settings" },
+        // 0.1.66：Slip（轻窗）把当前全屏的 App 一键收成浮窗 —— 同一个 Darwin 通道，Slip 侧自己取前台 bundleID
+        @{ @"title": @"Slip 浮窗", @"symbol": @"rectangle.on.rectangle", @"action": @"notify", @"value": @"com.yxh41.slip.floatFrontmost" },
         // 0.1.38：VPN 一格一键，值留空 —— 选哪条配置由系统状态和上次记忆决定。
         @{ @"title": @"VPN",     @"symbol": @"network",        @"action": @"vpn",      @"value": @"" },
         // 0.1.39：深浅模式一格一键，值留空 —— 当前深/浅由系统 trait 读出来。
