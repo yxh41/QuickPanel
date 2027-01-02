@@ -132,6 +132,10 @@ static NSArray<NSDictionary *> *QPButtonTemplates(void) {
         @{ @"title": @"Slip 设置", @"symbol": @"gear", @"action": @"notify", @"value": @"com.yxh41.slip.settings" },
         // 0.1.66：Slip（轻窗）把当前全屏的 App 一键收成浮窗 —— 同一个 Darwin 通道，Slip 侧自己取前台 bundleID
         @{ @"title": @"Slip 浮窗", @"symbol": @"rectangle.on.rectangle", @"action": @"notify", @"value": @"com.yxh41.slip.floatFrontmost" },
+        // 0.1.67：把当前全屏的 App 直接收成右上角悬挂小窗（Slip 侧现取前台 bundleID）
+        @{ @"title": @"Slip 右上悬挂", @"symbol": @"arrow.up.right.square", @"action": @"notify", @"value": @"com.yxh41.slip.dockTopRightFrontmost" },
+        // 0.1.67：分屏时弹 App 选择器，重新选一个 App 替换上分屏
+        @{ @"title": @"Slip 换上分屏", @"symbol": @"arrow.triangle.swap", @"action": @"notify", @"value": @"com.yxh41.slip.replaceTopSplit" },
         // 0.1.38：VPN 一格一键，值留空 —— 选哪条配置由系统状态和上次记忆决定。
         @{ @"title": @"VPN",     @"symbol": @"network",        @"action": @"vpn",      @"value": @"" },
         // 0.1.39：深浅模式一格一键，值留空 —— 当前深/浅由系统 trait 读出来。

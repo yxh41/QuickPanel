@@ -6,9 +6,9 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 暴露在二进制里的**产品结构**（触发器 / 面板窗口 / 功能网格 / 动作分发 / 图标目录），
 行为与代码全部重写。
 
-## 跟 Slip（轻窗）联动：`Slip 设置` / `Slip 浮窗` 两个按钮（v0.1.65 / v0.1.66）
+## 跟 Slip（轻窗）联动：`Slip 设置` / `Slip 浮窗` / `Slip 右上悬挂` / `Slip 换上分屏`（v0.1.65 ~ v0.1.67）
 
-两个按钮都走**同一条 Darwin 通知通道**（`action = notify`，`value` 就是通知名），
+四个按钮都走**同一条 Darwin 通知通道**（`action = notify`，`value` 就是通知名），
 不在 QuickPanel 里跨进程调 Slip 的任何类 —— 两个插件都在 SpringBoard 里，但靠通知解耦，
 谁更新都不影响另一个：
 
@@ -16,13 +16,15 @@ iOS 16 / roothide 快捷面板：从**底部 Home 条下拉**或**状态栏下�
 |---|---|---|
 | `Slip 设置` | `com.yxh41.slip.settings` | `[[SLAppSettings shared] show]` 打开设置页 |
 | `Slip 浮窗` | `com.yxh41.slip.floatFrontmost` | 自己取 `SLFrontmostAppBundleId()`，把它 `openOrFocusBundleId:` 成浮窗 |
+| `Slip 右上悬挂` | `com.yxh41.slip.dockTopRightFrontmost` | 取 `SLFrontmostAppBundleId()`，`openFullscreenAppAsSmallWindow:dockedTopRight:YES` 直接挂右上角 |
+| `Slip 换上分屏` | `com.yxh41.slip.replaceTopSplit` | 分屏会话中弹 App 选择弹窗，选中后原地替换上分屏 App（下分屏、比例、换位状态都不变） |
 
-`Slip 浮窗` 为什么值里不带 bundleID：**当前全屏的 App 只有 SpringBoard 才知道**。
+`Slip 浮窗` / `Slip 右上悬挂` 为什么值里不带 bundleID：**当前全屏的 App 只有 SpringBoard 才知道**。
 通知名是死的、目标是活的 —— 由 Slip 用 `SBMainWorkspace.frontmostApplication` 现取，
-所以同一格按钮在任何 App 上都对。Slip 侧还会打一行 `[notify] floatFrontmost 前台=<bundleID>`，
-排错时看这行就知道通知有没有送到、取到的是谁。
+所以同一格按钮在任何 App 上都对。Slip 侧还会打一行 `[notify] floatFrontmost 前台=<bundleID>` /
+`[notify] dockTopRightFrontmost 前台=<bundleID>`，排错时看这行就知道通知有没有送到、取到的是谁。
 
-两个按钮都是**模板**，在「添加按钮」里直接选，不用手填通知名。
+四个按钮都是**模板**，在「添加按钮」里直接选，不用手填通知名。
 
 ## 「打开 App」的图标就是那个 App 自己的图标（v0.0.31）
 
